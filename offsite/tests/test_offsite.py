@@ -1,4 +1,4 @@
-"""Tests for the off-site script's lock renewal and dump checks. Run: python3 -m unittest discover -s offsite/tests"""
+"""Tests for the off-site script's lock renewal, maintenance order and dump checks. Run: python3 -m unittest discover -s offsite/tests"""
 import datetime as dt
 import importlib.machinery
 import importlib.util
@@ -41,6 +41,20 @@ class FakeBucket:
             raise AssertionError("compliance mode refuses a shorter lock")
         self.until[(Key, VersionId)] = new
         self.puts.append(Key)
+
+
+class Maintain(unittest.TestCase):
+    def test_stale_locks_go_before_forget(self):
+        calls = []
+        saved = offsite.restic, offsite.s3_client, offsite.publish
+        offsite.restic = lambda _env, *args, **_: calls.append(args[0])
+        offsite.s3_client = lambda _env: (FakeBucket([("data/a", "1", True, 100, 85)]), "b")
+        offsite.publish = lambda *_: None
+        try:
+            offsite.cmd_maintain({}, None)
+        finally:
+            offsite.restic, offsite.s3_client, offsite.publish = saved
+        self.assertEqual(calls, ["unlock", "forget", "prune"])
 
 
 class RenewLocks(unittest.TestCase):

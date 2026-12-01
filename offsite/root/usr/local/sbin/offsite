@@ -189,6 +189,11 @@ def renew_locks(client, bucket):
 
 
 def cmd_maintain(env, _args):
+    # A run whose last request Hetzner drops leaves its lock file behind, and
+    # forget then waits on it until it gives up. unlock removes only locks that
+    # have not been refreshed for 30 minutes, so a running backup keeps its own.
+    log("== unlock stale locks")
+    restic(env, "unlock")
     log("== forget")
     restic(env, "forget", "--group-by", "host,tags", *KEEP)
     log("== prune, never repacking")

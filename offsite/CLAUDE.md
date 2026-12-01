@@ -25,7 +25,7 @@ One script, `/usr/local/sbin/offsite`, does everything:
 | Command | Where, when | Does |
 |---|---|---|
 | `backup` | all four, nightly 03:30-04:00 UTC | the dumps, then the paths |
-| `maintain` | lexie, Sundays 07:00 UTC | forget, prune without repacking, renew the locks, measure the bucket |
+| `maintain` | lexie, Sundays 07:00 UTC | clear stale restic locks, forget, prune without repacking, renew the locks, measure the bucket |
 | `test` | lexie, first Sunday 09:00 UTC | read 5 GB of packs, restore the three dumps and 20 of lexie's files and compare them |
 | `undelete --since T` | by a person | see "After a deletion" |
 
@@ -65,6 +65,12 @@ the first run on 10 November 2026: restic retries on its own, and the renewal
 retries each object and then carries on, publishing `offsite_lock_renew_failures`
 and failing the run, so the next one tries again. A renewal of about 2,700 objects
 takes some 20 minutes; that is Hetzner's latency, not a fault.
+
+A dropped request can also leave a restic lock file in the bucket after a
+backup that otherwise succeeded. `forget` then waits two hours on it and fails,
+which happened on 22 and 29 November 2026 – locks left by moby and forgejo – so
+`maintain` runs `restic unlock` first. It removes only locks not refreshed for
+30 minutes, so a backup still running keeps its own.
 
 What this does not cover: someone with the Hetzner *account* login can close the
 account. Its password and 2FA are in the owner's Bitwarden vault only, never in
