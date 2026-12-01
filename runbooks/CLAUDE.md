@@ -20,6 +20,16 @@ filesystem and `infra/ansible/ci.yml` deploys it. `scripts/verify.sh` checks it.
 5. **One record per alert per hour**, keyed on the rule, target and fingerprint, one at
    a time, from a queue of 16.
 
+## Restarting patched services
+
+`restart-patched-services` answers "Patched but not running the patch", which fires
+when a host has run for a week on libraries apt has since replaced (`apt/CLAUDE.md`
+invariant 4). Its runbook, `restart-services`, will restart what `needrestart -b`
+lists on that host. Restarts are staggered because the worker takes one alert at a
+time, so themis, delphi and pythia are never down together. pistis, lenora, ruby and
+jennie are not on its list: a restart there stays with a person, and a `refused`
+record each time the alert fires shows it is waiting.
+
 Results are in the action log, on the `homelab-actions` dashboard: look for `shadow`
 and `refused`. The token is `RUNBOOK_TOKEN` in `responder/secrets.env`, which is where
 the `grafana` role already reads the responder's.

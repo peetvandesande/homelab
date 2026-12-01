@@ -105,6 +105,9 @@ for every one of them. Finish the fleet first, then deploy `grafana/`.
    so after a week and repeats until someone acts. Setting needrestart to `a`
    would close the gap by restarting services mid-run on fourteen hosts, which is
    the one thing this directory refuses to do on a timer.
+   Closing it is the runbook engine's job instead: its `restart-patched-services`
+   rule answers this alert, one host at a time, and is in shadow until task 16
+   (`runbooks/CLAUDE.md`, "Restarting patched services").
 
 5. **The DNS stack shares a randomised upgrade window with everything else, by
    choice.** `apt-daily-upgrade.timer` has a 60-minute randomised delay, so a

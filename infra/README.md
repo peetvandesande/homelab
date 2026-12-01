@@ -234,7 +234,7 @@ after the table was numbered.
 | 13 | Apply on merge, retire the old scripts; drop the old `192.168.1.1` nameserver from themis, delphi and pythia | Done |
 | 14 | Action log for the audit trail | Done |
 | 15 | Runbook engine in shadow mode | Built: shadowing until 16 November 2026, then reviewed before task 16 |
-| 16 | Runbooks go live one at a time | |
+| 16 | Runbooks go live one at a time | Not started. `restart-patched-services` (staggered restarts after a security update, 1 Dec 2026) is shadowing with the rest |
 | 17 | The responder gains authority to act | |
 | 18 | Weekly email | Done 11 Nov 2026: on lexie, interpreted by Claude; "needs attention" goes to the runbook engine and the responder (at most three a week) – `estate-report/CLAUDE.md`. A fix the responder proposes becomes a PR from responder-bot's fork, which CI never runs until a person pushes it to origin – `responder/CLAUDE.md` invariant 9. The old ruby report is retired after a week in parallel |
 | 19 | Off-site copy of critical backups | Done: restic to Hetzner, first run 10 November 2026, `offsite/CLAUDE.md` |

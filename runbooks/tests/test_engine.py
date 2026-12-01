@@ -47,6 +47,18 @@ class Matching(unittest.TestCase):
             labels = {"alertname": "Root filesystem nearly full", "instance": f"{host}.home:9100"}
             self.assertFalse(engine.decide(RULES, labels)["allowed"], host)
 
+    def test_service_restarts_cover_the_dns_stack(self):
+        for host in ("themis", "delphi", "pythia"):
+            labels = {"alertname": "Patched but not running the patch", "instance": f"{host}.home:9100"}
+            decision = engine.decide(RULES, labels)
+            self.assertEqual(decision["rule"]["runbook"], "restart-services")
+            self.assertTrue(decision["allowed"], host)
+
+    def test_service_restarts_leave_out_the_ca_the_hypervisor_and_outside(self):
+        for host in ("pistis", "lenora", "ruby", "jennie"):
+            labels = {"alertname": "Patched but not running the patch", "instance": f"{host}.home:9100"}
+            self.assertFalse(engine.decide(RULES, labels)["allowed"], host)
+
     def test_fixed_host_ignores_the_labels(self):
         labels = {"alertname": "Blocklist feed is stale", "instance": "moby.home:9100"}
         decision = engine.decide(RULES, labels)

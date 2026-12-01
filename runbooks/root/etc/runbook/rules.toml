@@ -17,6 +17,17 @@ runbook = "free-disk"
 mode = "shadow"
 hosts = ["themis", "delphi", "pythia", "prometheus", "grafana", "loki", "lexie", "moby", "jellyfin", "navidrome", "forgejo", "metis", "talos"]
 
+# Restarts what needrestart lists, after apt replaced a library under it. The engine
+# works through one alert at a time, so hosts are restarted one after another and the
+# DNS stack never loses two of themis, delphi and pythia at once. The CA, the hypervisor
+# and the hosts outside the lab are left out: restarting there stays with a person.
+[[rule]]
+name = "restart-patched-services"
+alert = "Patched but not running the patch"
+runbook = "restart-services"
+mode = "shadow"
+hosts = ["themis", "delphi", "pythia", "prometheus", "grafana", "loki", "lexie", "moby", "jellyfin", "navidrome", "forgejo", "glpi", "metis", "talos"]
+
 [[rule]]
 name = "rerun-vpn-sync-failing"
 alert = "VPN domain sync is failing"
