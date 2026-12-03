@@ -1,5 +1,6 @@
-# Markdown -> .docx (Pandoc) -> PDF (Gotenberg), and YAML -> JSON, for the
-# job search pipelines' tailored CVs. Built on moby by deploy.sh.
+# Markdown -> .docx (Pandoc) -> PDF (Gotenberg), OpenDocument cover letter
+# templates -> PDF, and YAML -> JSON, for the job search pipelines' tailored
+# CVs and cover letters. Built on moby by deploy.sh.
 FROM pandoc/core:3.8
 RUN apk add --no-cache python3 py3-yaml
 COPY server.py /srv/server.py

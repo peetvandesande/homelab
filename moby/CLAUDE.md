@@ -181,8 +181,9 @@ stacks and whose profile, CV, prompts and workflow generator live in the
   (`n8n-sogode_default`, `n8n_default`) as an external network, so that n8n
   reaches `jobsearch-db` by name. The `jobsearch-` prefix is not decoration:
   both n8n networks already have a `db`.
-- **`jobsearch-shared`**: `render` (Pandoc to .docx, Gotenberg to PDF, and a
-  YAML-to-JSON endpoint, built here from `render/`), Gotenberg, and ntfy on
+- **`jobsearch-shared`**: `render` (Pandoc to .docx, Gotenberg to PDF, cover
+  letter templates (.ott) filled and converted to PDF, and a YAML-to-JSON
+  endpoint, built here from `render/`; bump its image tag to rebuild), Gotenberg, and ntfy on
   `127.0.0.1:5690` behind `ntfy-sogode.conf` as **ntfy.sogode.com**, public via
   ruby (`outside.yml`). render and ntfy join both n8n
   networks; Gotenberg only this stack's own.

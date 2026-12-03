@@ -21,7 +21,7 @@ services:
 
   render:
     build: ./render
-    image: homelab/jobsearch-render:1
+    image: homelab/jobsearch-render:2
     restart: unless-stopped
     depends_on: [gotenberg]
     environment:
