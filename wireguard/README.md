@@ -415,6 +415,16 @@ The LAN's stub is in both views on ruby; the lab range is in `wireguard` only, s
 
 ***
 
+## DKIM keys on ruby
+
+Not WireGuard, but ruby's service configs live here. rspamd signs each domain's mail with `/var/lib/rspamd/dkim/<domain>.key`, published under the selector `mail`, and seals forwarded mail (ARC) with the same key.
+
+A key is never replaced in place: a receiver that still has the old record cached would reject mail signed with the new key, and `peetvandesande.com` publishes `p=reject`. The new key goes under a **new selector** instead. `outside_host_dkim_keys` in `infra/ansible/roles/outside_host/vars/main.yml` lists the domains that have one; `infra/ansible/outside.yml` makes each key on ruby (2048-bit, `/var/lib/rspamd/dkim/<selector>/<domain>.key`) and points rspamd at it through two maps, `dkim_selectors.map` and `dkim_paths.map`, which DKIM signing and ARC both read. A domain not in the maps keeps `mail`.
+
+The switch waits for DNS. Until the selector's TXT record is public and carries the key, the run stops, leaves signing as it was and prints the record to publish. The run after that switches. The old record stays published for about a week, for mail signed before the switch and still on its way, and is then deleted.
+
+`peetvandesande.com` was the first, in December 2026: its `mail` key was 1024-bit, from the OpenDKIM setup rspamd took over, and it signs as `mail2026`. Its DNS is at Argeweb, the other mail domains' at OVH.
+
 ## Files in this directory
 
 Every private key and PSK in these files is a `<placeholder>`. The real keys, PSKs, filled configs and the old wg-quick configs live outside git, in `~/projects/homelab-private/wireguard/`.
@@ -429,6 +439,7 @@ Every private key and PSK in these files is a `<placeholder>`. The real keys, PS
 | `ruby/networkd-forwarding.conf` | ruby | `/etc/systemd/networkd.conf.d/forwarding.conf` | IPv4/IPv6 forwarding, owned by networkd |
 | `ruby/wg-docker-user.service` | ruby | `/etc/systemd/system/` | IPv4/IPv6 `DOCKER-USER` accepts for WireGuard forwarding |
 | `ruby/services/etc/…` | ruby | same path under `/etc` | BIND, Postfix and Dovecot configs with IPv6 listeners, plus systemd start-order drop-ins |
+| `ruby/services/etc/rspamd/local.d/…` | ruby, by `infra/ansible/outside.yml` | same path under `/etc` | rspamd's DKIM signing and ARC sealing settings – [DKIM keys on ruby](#dkim-keys-on-ruby) |
 | `ruby/nftables.conf.orig`, `ruby/nftables.conf.diff`, `ruby/current-nft-ruleset` | none | none | ruby's firewall before the WireGuard work (2026-10-08), the diff against it, and the live ruleset then |
 | `ruby/services/orig/etc/…`, `ruby/services/services.diff` | none | none | The service configs before the WireGuard work (2026-10-09), and the diff against them. The diff covers that rollout only — `named.conf.local` gained a `home` static-stub in the internal view afterwards, for `ca/ruby/` |
 | `jennie/70-dummy0.yaml` | jennie | `/etc/netplan/` | dummy0 with `192.168.254.2`, `fd33:5692:1834:254::2` |

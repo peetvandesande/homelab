@@ -53,7 +53,18 @@ if command -v rspamadm >/dev/null; then
   # global selector.
   sel=$(sed -n 's/^[[:space:]]*selector = "\(.*\)";$/\1/p' <<<"$dump" | head -1)
   SELECTOR=${sel:-$SELECTOR}
-  if [[ $path == *'$domain'* ]]; then
+  # A domain whose key has been replaced is listed in rspamd's two maps, with
+  # the selector and the key file it signs with now. infra/ansible/outside.yml
+  # makes those keys, so one is never generated here.
+  map() { sed -n "s/^[[:space:]]*$1 = \"\(.*\)\";\$/\1/p" <<<"$dump" | head -1; }
+  listed() { local f; f=$(map "$1"); [[ -r $f ]] && awk -v d="$DOMAIN" '$1 == d { print $2 }' "$f"; return 0; }
+  msel=$(listed selector_map) mkey=$(listed path_map)
+  if [[ -n $msel && -n $mkey ]]; then
+    SELECTOR=$msel
+    if [[ -s $mkey ]]; then ok "key exists: $mkey, under its own selector $msel"
+    else bad "rspamd's maps name $mkey for $DOMAIN, which is missing - run infra/ansible/outside.yml for ruby"; fi
+    txt=$(openssl pkey -in "$mkey" -pubout 2>/dev/null | sed '1d;$d' | tr -d '\n' | sed 's/^/v=DKIM1; k=rsa; p=/')
+  elif [[ $path == *'$domain'* ]]; then
     key=${path//\$domain/$DOMAIN}; key=${key//\$selector/$SELECTOR}
     if [[ -s $key ]]; then
       ok "key exists: $key"

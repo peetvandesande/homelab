@@ -44,3 +44,13 @@
       rndc reconfig
       rndc reload
   changed_when: true
+
+# Parses the whole configuration first, so a bad file cannot stop mail being
+# signed.
+- name: Reload rspamd
+  ansible.builtin.shell:
+    cmd: |
+      set -e
+      rspamadm configtest >/dev/null
+      systemctl reload rspamd
+  changed_when: true
