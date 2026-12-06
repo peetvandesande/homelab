@@ -1,0 +1,142 @@
+---
+# A domain's DKIM key is replaced by giving it a new one under a new selector,
+# listed in outside_host_dkim_keys. Nothing signs with a key the world cannot
+# verify yet: until the selector's TXT record is public and carries the key, the
+# run stops here with signing untouched and says what to publish.
+- name: Make a directory for each selector's keys
+  ansible.builtin.file:
+    path: "{{ outside_host_dkim_dir }}/{{ item }}"
+    state: directory
+    owner: _rspamd
+    group: _rspamd
+    mode: "0750"
+  loop: "{{ outside_host_dkim_keys | map(attribute='selector') | unique | list }}"
+
+# Made on ruby and never moved. A key that exists is left alone.
+- name: Make the keys
+  ansible.builtin.command:
+    cmd: >-
+      rspamadm dkim_keygen -b 2048 -s {{ item.selector }} -d {{ item.domain }}
+      -k {{ outside_host_dkim_dir }}/{{ item.selector }}/{{ item.domain }}.key
+    creates: "{{ outside_host_dkim_dir }}/{{ item.selector }}/{{ item.domain }}.key"
+  loop: "{{ outside_host_dkim_keys }}"
+  loop_control:
+    label: "{{ item.selector }}._domainkey.{{ item.domain }}"
+
+# A --check run makes no key, so what follows has to cope with one being absent.
+- name: See which keys exist
+  ansible.builtin.stat:
+    path: "{{ outside_host_dkim_dir }}/{{ item.selector }}/{{ item.domain }}.key"
+  loop: "{{ outside_host_dkim_keys }}"
+  loop_control:
+    label: "{{ item.selector }}._domainkey.{{ item.domain }}"
+  register: outside_host_dkim_stat
+
+- name: Let rspamd, and nobody else, read the keys
+  ansible.builtin.file:
+    path: "{{ outside_host_dkim_dir }}/{{ item.selector }}/{{ item.domain }}.key"
+    owner: _rspamd
+    group: _rspamd
+    mode: "0640"
+  loop: "{{ outside_host_dkim_keys }}"
+  loop_control:
+    label: "{{ item.selector }}._domainkey.{{ item.domain }}"
+    index_var: n
+  when: outside_host_dkim_stat.results[n].stat.exists
+
+- name: Read each key's public half
+  ansible.builtin.shell:
+    cmd: >-
+      set -o pipefail;
+      openssl pkey -in {{ outside_host_dkim_dir }}/{{ item.selector }}/{{ item.domain }}.key
+      -pubout -outform DER | base64 -w0
+    executable: /bin/bash
+  loop: "{{ outside_host_dkim_keys }}"
+  loop_control:
+    label: "{{ item.selector }}._domainkey.{{ item.domain }}"
+    index_var: n
+  when: outside_host_dkim_stat.results[n].stat.exists
+  register: outside_host_dkim_public
+  changed_when: false
+  check_mode: false
+
+# From one of the domain's own name servers, not ruby's resolver, which would
+# go on answering "no such record" from its cache after the record is published.
+# The name servers are those of the nearest parent that has any.
+- name: Ask each domain's name servers for the record
+  ansible.builtin.shell:
+    cmd: |
+      set -o pipefail
+      zone={{ item.domain }}
+      until ns=$(dig +short +time=3 +tries=2 NS "$zone" | head -1) && [[ -n $ns ]]; do
+        [[ $zone == *.*.* ]] || exit 0
+        zone=${zone#*.}
+      done
+      dig +norec +short +time=3 +tries=2 "@$ns" {{ item.selector }}._domainkey.{{ item.domain }} TXT
+    executable: /bin/bash
+  loop: "{{ outside_host_dkim_keys }}"
+  loop_control:
+    label: "{{ item.selector }}._domainkey.{{ item.domain }}"
+  register: outside_host_dkim_published
+  changed_when: false
+  check_mode: false
+
+# A long record comes back as several quoted strings, so the answer is compared
+# with quotes and spaces removed.
+- name: Stop unless each key's record is public
+  vars:
+    public: "{{ outside_host_dkim_public.results[n].stdout | default('') }}"
+    published: >-
+      {{ outside_host_dkim_published.results[n].stdout | regex_replace('["\s]', '') }}
+  ansible.builtin.assert:
+    that: public | length > 0 and ('p=' ~ public) in published
+    quiet: true
+    fail_msg: |-
+      {{ item.selector }}._domainkey.{{ item.domain }} does not carry this key, so signing is left as it was.
+      Publish this TXT record where {{ item.domain }}'s DNS is kept, then run this again:
+
+        name   {{ item.selector }}._domainkey.{{ item.domain }}.
+        value  v=DKIM1; k=rsa; p={{ public }}
+
+      What its name server answers now: {{ outside_host_dkim_published.results[n].stdout | default('nothing', true) }}
+  loop: "{{ outside_host_dkim_keys }}"
+  loop_control:
+    label: "{{ item.selector }}._domainkey.{{ item.domain }}"
+    index_var: n
+  when: outside_host_dkim_stat.results[n].stat.exists
+
+- name: Tell rspamd which selector each of these domains signs with
+  ansible.builtin.copy:
+    content: |
+      # Written by infra/ansible/outside.yml from outside_host_dkim_keys.
+      {% for key in outside_host_dkim_keys %}
+      {{ key.domain }} {{ key.selector }}
+      {% endfor %}
+    dest: /etc/rspamd/local.d/dkim_selectors.map
+    owner: root
+    group: root
+    mode: "0644"
+  notify: Reload rspamd
+
+- name: Tell rspamd where each of these domains' keys is
+  ansible.builtin.copy:
+    content: |
+      # Written by infra/ansible/outside.yml from outside_host_dkim_keys.
+      {% for key in outside_host_dkim_keys %}
+      {{ key.domain }} {{ outside_host_dkim_dir }}/{{ key.selector }}/{{ key.domain }}.key
+      {% endfor %}
+    dest: /etc/rspamd/local.d/dkim_paths.map
+    owner: root
+    group: root
+    mode: "0644"
+  notify: Reload rspamd
+
+- name: Install rspamd's signing and sealing settings
+  ansible.builtin.copy:
+    src: "{{ outside_host_repo }}/wireguard/ruby/services/etc/rspamd/local.d/{{ item }}"
+    dest: "/etc/rspamd/local.d/{{ item }}"
+    owner: root
+    group: root
+    mode: "0644"
+  loop: [dkim_signing.conf, arc.conf]
+  notify: Reload rspamd

@@ -19,3 +19,11 @@ outside_host_retired_vhosts:
   - git.peetvandesande.com
 outside_host_retired_tunnel_zones:
   - git.peetvandesande.com
+# DKIM keys that replace a domain's key under rspamd's shared selector "mail".
+# Each is made on ruby, 2048-bit, at <dir>/<selector>/<domain>.key, and the
+# domain signs with it once the selector's TXT record is public: tasks/dkim.yml.
+# To replace a key again, change its selector here; the old record stays in DNS
+# for a week, for mail signed before the change.
+outside_host_dkim_dir: /var/lib/rspamd/dkim
+outside_host_dkim_keys:
+  - { domain: peetvandesande.com, selector: mail2026 }

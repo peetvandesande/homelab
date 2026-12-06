@@ -9,14 +9,13 @@
 # signature. The ARC seal records that SPF, DKIM and DMARC passed when the
 # mail reached ruby, signed for the domain it was addressed to.
 #
-# The seal reuses rspamd's DKIM keys and selector, so it needs no new DNS
-# records. Writes /etc/rspamd/local.d/arc.conf (keeping any earlier one
-# beside it) and reloads rspamd. Safe to re-run.
+# The seal reuses rspamd's DKIM keys and selectors, so it needs no new DNS
+# records. This only checks: infra/ansible/outside.yml installs
+# /etc/rspamd/local.d/arc.conf. Changes nothing, so safe to re-run.
 set -euo pipefail
 [[ $EUID -eq 0 ]] || { echo "run with sudo"; exit 1; }
 ip -4 addr show dev dummy0 2>/dev/null | grep -q "inet 192.168.254.254/" || {
   echo "not ruby: no 192.168.254.254 on dummy0"; exit 1; }
-CONF=/etc/rspamd/local.d/arc.conf
 fail=0
 ok()  { echo "   $*"; }
 bad() { echo "!! $*"; fail=1; }
@@ -46,31 +45,20 @@ for k in "${path%/*}"/*.key; do
 done
 
 echo "== rspamd arc"
-new=$(mktemp)
-cat > "$new" <<EOF
-# Seal with the DKIM keys and selector, so ARC needs no DNS records of its
-# own. The sealing domain is the full domain, as for DKIM signing.
-path = "$path";
-selector = "$sel";
-use_esld = false;
-# Mail arriving from outside, such as an alias forwarding elsewhere, is sealed
-# for the domain it was addressed to.
-sign_inbound = true;
-use_domain_sign_inbound = "recipient";
-EOF
-if [[ -f $CONF ]] && cmp -s "$new" "$CONF"; then
-  ok "$CONF is current"; rm -f "$new"
-else
-  [[ -f $CONF ]] && { cp -p "$CONF" "$CONF.$(date +%F-%H%M%S)"; ok "kept the earlier $CONF beside it"; }
-  install -m 0644 "$new" "$CONF"; rm -f "$new"
-  if rspamadm configtest >/dev/null; then
-    systemctl reload rspamd; ok "wrote $CONF, rspamd reloaded"
-  else
-    bad "rspamadm configtest failed with the new $CONF:"; rspamadm configtest | sed 's/^/     /'
-    exit 1
-  fi
-fi
-rspamadm configdump arc 2>/dev/null | grep -E '^\s*(path|selector|use_esld|sign_inbound|use_domain_sign_inbound) =' | sed 's/^ */   arc: /'
+# The seal has to use the key DKIM signs with, so every setting that chooses
+# one must be the same in both: the shared path and selector, and the two maps
+# naming the domains whose key has moved to a selector of its own.
+arc=$(rspamadm configdump arc 2>/dev/null)
+opt() { sed -n "s/^[[:space:]]*$2 = \(.*\);\$/\1/p" <<<"$1" | head -1; }
+for o in path selector selector_map path_map use_esld; do
+  a=$(opt "$arc" "$o"); d=$(opt "$dump" "$o")
+  if [[ $a == "$d" ]]; then ok "arc: $o = ${a:-unset}, as for DKIM"
+  else bad "arc has $o = ${a:-unset} where DKIM signing has ${d:-unset} - run infra/ansible/outside.yml for ruby"; fi
+done
+for o in sign_inbound use_domain_sign_inbound; do
+  ok "arc: $o = $(opt "$arc" "$o")"
+done
+[[ $(opt "$arc" sign_inbound) == true ]] || bad "arc does not seal inbound mail, so nothing forwarded is sealed"
 
 echo "== SRS"
 # ARC only helps where the next hop honours ruby's seal. Rewriting the
