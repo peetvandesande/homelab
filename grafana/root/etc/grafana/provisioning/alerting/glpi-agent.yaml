@@ -1,4 +1,4 @@
-# The GLPI agent on every enrolled host (homelab/glpi-agent), which sends the
+# The GLPI agent on every enrolled host, ruby and jennie (homelab/glpi-agent), which sends the
 # host's inventory to GLPI once a day. Its metric comes from the wrapper that
 # runs it, through node-exporter's textfile collector. Managed from homelab/grafana.
 #
@@ -35,7 +35,7 @@ groups:
             # The age, not the stamp, so the threshold reads as a duration.
             model:
               editorMode: code
-              expr: 'time() - glpi_agent_last_success_timestamp_seconds{job="node"}'
+              expr: 'time() - glpi_agent_last_success_timestamp_seconds{job=~"node|outside-node"}'
               instant: true
               intervalMs: 1000
               maxDataPoints: 43200

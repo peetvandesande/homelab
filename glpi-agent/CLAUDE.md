@@ -1,19 +1,20 @@
 # glpi-agent
 
-The **GLPI agent** on every enrolled host, sending its inventory – hardware,
+The **GLPI agent** on every enrolled host and on ruby and jennie, sending its inventory – hardware,
 packages, network, storage – to GLPI at `https://glpi.home/front/inventory.php`
 once a day.
 One directory for every host, like `node-exporter/` and `apt/`.
 
 | | |
 |---|---|
-| Role | `infra/ansible/roles/glpi_agent`, in `fleet.yml`, applied on merge |
+| Role | `infra/ansible/roles/glpi_agent`, in `fleet.yml` (applied on merge) and `outside.yml` (by a person) |
 | Version | `glpi_agent_version` and `glpi_agent_sha256` in the role's `vars/main.yml` |
 | Package | `glpi-agent_<version>-1_all.deb` from the GitHub release, inventory task only |
 | Files | `root/` mirrors the host |
 | GLPI side | native inventory, `enabled_inventory` owned by the `glpi` role |
 
 ```
+/etc/glpi-agent/homelab-root-g2.crt                the lab root, the only one the agent trusts
 /etc/glpi-agent/conf.d/homelab.cfg                 server, CA, inventory only, no listener
 /etc/glpi-agent/conf.d/lxc.cfg                     containers only: leave lenora's devices out
 /etc/systemd/system/homelab-glpi-agent.{service,timer}   the daily run
@@ -35,10 +36,10 @@ all but pistis, lenora, talos, lexie and hermes; a person runs
 `fleet.yml --limit` for those. sally is outside `FLEET` by design and has no
 agent; the router, the ONT and Home Assistant OS cannot run one.
 
-**ruby and jennie have none yet.** `itsm.sogode.com` from there is ruby,
-whose vhost refuses their own addresses, and whether they resolve `glpi.home`
-over the tunnels has not been checked. Adding them is a change to the outside
-hosts, for the owner to decide.
+**ruby and jennie** get it from `outside.yml`, run by a person. They resolve
+`glpi.home` through the tunnels' DNS to glpi's ULA and reach it over the
+tunnel; `itsm.sogode.com` from there would be ruby itself, whose vhost refuses
+them.
 
 ## Invariants
 
@@ -55,7 +56,8 @@ hosts, for the owner to decide.
    failed.
 
 3. **The agent posts to `glpi.home`, not `itsm.sogode.com`**, and trusts the
-   lab root explicitly (`ca-cert-file`). themis, delphi and pythia resolve
+   lab root alone, from its own copy in `/etc/glpi-agent` – ruby and jennie
+   are not enrolled and have no other. themis, delphi and pythia resolve
    through the router, which answers `itsm.sogode.com` publicly – ruby, with a
    Let's Encrypt certificate – so on those three the first deploy failed
    verification on 7 December 2026. `glpi.home` is glpi from every host, and
