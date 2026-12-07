@@ -43,6 +43,7 @@ offsite_tests() { python3 -m unittest discover -s offsite/tests -q; }
 report_tests() { python3 -m unittest discover -s estate-report/tests -q; }
 responder_tests() { python3 -m unittest discover -s responder/tests -q; }
 reboot_tests() { python3 -m unittest discover -s apt/tests -q; }
+glpi_agent_tests() { python3 -m unittest discover -s glpi-agent/tests -q; }
 github_alerts_tests() { python3 -m unittest discover -s github-alerts/tests -q; }
 
 step "no secrets in the history" scan_secrets
@@ -58,6 +59,7 @@ step "the weekly report's tests pass" report_tests
 step "the responder's tests pass" responder_tests
 step "the security reboot's tests pass" reboot_tests
 step "the GitHub alerts poller's tests pass" github_alerts_tests
+step "the GLPI agent wrapper's tests pass" glpi_agent_tests
 
 echo
 if ((failed)); then echo "$failed check(s) failed"; exit 1; fi

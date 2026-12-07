@@ -1,0 +1,9 @@
+---
+# Not waited for: an inventory takes a minute, and a failure shows in the metric
+# and the unit rather than failing the play for every other host.
+- name: Send an inventory
+  ansible.builtin.systemd_service:
+    name: homelab-glpi-agent.service
+    state: started
+    daemon_reload: true
+    no_block: true

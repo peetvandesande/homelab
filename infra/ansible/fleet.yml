@@ -15,3 +15,5 @@
     - hygiene
     - apt_security
     - alloy
+    # Inventory to GLPI; its metric goes through node_exporter's textfile directory.
+    - glpi_agent

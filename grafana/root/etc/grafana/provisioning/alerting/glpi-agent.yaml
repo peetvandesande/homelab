@@ -1,0 +1,66 @@
+# The GLPI agent on every enrolled host (homelab/glpi-agent), which sends the
+# host's inventory to GLPI once a day. Its metric comes from the wrapper that
+# runs it, through node-exporter's textfile collector. Managed from homelab/grafana.
+#
+# A single failed run already fails homelab-glpi-agent.service once its retries
+# are spent, which systemd-unit-failed reports. This catches what that cannot:
+# a timer that has stopped, or a host whose inventory has quietly gone stale.
+apiVersion: 1
+
+groups:
+  - orgId: 1
+    name: glpi-agent
+    folder: Homelab
+    interval: 5m
+    rules:
+      - uid: glpi-inventory-stale
+        title: "Host inventory stale in GLPI"
+        condition: B
+        for: 1h
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $labels.role }} has not sent GLPI an inventory in over 50h"
+          description: >-
+            homelab-glpi-agent.timer runs daily, at a random time in the six hours after midnight, so two missed runs is a fault. journalctl -u homelab-glpi-agent on the host shows the agent's own log: an "[error]" line names the cause, and no "New inventory" line means it never got as far as sending. A host that has never succeeded reads as a very large age. NoData means no host publishes the metric at all.
+        noDataState: Alerting
+        execErrState: Alerting
+        isPaused: false
+        data:
+          - refId: A
+            relativeTimeRange:
+              from: 600
+              to: 0
+            datasourceUid: "@@PROM_DS_UID@@"
+            # The age, not the stamp, so the threshold reads as a duration.
+            model:
+              editorMode: code
+              expr: 'time() - glpi_agent_last_success_timestamp_seconds{job="node"}'
+              instant: true
+              intervalMs: 1000
+              maxDataPoints: 43200
+              refId: A
+          - refId: B
+            relativeTimeRange:
+              from: 600
+              to: 0
+            datasourceUid: __expr__
+            model:
+              type: threshold
+              expression: A
+              refId: B
+              datasource:
+                type: __expr__
+                uid: __expr__
+              conditions:
+                - type: query
+                  operator:
+                    type: and
+                  query:
+                    params: [B]
+                  reducer:
+                    type: last
+                    params: []
+                  evaluator:
+                    type: gt
+                    params: [180000]

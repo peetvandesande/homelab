@@ -1,0 +1,14 @@
+[Unit]
+Description=Send the inventory to GLPI daily
+
+[Timer]
+OnCalendar=daily
+# Sixteen hosts posting to one GLPI at midnight would arrive together; spread
+# them over the night instead.
+RandomizedDelaySec=6h
+# A host that was off at the time sends on boot, so it is never more than a
+# day out of date for long.
+Persistent=true
+
+[Install]
+WantedBy=timers.target

@@ -1,0 +1,77 @@
+# glpi-agent
+
+The **GLPI agent** on every enrolled host, sending its inventory – hardware,
+packages, network, storage – to GLPI at `https://itsm.sogode.com/` once a day.
+One directory for every host, like `node-exporter/` and `apt/`.
+
+| | |
+|---|---|
+| Role | `infra/ansible/roles/glpi_agent`, in `fleet.yml`, applied on merge |
+| Version | `glpi_agent_version` and `glpi_agent_sha256` in the role's `vars/main.yml` |
+| Package | `glpi-agent_<version>-1_all.deb` from the GitHub release, inventory task only |
+| Files | `root/` mirrors the host |
+| GLPI side | native inventory, `enabled_inventory` owned by the `glpi` role |
+
+```
+/etc/glpi-agent/conf.d/homelab.cfg                 server, CA, inventory only, no listener
+/etc/systemd/system/homelab-glpi-agent.{service,timer}   the daily run
+/usr/local/sbin/homelab-glpi-agent                 runs the agent, publishes the metric
+/var/lib/glpi-agent/                               the agent's device id – keeps the host one asset
+```
+
+## Working on this
+
+**Upgrading** is a PR that bumps the two vars; the digest is the one GitHub
+lists against the `.deb` on the release page. The role installs it when the
+installed version differs, and the merge sends a fresh inventory.
+
+**An inventory now:** `systemctl start homelab-glpi-agent` on the host, then
+`journalctl -u homelab-glpi-agent`.
+
+**Which hosts:** the `fleet` group – everything in `FLEET`. The runner reaches
+all but pistis, lenora, talos, lexie and hermes; a person runs
+`fleet.yml --limit` for those. sally is outside `FLEET` by design and has no
+agent; the router, the ONT and Home Assistant OS cannot run one.
+
+**ruby and jennie have none yet.** They resolve `itsm.sogode.com` publicly, to
+ruby, whose vhost refuses their own addresses, so an agent there would get a
+403. Giving them one needs either the inside answer on those hosts or the
+inventory path opened on ruby for them – a change to the outside hosts, for the
+owner to decide.
+
+## Invariants
+
+1. **The packaged daemon is masked, before the package is installed.** It runs
+   an HTTP listener on :62354 on every address, which is how GLPI asks for an
+   inventory on demand, and the package starts it on install. Nothing here
+   needs that, so a timer runs the agent once a day instead.
+
+2. **The agent exits 0 when GLPI refuses the inventory**, or cannot be reached:
+   it logs the error and carries on. `homelab-glpi-agent` reads the outcome from
+   the log instead – success is a `New inventory` line and no `[error]` line –
+   publishes it as `glpi_agent_*` in the textfile collector, and exits 1 on
+   failure. The unit retries twice, two minutes apart, before it is left
+   failed.
+
+3. **The agent trusts the lab root explicitly** (`ca-cert-file`), not Perl's
+   bundle or the system store, because `itsm.sogode.com`'s certificate inside
+   the lab is the lab CA's.
+
+4. **Inventory is unauthenticated, and reachable from the lab and the VPN
+   only.** GLPI's `auth_required` is `none`; ruby's vhost returns 403 to the
+   internet, so only home and VPN ranges can post. Anyone on those could post
+   a fake asset. Basic auth would close that at the cost of a shared secret on
+   every host.
+
+5. **`/var/lib/glpi-agent` holds the device id** that makes a host the same
+   asset in GLPI from one run to the next. A rebuilt host gets a new id, and
+   GLPI matches it to the old asset by its import rules (serial, UUID, name) –
+   check for a duplicate after a rebuild.
+
+## Monitoring
+
+- `glpi-inventory-stale` (`grafana/.../alerting/glpi-agent.yaml`): no accepted
+  inventory from a host for 50 hours.
+- `systemd-unit-failed`: a run that failed after its retries.
+- The agent's log is in the journal, so `{host="<name>", unit="homelab-glpi-agent.service"}`
+  in Loki.

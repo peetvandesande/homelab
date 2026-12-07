@@ -114,6 +114,8 @@ RULE_UIDS=(
   # apt.yaml
   apt-not-patching apt-reboot-required apt-security-pending
   apt-services-need-restart
+  # glpi-agent.yaml
+  glpi-inventory-stale
   # heartbeat.yaml
   heartbeat
   # homeassistant-vm.yaml

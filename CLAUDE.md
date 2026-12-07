@@ -394,6 +394,9 @@ imported. Its mail is `helpdesk@itsm.sogode.com`, a mailbox on ruby: GLPI sends
 through ruby's submission port and opens tickets from what arrives there, both
 over the tunnel. See `glpi/CLAUDE.md`.
 
+Every enrolled host runs the **GLPI agent**, sending its inventory there once a
+day – `glpi-agent/CLAUDE.md`.
+
 ## Mail
 
 `hermes` (VM 109, `hermes.home`) runs **mailcow** for the Proxmox labs, so

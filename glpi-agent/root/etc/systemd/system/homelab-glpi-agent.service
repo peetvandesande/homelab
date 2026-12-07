@@ -1,0 +1,21 @@
+[Unit]
+Description=Send this host's inventory to GLPI
+Wants=network-online.target
+After=network-online.target
+# A failed run is tried twice more before the unit is left failed: on boot the
+# address can arrive after network-online.target in a container. Kept short,
+# because the unit reads as activating throughout, and systemd-unit-activating
+# fires after 15 minutes of that.
+StartLimitIntervalSec=1h
+StartLimitBurst=3
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/homelab-glpi-agent
+Restart=on-failure
+RestartSec=2min
+# An inventory takes about a minute; a hung one fails rather than hanging on.
+TimeoutStartSec=5min
+# It reads the whole machine, and should never compete with the services.
+Nice=10
+IOSchedulingClass=idle

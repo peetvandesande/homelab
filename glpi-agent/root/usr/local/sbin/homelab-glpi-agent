@@ -1,0 +1,44 @@
+#!/bin/sh
+# Send this host's inventory to GLPI, and publish whether it worked through
+# node-exporter's textfile collector.
+# Managed from homelab/glpi-agent - do not edit here.
+#
+# glpi-agent exits 0 whether or not the server took the inventory: it logs the
+# failure and carries on. So the outcome is read from its log - success is the
+# "New inventory" line and no "[error]" line - and this exits 1 on failure, so
+# the unit fails where systemd-unit-failed sees it.
+set -u
+
+agent=${GLPI_AGENT:-/usr/bin/glpi-agent}
+out=${GLPI_AGENT_TEXTFILE:-/var/lib/node_exporter/textfile/glpi_agent.prom}
+log=$(mktemp)
+trap 'rm -f "$log" "$out.$$"' EXIT
+
+"$agent" --force >"$log" 2>&1
+rc=$?
+cat "$log" >&2
+
+now=$(date +%s)
+# The last success survives a failed run, so the staleness alert measures from it.
+last=$(sed -n 's/^glpi_agent_last_success_timestamp_seconds \([0-9]*\)$/\1/p' "$out" 2>/dev/null)
+ok=0
+if [ "$rc" -eq 0 ] && grep -q '^\[info\] New inventory' "$log" && ! grep -q '^\[error\]' "$log"; then
+  ok=1
+  last=$now
+fi
+
+{
+  echo '# HELP glpi_agent_last_run_success 1 if the last run sent an inventory GLPI accepted.'
+  echo '# TYPE glpi_agent_last_run_success gauge'
+  echo "glpi_agent_last_run_success $ok"
+  echo '# HELP glpi_agent_last_run_timestamp_seconds Unix time of the last run.'
+  echo '# TYPE glpi_agent_last_run_timestamp_seconds gauge'
+  echo "glpi_agent_last_run_timestamp_seconds $now"
+  # 0 if it has never worked: a very large age, which is the right reading.
+  echo '# HELP glpi_agent_last_success_timestamp_seconds Unix time of the last accepted inventory.'
+  echo '# TYPE glpi_agent_last_success_timestamp_seconds gauge'
+  echo "glpi_agent_last_success_timestamp_seconds ${last:-0}"
+} >"$out.$$"
+mv -f "$out.$$" "$out"
+
+[ "$ok" -eq 1 ]

@@ -1,0 +1,65 @@
+---
+# The packaged unit runs the agent as a daemon with an HTTP listener on every
+# address, and the package starts it on install. Masked first, so it never runs:
+# homelab-glpi-agent.timer sends the inventory instead.
+- name: Keep the packaged daemon from ever starting
+  ansible.builtin.systemd_service:
+    name: glpi-agent.service
+    masked: true
+
+- name: Read the installed agent version
+  ansible.builtin.command: dpkg-query -W -f=${Version} glpi-agent
+  register: glpi_agent_installed
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+- name: Install the agent
+  when: glpi_agent_installed.stdout != glpi_agent_version ~ '-1'
+  block:
+    - name: Download the release
+      ansible.builtin.get_url:
+        url: "{{ glpi_agent_url }}"
+        dest: "/var/cache/apt/archives/{{ glpi_agent_deb }}"
+        checksum: "sha256:{{ glpi_agent_sha256 }}"
+        mode: "0644"
+
+    # Without Recommends, so what the agent needs from them is named: HTTPS for
+    # LWP (only a Recommends of libwww-perl), and dmidecode, which is where
+    # lenora's and the VMs' hardware comes from.
+    - name: Install what the package only recommends
+      ansible.builtin.apt:
+        name: [liblwp-protocol-https-perl, libio-socket-ssl-perl, dmidecode]
+        install_recommends: false
+        update_cache: true
+        cache_valid_time: 3600
+
+    # apt resolves the Depends from Debian. Skipped under --check, where the
+    # download above did not happen.
+    - name: Install the package
+      ansible.builtin.apt:
+        deb: "/var/cache/apt/archives/{{ glpi_agent_deb }}"
+        install_recommends: false
+      when: not ansible_check_mode
+      notify: Send an inventory
+
+- name: Install the configuration and the daily run
+  ansible.builtin.copy:
+    src: "{{ glpi_agent_source }}/{{ item.path }}"
+    dest: "/{{ item.path }}"
+    owner: root
+    group: root
+    mode: "{{ item.mode }}"
+  loop:
+    - { path: etc/glpi-agent/conf.d/homelab.cfg, mode: "0644" }
+    - { path: etc/systemd/system/homelab-glpi-agent.service, mode: "0644" }
+    - { path: etc/systemd/system/homelab-glpi-agent.timer, mode: "0644" }
+    - { path: usr/local/sbin/homelab-glpi-agent, mode: "0755" }
+  notify: Send an inventory
+
+- name: Keep the daily run on
+  ansible.builtin.systemd_service:
+    name: homelab-glpi-agent.timer
+    enabled: true
+    state: started
+    daemon_reload: true

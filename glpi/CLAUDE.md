@@ -44,6 +44,11 @@ first; plugins lag behind them.
 plugin that is not on the Marketplace is unpacked there by hand. They are state,
 like tickets, and are backed up with them.
 
+**Inventory** is GLPI's native one, at `/front/inventory.php`: every enrolled
+host's agent posts there daily (`glpi-agent/CLAUDE.md`). The role owns
+`enabled_inventory` (`glpi_inventory_settings`); the rest of Administration >
+Inventory is the UI's.
+
 **Configuration through the UI is fine** for everything the role does not set:
 it owns the settings in `glpi_settings` (URL, API, notification addresses,
 SMTP) and the one mail collector in `glpi_collector`, and leaves the rest of

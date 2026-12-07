@@ -37,7 +37,7 @@ roles() { printf '^infra/ansible/roles/(%s)/' "$1"; }
 need=()
 matches "^ca/scripts/enrol\.sh$|$(roles 'enrol')|^infra/ansible/enrol\.yml" && need+=(enrol)
 # A FLEET change can be a new host, which needs the baseline as well as a certificate.
-matches "^ca/scripts/enrol\.sh$|^(alloy/root|apt/|fleet/|node-exporter/)|$(roles 'node_exporter|hygiene|apt_security|alloy')|^infra/ansible/fleet\.yml" && need+=(fleet)
+matches "^ca/scripts/enrol\.sh$|^(alloy/root|apt/|fleet/|glpi-agent/root/|node-exporter/)|$(roles 'node_exporter|hygiene|apt_security|alloy|glpi_agent')|^infra/ansible/fleet\.yml" && need+=(fleet)
 # DNS before monitoring: a new host's name must exist before Prometheus first
 # asks for it, or Themis caches the NXDOMAIN for the zone's negative TTL, an hour.
 matches "^dns/(pythia|delphi|themis|ansible)/|$(roles 'dns_stack')|^infra/ansible/dns\.yml" && need+=(dns)

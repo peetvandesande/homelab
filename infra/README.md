@@ -206,6 +206,9 @@ after the table was numbered.
 - **GLPI**, outside the task list: three PRs – the guest (CT 304, OpenTofu),
   the service, and its public side on ruby. `glpi/CLAUDE.md`, "Building it",
   has the order and the person-run steps between them.
+- **GLPI agent**, outside the task list: on every `FLEET` host by `fleet.yml`
+  (7 December 2026). pistis, lenora, talos and lexie need a person's
+  `fleet.yml --limit`; ruby and jennie have none yet – `glpi-agent/CLAUDE.md`.
 
 - **13 November:** read the first live night, `{identifier="homelab-action"} |=
   "reboot:security"`: ruby and jennie should each reach `succeeded` after their

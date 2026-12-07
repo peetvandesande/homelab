@@ -1,0 +1,8 @@
+---
+glpi_agent_source: "{{ role_path }}/../../../../glpi-agent/root"
+# An upgrade is a bump of these two: the version, and the .deb's digest as the
+# GitHub release lists it.
+glpi_agent_version: "1.21"
+glpi_agent_sha256: a17c94e6d05d443df2a3468b8174f33479d3d7949d962f719b3a4f9fab89f9c4
+glpi_agent_deb: "glpi-agent_{{ glpi_agent_version }}-1_all.deb"
+glpi_agent_url: "https://github.com/glpi-project/glpi-agent/releases/download/{{ glpi_agent_version }}/{{ glpi_agent_deb }}"

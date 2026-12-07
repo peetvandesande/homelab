@@ -402,6 +402,22 @@
         group: root
         mode: "0600"
 
+- name: Read the inventory settings
+  ansible.builtin.command:
+    argv: [mariadb, -N, glpi, -e, "SELECT CONCAT(name, '=', value) FROM glpi_configs WHERE context = 'inventory'"]
+  register: glpi_inventory_current
+  changed_when: false
+  check_mode: false
+
+- name: Apply the inventory settings
+  ansible.builtin.command:
+    argv: "{{ glpi_console + ['config:set', '--context=inventory', item.key, item.value] }}"
+  loop: "{{ glpi_inventory_settings | dict2items }}"
+  loop_control:
+    label: "{{ item.key }}"
+  when: (item.key ~ '=' ~ item.value) not in glpi_inventory_current.stdout_lines
+  changed_when: true
+
 # Mail collectors have no console command, so this goes through GLPI's REST
 # API, which encrypts the password as the UI would. nginx admits the API from
 # this host alone; the certificate carries 127.0.0.1.

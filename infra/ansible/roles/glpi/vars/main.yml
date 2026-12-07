@@ -89,6 +89,11 @@ glpi_settings:
   smtp_passwd: "{{ glpi_mail_password }}"
   smtp_check_certificate: "1"
 
+# Native inventory, which every lab host's glpi-agent posts to
+# (homelab/glpi-agent). Read back and set only when different: none is secret.
+glpi_inventory_settings:
+  enabled_inventory: "1"
+
 # The one mail collector: IMAPS on ruby. Tickets are opened from what arrives,
 # and the processed mail is filed in the folders named here.
 glpi_collector:
