@@ -1,9 +1,17 @@
 ---
-# Not waited for: an inventory takes a minute, and a failure shows in the metric
+# Not at once, and not waited for. Every host posting together on a merge makes
+# GLPI fail concurrent updates (MySQL error 1020), so each starts at its own
+# point in the next ten minutes, fixed per host. A failure shows in the metric
 # and the unit rather than failing the play for every other host.
 - name: Send an inventory
-  ansible.builtin.systemd_service:
-    name: homelab-glpi-agent.service
-    state: started
-    daemon_reload: true
-    no_block: true
+  ansible.builtin.command:
+    argv:
+      - systemd-run
+      - --collect
+      - "--on-active={{ 30 + 570 | random(seed=inventory_hostname) }}"
+      - --timer-property=AccuracySec=1s
+      - systemctl
+      - start
+      - --no-block
+      - homelab-glpi-agent.service
+  changed_when: true

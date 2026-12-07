@@ -58,6 +58,23 @@
     - { path: usr/local/sbin/homelab-glpi-agent, mode: "0755" }
   notify: Send an inventory
 
+- name: Read whether this is a container
+  ansible.builtin.command: systemd-detect-virt --container
+  register: glpi_agent_virt
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+- name: Leave lenora's devices out of a container's inventory
+  ansible.builtin.copy:
+    src: "{{ glpi_agent_source }}/etc/glpi-agent/conf.d/lxc.cfg"
+    dest: /etc/glpi-agent/conf.d/lxc.cfg
+    owner: root
+    group: root
+    mode: "0644"
+  when: glpi_agent_virt.stdout == 'lxc'
+  notify: Send an inventory
+
 - name: Keep the daily run on
   ansible.builtin.systemd_service:
     name: homelab-glpi-agent.timer

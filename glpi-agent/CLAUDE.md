@@ -15,6 +15,7 @@ One directory for every host, like `node-exporter/` and `apt/`.
 
 ```
 /etc/glpi-agent/conf.d/homelab.cfg                 server, CA, inventory only, no listener
+/etc/glpi-agent/conf.d/lxc.cfg                     containers only: leave lenora's devices out
 /etc/systemd/system/homelab-glpi-agent.{service,timer}   the daily run
 /usr/local/sbin/homelab-glpi-agent                 runs the agent, publishes the metric
 /var/lib/glpi-agent/                               the agent's device id – keeps the host one asset
@@ -66,7 +67,17 @@ hosts, for the owner to decide.
    a fake asset. Basic auth would close that at the cost of a shared secret on
    every host.
 
-5. **`/var/lib/glpi-agent` holds the device id** that makes a host the same
+5. **A container leaves out the hardware categories** (`lxc.cfg`). It sees
+   lenora's USB and PCI devices and would report them as its own; the USB ones
+   become peripherals every container links to, and on 7 December 2026 the
+   first deploy had nine containers fighting over those rows, failing with
+   MySQL error 1020. lenora's own agent reports its hardware.
+
+6. **A deploy staggers the first run** over ten minutes, a fixed point per
+   host, for the same reason: GLPI does not take many inventories at once
+   well. The daily timer spreads them over six hours.
+
+7. **`/var/lib/glpi-agent` holds the device id** that makes a host the same
    asset in GLPI from one run to the next. A rebuilt host gets a new id, and
    GLPI matches it to the old asset by its import rules (serial, UUID, name) –
    check for a duplicate after a rebuild.
