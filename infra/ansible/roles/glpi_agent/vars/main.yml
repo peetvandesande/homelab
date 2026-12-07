@@ -1,5 +1,6 @@
 ---
 glpi_agent_source: "{{ role_path }}/../../../../glpi-agent/root"
+glpi_agent_root_ca: "{{ role_path }}/../../../../ca/rootca/certs/root.crt"
 # An upgrade is a bump of these two: the version, and the .deb's digest as the
 # GitHub release lists it.
 glpi_agent_version: "1.21"

@@ -36,3 +36,5 @@
     # Debian security updates, unattended, as on the fleet, and a reboot for one
     # only under homelab/apt's "Security reboots".
     - apt_security
+    # The GLPI agent, as on the fleet: inventory to glpi.home over the tunnels.
+    - glpi_agent

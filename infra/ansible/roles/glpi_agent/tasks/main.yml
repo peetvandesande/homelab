@@ -44,6 +44,14 @@
       when: not ansible_check_mode
       notify: Send an inventory
 
+- name: Install the lab root the agent trusts
+  ansible.builtin.copy:
+    src: "{{ glpi_agent_root_ca }}"
+    dest: /etc/glpi-agent/homelab-root-g2.crt
+    owner: root
+    group: root
+    mode: "0644"
+
 - name: Install the configuration and the daily run
   ansible.builtin.copy:
     src: "{{ glpi_agent_source }}/{{ item.path }}"
