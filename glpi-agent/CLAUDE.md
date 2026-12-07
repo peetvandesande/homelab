@@ -1,7 +1,8 @@
 # glpi-agent
 
 The **GLPI agent** on every enrolled host, sending its inventory – hardware,
-packages, network, storage – to GLPI at `https://itsm.sogode.com/` once a day.
+packages, network, storage – to GLPI at `https://glpi.home/front/inventory.php`
+once a day.
 One directory for every host, like `node-exporter/` and `apt/`.
 
 | | |
@@ -33,11 +34,10 @@ all but pistis, lenora, talos, lexie and hermes; a person runs
 `fleet.yml --limit` for those. sally is outside `FLEET` by design and has no
 agent; the router, the ONT and Home Assistant OS cannot run one.
 
-**ruby and jennie have none yet.** They resolve `itsm.sogode.com` publicly, to
-ruby, whose vhost refuses their own addresses, so an agent there would get a
-403. Giving them one needs either the inside answer on those hosts or the
-inventory path opened on ruby for them – a change to the outside hosts, for the
-owner to decide.
+**ruby and jennie have none yet.** `itsm.sogode.com` from there is ruby,
+whose vhost refuses their own addresses, and whether they resolve `glpi.home`
+over the tunnels has not been checked. Adding them is a change to the outside
+hosts, for the owner to decide.
 
 ## Invariants
 
@@ -53,9 +53,12 @@ owner to decide.
    failure. The unit retries twice, two minutes apart, before it is left
    failed.
 
-3. **The agent trusts the lab root explicitly** (`ca-cert-file`), not Perl's
-   bundle or the system store, because `itsm.sogode.com`'s certificate inside
-   the lab is the lab CA's.
+3. **The agent posts to `glpi.home`, not `itsm.sogode.com`**, and trusts the
+   lab root explicitly (`ca-cert-file`). themis, delphi and pythia resolve
+   through the router, which answers `itsm.sogode.com` publicly – ruby, with a
+   Let's Encrypt certificate – so on those three the first deploy failed
+   verification on 7 December 2026. `glpi.home` is glpi from every host, and
+   glpi's certificate carries it.
 
 4. **Inventory is unauthenticated, and reachable from the lab and the VPN
    only.** GLPI's `auth_required` is `none`; ruby's vhost returns 403 to the

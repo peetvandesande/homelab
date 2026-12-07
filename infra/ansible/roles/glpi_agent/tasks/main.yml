@@ -15,7 +15,8 @@
   check_mode: false
 
 - name: Install the agent
-  when: glpi_agent_installed.stdout != glpi_agent_version ~ '-1'
+  # The package carries an epoch (1:1.21-1), which the release's file name does not.
+  when: glpi_agent_installed.stdout | regex_replace('^[0-9]+:', '') != glpi_agent_version ~ '-1'
   block:
     - name: Download the release
       ansible.builtin.get_url:
