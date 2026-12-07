@@ -1,9 +1,19 @@
 ---
+# A deploy's run must not be refused for the retries of an earlier failure:
+# those count against the unit's start limit, and a refused start leaves it
+# failed with start-limit-hit. So the failed state and the counter are cleared
+# first. Doing it here, and only here, keeps a real failure visible until the
+# next deploy or the next day's run.
+- name: Send an inventory
+  ansible.builtin.command: systemctl reset-failed homelab-glpi-agent.service
+  changed_when: true
+  listen: Send an inventory
+
 # Not at once, and not waited for. Every host posting together on a merge makes
 # GLPI fail concurrent updates (MySQL error 1020), so each starts at its own
 # point in the next ten minutes, fixed per host. A failure shows in the metric
 # and the unit rather than failing the play for every other host.
-- name: Send an inventory
+- name: Schedule the inventory
   ansible.builtin.command:
     argv:
       - systemd-run
@@ -15,3 +25,4 @@
       - --no-block
       - homelab-glpi-agent.service
   changed_when: true
+  listen: Send an inventory

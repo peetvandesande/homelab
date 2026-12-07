@@ -77,7 +77,10 @@ them.
 
 6. **A deploy staggers the first run** over ten minutes, a fixed point per
    host, for the same reason: GLPI does not take many inventories at once
-   well. The daily timer spreads them over six hours.
+   well. The daily timer spreads them over six hours. It clears the unit's
+   failed state and start limit first: the retries of an earlier failure count
+   against the limit (three starts an hour), and on 7 December 2026 they left
+   six hosts refusing the deploy's run with `start-limit-hit`.
 
 7. **`/var/lib/glpi-agent` holds the device id** that makes a host the same
    asset in GLPI from one run to the next. A rebuilt host gets a new id, and

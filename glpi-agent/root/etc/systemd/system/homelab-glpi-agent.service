@@ -5,7 +5,8 @@ After=network-online.target
 # A failed run is tried twice more before the unit is left failed: on boot the
 # address can arrive after network-online.target in a container. Kept short,
 # because the unit reads as activating throughout, and systemd-unit-activating
-# fires after 15 minutes of that.
+# fires after 15 minutes of that. Every start counts against the limit, the
+# daily one included; a deploy clears it before its own run.
 StartLimitIntervalSec=1h
 StartLimitBurst=3
 
