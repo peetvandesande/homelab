@@ -52,6 +52,16 @@ lenora_daedalus_virtio_version: 0.1.302
 lenora_daedalus_virtio_sha256: 303f7ae40dad495d6ae474fdc571df58958a4dbc5c37a522d80f9a203867949d
 lenora_daedalus_iso_dir: /hddpool/isos/template/iso
 lenora_daedalus_work: /var/lib/homelab-daedalus
-lenora_daedalus_private: "{{ lookup('ansible.builtin.env', 'HOMELAB_PRIVATE') | default(lookup('ansible.builtin.env', 'HOME') ~ '/projects/homelab-private', true) }}"
-lenora_daedalus_secrets: "{{ lookup('ansible.builtin.file', lenora_daedalus_private ~ '/daedalus/secrets.env', errors='ignore') | default('', true) }}"
-lenora_daedalus_password: "{{ lenora_daedalus_secrets | regex_search('(?m)^ADMIN_PASSWORD=(.*)$', '\\1') | default([''], true) | first | regex_replace(\"^'([^']*)'$\", '\\1') }}"
+lenora_daedalus_virtio_url: >-
+  https://fedorapeople.org/groups/virt/virtio-win/direct-downloads/archive-virtio/virtio-win-{{
+  lenora_daedalus_virtio_version }}-1/virtio-win-{{ lenora_daedalus_virtio_version }}.iso
+lenora_daedalus_private: >-
+  {{ lookup('ansible.builtin.env', 'HOMELAB_PRIVATE')
+     | default(lookup('ansible.builtin.env', 'HOME') ~ '/projects/homelab-private', true) }}
+lenora_daedalus_secrets: >-
+  {{ lookup('ansible.builtin.file', lenora_daedalus_private ~ '/daedalus/secrets.env', errors='ignore')
+     | default('', true) }}
+lenora_daedalus_password: >-
+  {{ (lenora_daedalus_secrets | regex_search('(?m)^ADMIN_PASSWORD=(.*)$', '\1') | first
+      | regex_replace("^'([^']*)'$", '\1'))
+     if lenora_daedalus_secrets is search('(?m)^ADMIN_PASSWORD=') else '' }}

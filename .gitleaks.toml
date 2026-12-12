@@ -1,3 +1,9 @@
 # Allowlists for false positives only. Never list a real secret here: rotate it.
 [extend]
 useDefault = true
+
+# Microsoft's published generic Windows 11 Pro install key (daedalus): it selects
+# the edition in Setup and cannot activate anything.
+[[allowlists]]
+description = "Generic Windows install key"
+regexes = ['''^VK7JG-NPHTM-C97JM-9MPGT-3V66T$''']

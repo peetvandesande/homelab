@@ -43,7 +43,7 @@
 
     - name: Download the VirtIO drivers
       ansible.builtin.get_url:
-        url: "https://fedorapeople.org/groups/virt/virtio-win/direct-downloads/archive-virtio/virtio-win-{{ lenora_daedalus_virtio_version }}-1/virtio-win-{{ lenora_daedalus_virtio_version }}.iso"
+        url: "{{ lenora_daedalus_virtio_url }}"
         dest: "{{ lenora_daedalus_iso_dir }}/virtio-win-{{ lenora_daedalus_virtio_version }}.iso"
         checksum: "sha256:{{ lenora_daedalus_virtio_sha256 }}"
         owner: root
