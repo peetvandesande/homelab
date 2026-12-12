@@ -490,18 +490,75 @@ The root CA key is in the owner's Bitwarden vault and nowhere else;
 `ca/README.md` says how to use it. No agent or automated account other than the
 deploy runner ever holds a token.
 
-### Taking over
+### Setting up a computer
 
-You need a Bitwarden account with access to the organisation. In Secrets Manager
-create a machine account with access to both projects and copy its access token.
+For a second Mac, a replacement laptop, or taking the lab over. Nothing is copied
+between computers: each one rebuilds `~/projects/homelab-private` from Bitwarden.
+The installer supports Apple Silicon Macs and x86_64 Linux. `pull` also writes
+the intermediate CA key, so use only a computer you fully trust, with disk
+encryption on, and keep the files out of iCloud, Dropbox and Git.
+
+1. If another computer already holds the secrets, run `scripts/vault.py verify`
+   there first. Import anything it has that Bitwarden lacks.
+2. In Secrets Manager, create an access token for the new computer, on a machine
+   account with access to both projects. One token per computer, so that one can
+   be revoked alone. This needs a Bitwarden account in the organisation.
+3. On the LAN or the VPN, with the computer's SSH key added to Forgejo:
+
+   ```sh
+   git clone git@git.sogode.com:peet/homelab.git ~/projects/homelab
+   cd ~/projects/homelab/infra
+   scripts/install-bws.sh            # into ~/.local/bin, which must be on PATH
+   ```
+
+4. Store the token: on a Mac in the keychain, as below. On Linux, set it for the
+   current shell without it reaching the history:
+
+   ```sh
+   read -rs BWS_ACCESS_TOKEN && export BWS_ACCESS_TOKEN
+   ```
+
+5. Fetch the secrets:
+
+   ```sh
+   scripts/vault.py pull             # rebuild every local file, mode 600
+   scripts/vault.py verify           # names only; exits non-zero on any difference
+   ```
+
+If a computer is lost, revoke its token and rotate the secrets it held: the files
+on its disk outlive the token.
+
+### The token in the macOS keychain
+
+`vault.py` reads the token from the login keychain when `BWS_ACCESS_TOKEN` is not
+set. Add it once per Mac:
 
 ```sh
-scripts/install-bws.sh
-export BWS_ACCESS_TOKEN=...          # from a password prompt or clipboard, not typed into history
-                                     # or, on a Mac, once into the keychain – vault.py's docstring
-scripts/vault.py pull                # rebuild every local file, mode 600
-scripts/vault.py verify              # names only; exits non-zero on any difference
+security add-generic-password -a "$USER" -s homelab-bws -T "" -w
 ```
+
+Keep `-w` last and without a value: `security` then prompts for the token, twice,
+so it never reaches the shell history. `-T ""` trusts no application, so macOS
+asks before every read. Choose **Allow** each time, never **Always Allow**, or
+anything running as you could read the token unasked.
+
+To replace the token, or to undo an Always Allow, delete the item and add it again:
+
+```sh
+security delete-generic-password -s homelab-bws
+```
+
+### Keeping computers in step
+
+Bitwarden is the only link between them, and `vault.py` does not merge:
+
+- **Pull before you edit.** `import` uploads every value that differs, so from an
+  out-of-date computer it puts old secrets back. Naming the keys, as in
+  `scripts/vault.py import grafana/HA_WEBHOOK_ID`, limits it to those.
+- **Import before you pull.** `pull` overwrites local changes that were not
+  imported.
+- **After a change**, run `git pull`, for the manifest, and `scripts/vault.py pull`
+  on the other computers.
 
 ### Rules
 
