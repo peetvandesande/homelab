@@ -215,3 +215,6 @@
   retries: 15
   delay: 2
   check_mode: false
+
+- name: Build daedalus's install media
+  ansible.builtin.import_tasks: daedalus.yml

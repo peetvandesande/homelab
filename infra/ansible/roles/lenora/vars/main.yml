@@ -34,3 +34,24 @@ lenora_units:
   - { src: homeassistant/lenora, name: homelab-ha-tls-renew.timer }
   - { src: homeassistant/lenora, name: homelab-ha-metrics.service }
   - { src: homeassistant/lenora, name: homelab-ha-metrics.timer }
+# daedalus, the Windows build VM: the media it installs from (tasks/daedalus.yml,
+# homelab/daedalus). A newer Windows ISO is a new path here; the role rebuilds
+# daedalus-install.iso from it, and the next reinstall uses it.
+lenora_daedalus_source: "{{ lenora_repo }}/daedalus/lenora"
+lenora_daedalus_windows_iso: /hddpool/media/software/OS/Microsoft/Windows11_Client_x64_en-gb_26300_9457.iso
+lenora_daedalus_install_source: >-
+  {{ lenora_daedalus_windows_iso }} {{ lenora_daedalus_windows.stat.size | default('') }}
+  {{ lenora_daedalus_windows.stat.mtime | default('') }}
+lenora_daedalus_edition: Windows 11 Pro
+# Microsoft's published generic key for Pro: it picks the edition, never activates.
+lenora_daedalus_product_key: VK7JG-NPHTM-C97JM-9MPGT-3V66T
+lenora_daedalus_user: peet
+lenora_daedalus_timezone: Romance Standard Time
+lenora_daedalus_input_locale: "0809:00000809"
+lenora_daedalus_virtio_version: 0.1.302
+lenora_daedalus_virtio_sha256: 303f7ae40dad495d6ae474fdc571df58958a4dbc5c37a522d80f9a203867949d
+lenora_daedalus_iso_dir: /hddpool/isos/template/iso
+lenora_daedalus_work: /var/lib/homelab-daedalus
+lenora_daedalus_private: "{{ lookup('ansible.builtin.env', 'HOMELAB_PRIVATE') | default(lookup('ansible.builtin.env', 'HOME') ~ '/projects/homelab-private', true) }}"
+lenora_daedalus_secrets: "{{ lookup('ansible.builtin.file', lenora_daedalus_private ~ '/daedalus/secrets.env', errors='ignore') | default('', true) }}"
+lenora_daedalus_password: "{{ lenora_daedalus_secrets | regex_search('(?m)^ADMIN_PASSWORD=(.*)$', '\\1') | default([''], true) | first | regex_replace(\"^'([^']*)'$\", '\\1') }}"

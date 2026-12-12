@@ -1,0 +1,161 @@
+---
+# daedalus's install media, in the isos storage where its VM finds them
+# (homelab/daedalus):
+#
+#   daedalus-install.iso  the Windows ISO, rebuilt to boot without "Press any key"
+#   daedalus-config.iso   autounattend.xml, the first-logon script, the VirtIO drivers
+#
+# Nothing here touches the VM. A fresh install is OpenTofu's -replace, which then
+# boots from these. Until the Windows ISO is uploaded and the password is in
+# homelab-private, this says so and builds nothing, so the rest of lenora's role
+# is never held up by it.
+- name: Look for daedalus's Windows ISO
+  ansible.builtin.stat:
+    path: "{{ lenora_daedalus_windows_iso }}"
+    get_checksum: false
+  register: lenora_daedalus_windows
+
+- name: Say why daedalus's media are not built
+  ansible.builtin.debug:
+    msg: >-
+      Skipping daedalus's ISOs: {{ 'no ' ~ lenora_daedalus_windows_iso if not lenora_daedalus_windows.stat.exists
+      else 'ADMIN_PASSWORD is empty in homelab-private/daedalus/secrets.env' }}
+  when: not (lenora_daedalus_windows.stat.exists and lenora_daedalus_password | length > 0)
+
+- name: Build daedalus's media
+  when: lenora_daedalus_windows.stat.exists and lenora_daedalus_password | length > 0
+  block:
+    - name: Install the ISO tools
+      ansible.builtin.apt:
+        name: [genisoimage, xorriso]
+        state: present
+
+    - name: Create the work directories
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: directory
+        owner: root
+        group: root
+        mode: "0700"
+      loop:
+        - "{{ lenora_daedalus_work }}"
+        - "{{ lenora_daedalus_work }}/config"
+
+    - name: Download the VirtIO drivers
+      ansible.builtin.get_url:
+        url: "https://fedorapeople.org/groups/virt/virtio-win/direct-downloads/archive-virtio/virtio-win-{{ lenora_daedalus_virtio_version }}-1/virtio-win-{{ lenora_daedalus_virtio_version }}.iso"
+        dest: "{{ lenora_daedalus_iso_dir }}/virtio-win-{{ lenora_daedalus_virtio_version }}.iso"
+        checksum: "sha256:{{ lenora_daedalus_virtio_sha256 }}"
+        owner: root
+        group: root
+        mode: "0644"
+
+    # Only what Windows 11 Setup needs: the disk and network drivers, plus the
+    # serial and balloon ones the guest tools would otherwise ask about.
+    - name: Unpack the drivers and guest tools for this version
+      ansible.builtin.shell:
+        cmd: |
+          set -euo pipefail
+          iso={{ lenora_daedalus_iso_dir }}/virtio-win-{{ lenora_daedalus_virtio_version }}.iso
+          stage={{ lenora_daedalus_work }}/virtio-{{ lenora_daedalus_virtio_version }}
+          rm -rf "$stage.tmp"
+          mkdir -p "$stage.tmp"/'$WinPEDriver$'
+          for d in vioscsi NetKVM vioserial Balloon; do
+            xorriso -osirrox on -indev "$iso" -extract "/$d/w11/amd64" "$stage.tmp"/'$WinPEDriver$'/"$d" 2>/dev/null
+          done
+          xorriso -osirrox on -indev "$iso" -extract /virtio-win-guest-tools.exe "$stage.tmp/virtio-win-guest-tools.exe" 2>/dev/null
+          chmod -R u+w "$stage.tmp"
+          mv "$stage.tmp" "$stage"
+        creates: "{{ lenora_daedalus_work }}/virtio-{{ lenora_daedalus_virtio_version }}"
+        executable: /bin/bash
+
+    - name: Stage the drivers and guest tools
+      ansible.builtin.copy:
+        src: "{{ lenora_daedalus_work }}/virtio-{{ lenora_daedalus_virtio_version }}/"
+        dest: "{{ lenora_daedalus_work }}/config/"
+        remote_src: true
+        owner: root
+        group: root
+        mode: preserve
+      register: lenora_daedalus_drivers
+
+    # It carries the password, so no diff.
+    - name: Stage the answer file
+      ansible.builtin.template:
+        src: "{{ lenora_daedalus_source }}/autounattend.xml"
+        dest: "{{ lenora_daedalus_work }}/config/autounattend.xml"
+        owner: root
+        group: root
+        mode: "0600"
+      diff: false
+      register: lenora_daedalus_answer
+
+    - name: Stage the first-logon script and keys
+      ansible.builtin.copy:
+        src: "{{ lenora_daedalus_source }}/{{ item }}"
+        dest: "{{ lenora_daedalus_work }}/config/{{ item }}"
+        owner: root
+        group: root
+        mode: "0644"
+      loop: [daedalus-setup.ps1, administrators_authorized_keys]
+      register: lenora_daedalus_files
+
+    - name: Look for daedalus-config.iso
+      ansible.builtin.stat:
+        path: "{{ lenora_daedalus_iso_dir }}/daedalus-config.iso"
+        get_checksum: false
+      register: lenora_daedalus_config_iso
+
+    - name: Build daedalus-config.iso
+      ansible.builtin.shell:
+        cmd: |
+          set -euo pipefail
+          out={{ lenora_daedalus_iso_dir }}/daedalus-config.iso
+          genisoimage -quiet -J -joliet-long -r -V DAEDALUS_CFG -o "$out.tmp" {{ lenora_daedalus_work }}/config
+          chmod 0600 "$out.tmp"
+          mv "$out.tmp" "$out"
+        executable: /bin/bash
+      changed_when: true
+      when: >-
+        not lenora_daedalus_config_iso.stat.exists
+        or lenora_daedalus_drivers is changed
+        or lenora_daedalus_answer is changed
+        or lenora_daedalus_files is changed
+
+    # The stock ISO's EFI loader waits a few seconds for a key and then gives up,
+    # which no unattended install can answer. Windows ships the same loader
+    # without the prompt as efisys_noprompt.bin; the rebuild boots that instead
+    # and changes nothing else. UDF because install.wim is over 4 GB.
+    - name: Read which Windows ISO daedalus-install.iso came from
+      ansible.builtin.slurp:
+        src: "{{ lenora_daedalus_work }}/install.source"
+      register: lenora_daedalus_install_stamp
+      failed_when: false
+
+    - name: Look for daedalus-install.iso
+      ansible.builtin.stat:
+        path: "{{ lenora_daedalus_iso_dir }}/daedalus-install.iso"
+        get_checksum: false
+      register: lenora_daedalus_install_iso
+
+    - name: Rebuild daedalus-install.iso from the Windows ISO
+      ansible.builtin.shell:
+        cmd: |
+          set -euo pipefail
+          out={{ lenora_daedalus_iso_dir }}/daedalus-install.iso
+          mnt=$(mktemp -d)
+          trap 'umount "$mnt" 2>/dev/null || true; rmdir "$mnt"' EXIT
+          mount -t udf -o loop,ro {{ lenora_daedalus_windows_iso | quote }} "$mnt"
+          test -f "$mnt/efi/microsoft/boot/efisys_noprompt.bin"
+          genisoimage -quiet -iso-level 3 -udf -allow-limited-size -J -joliet-long -D -N \
+            -relaxed-filenames -V DAEDALUS_WIN -hide boot.catalog \
+            -e efi/microsoft/boot/efisys_noprompt.bin -no-emul-boot \
+            -o "$out.tmp" "$mnt"
+          mv "$out.tmp" "$out"
+          printf '%s\n' {{ lenora_daedalus_install_source | quote }} > {{ lenora_daedalus_work }}/install.source
+        executable: /bin/bash
+      changed_when: true
+      when: >-
+        not lenora_daedalus_install_iso.stat.exists
+        or lenora_daedalus_install_stamp.content is not defined
+        or (lenora_daedalus_install_stamp.content | b64decode | trim) != lenora_daedalus_install_source

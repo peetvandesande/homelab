@@ -209,6 +209,10 @@ after the table was numbered.
 - **GLPI agent**, outside the task list: on every `FLEET` host by `fleet.yml`
   (7 December 2026). pistis, lenora, talos and lexie need a person's
   `fleet.yml --limit`, and ruby and jennie `outside.yml` – `glpi-agent/CLAUDE.md`.
+- **daedalus**, outside the task list: a disposable Windows 11 VM for building
+  MSIs with WiX, reinstalled from scratch by one `-replace` (12 December 2026).
+  Two PRs – its install media on lenora, then the guest – `daedalus/CLAUDE.md`,
+  "Building it".
 
 - **13 November:** read the first live night, `{identifier="homelab-action"} |=
   "reboot:security"`: ruby and jennie should each reach `succeeded` after their
