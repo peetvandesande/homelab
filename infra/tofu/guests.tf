@@ -1487,3 +1487,86 @@ resource "proxmox_virtual_environment_container" "glpi" {
     ]
   }
 }
+
+# Windows 11 for building MSIs with WiX - homelab/daedalus. Disposable, so no
+# prevent_destroy and no disk backup: a clean reinstall is
+#   scripts/tofu.sh apply -replace=proxmox_virtual_environment_vm.daedalus
+# which tofu-apply.sh refuses, so a person runs it. The new VM boots the install
+# ISO and installs unattended from daedalus-config.iso; lenora's role builds both.
+resource "proxmox_virtual_environment_vm" "daedalus" {
+  bios                                 = "ovmf"
+  boot_order                           = ["scsi0", "ide2"]
+  delete_unreferenced_disks_on_destroy = true
+  description                          = "daedalus - Windows 11 for WiX builds, disposable, see homelab/daedalus\n\nRDP daedalus.home:3389, ssh peet@daedalus.home"
+  machine                              = "q35"
+  name                                 = "daedalus"
+  node_name                            = "lenora"
+  on_boot                              = false
+  pool_id                              = "Non-Production"
+  purge_on_destroy                     = true
+  scsi_hardware                        = "virtio-scsi-single"
+  started                              = true
+  stop_on_destroy                      = true
+  tablet_device                        = true
+  vm_id                                = 200
+  network_device {
+    bridge      = "vmbr0"
+    firewall    = false
+    mac_address = "BC:24:11:57:1D:0E"
+    model       = "virtio"
+  }
+  # The agent comes with the guest tools at the end of the install, so never
+  # wait for it.
+  agent {
+    enabled = true
+    type    = "virtio"
+    wait_for_ip {
+      disabled = true
+    }
+  }
+  cdrom {
+    file_id   = "isos:iso/daedalus-install.iso"
+    interface = "ide2"
+  }
+  cdrom {
+    file_id   = "isos:iso/daedalus-config.iso"
+    interface = "ide0"
+  }
+  cpu {
+    cores   = 4
+    sockets = 1
+    type    = "host"
+  }
+  disk {
+    aio          = "io_uring"
+    backup       = false
+    cache        = "none"
+    datastore_id = "ssdpool"
+    discard      = "on"
+    file_format  = "raw"
+    interface    = "scsi0"
+    iothread     = true
+    size         = 128
+    ssd          = true
+  }
+  efi_disk {
+    datastore_id      = "ssdpool"
+    file_format       = "raw"
+    pre_enrolled_keys = true
+    type              = "4m"
+  }
+  memory {
+    dedicated = 16384
+  }
+  operating_system {
+    type = "win11"
+  }
+  tpm_state {
+    datastore_id = "ssdpool"
+    version      = "v2.0"
+  }
+  # Turned on and off by hand as it is needed; that is not drift.
+  lifecycle {
+    ignore_changes = [started]
+  }
+}
