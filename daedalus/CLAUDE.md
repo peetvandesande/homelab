@@ -47,7 +47,7 @@ pull request and then a reinstall. Windows Update is left on its defaults.
   ```
 
   That destroys the VM, its disk, EFI vars and TPM, and makes a new one with the
-  same ID and MAC, which boots straight into Setup. About 45 minutes later it
+  same ID and MAC, which boots straight into Setup. About 50 minutes later it
   has restarted with everything above. Check `C:\daedalus-setup.status`: it says
   `ok`, or `failed:` and the steps that failed. `C:\daedalus-setup.log` has the
   detail. Every step is safe to repeat: after a failure, run
@@ -91,6 +91,11 @@ edition name still matches `lenora_daedalus_edition`
 (`wiminfo` from `wimtools`, on
 `sources/install.wim` in the mounted ISO). Then merge, run `platform.yml` for
 lenora, and reinstall.
+
+**Tested end to end** on 12 December 2026, with build 26300.9457, in a throwaway
+VM set up like this one. It took about 50 minutes from first boot to
+`ok`, and needed no input. Afterwards `cargo build` and `wix build` turned a
+hello-world into an MSI over SSH.
 
 ## Invariants
 

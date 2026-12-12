@@ -57,11 +57,11 @@ Step 'VirtIO guest tools and agent' {
 
 # SLAAC from the MAC, like every other guest, so the ULA in DNS stays true
 # across reinstalls. Windows otherwise picks a random interface identifier.
+# netsh's "set global randomizeidentifiers=disabled" reported success here
+# and changed nothing (build 26300), so this asks the cmdlet and checks.
 Step 'IPv6 address from the MAC' {
-    netsh interface ipv6 set global randomizeidentifiers=disabled store=persistent | Out-Null
-    Assert-Exit 'netsh'
-    netsh interface ipv6 set privacy state=disabled store=persistent | Out-Null
-    Assert-Exit 'netsh'
+    Set-NetIPv6Protocol -RandomizeIdentifiers Disabled -UseTemporaryAddresses Disabled
+    if ((Get-NetIPv6Protocol).RandomizeIdentifiers -ne 'Disabled') { throw 'still randomised' }
 }
 
 Step 'Private network profile' {
