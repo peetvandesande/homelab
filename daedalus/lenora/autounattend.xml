@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!--
   daedalus's answer file - homelab/daedalus. A Jinja template: the lenora role
-  renders it onto daedalus-config.iso, where Windows Setup finds it at the root
+  renders it onto daedalus-install.iso, where Windows Setup finds it at the root
   of a drive. The disk is wiped without asking: this only ever runs on a fresh
   VM, from that VM's own ISO.
 

@@ -47,8 +47,8 @@ ssh peet@daedalus.home 'Get-Content C:\daedalus-setup.status'
 
 `ok` means everything installed. `failed: <steps>` names what did not;
 `C:\daedalus-setup.log` has the detail. Every step is safe to repeat, so after a
-failure run the script again as administrator from the config drive (the CD
-labelled `DAEDALUS_CFG`): `powershell -ExecutionPolicy Bypass -File D:\daedalus-setup.ps1`.
+failure run the script again as administrator from the CD drive (labelled
+`DAEDALUS_WIN`): `powershell -ExecutionPolicy Bypass -File D:\daedalus-setup.ps1`.
 
 After a reinstall, ssh warns that the host key changed. Remove the old one with
 `ssh-keygen -R daedalus.home`.
@@ -57,7 +57,7 @@ After a reinstall, ssh warns that the host key changed. Remove the old one with
 
 Edit the versions and packages at the top of `lenora/daedalus-setup.ps1`, or the
 answer file `lenora/autounattend.xml`, by pull request. After the merge, run the
-lenora play so the config ISO is rebuilt, then do a fresh install:
+lenora play so `daedalus-install.iso` is rebuilt, then do a fresh install:
 
 ```sh
 cd ~/projects/homelab/infra/ansible

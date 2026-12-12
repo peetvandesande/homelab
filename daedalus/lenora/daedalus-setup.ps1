@@ -1,10 +1,10 @@
 # daedalus's first-logon setup - homelab/daedalus.
 #
 # autounattend.xml runs this once, elevated, as the account it creates, from
-# daedalus-config.iso. Each step logs and carries on if it fails. The full log
+# daedalus-install.iso. Each step logs and carries on if it fails. The full log
 # goes to C:\daedalus-setup.log and a one-line result to C:\daedalus-setup.status
 # ("ok", or "failed: <steps>"). Every step is safe to repeat, so after a failure
-# run it again from the config drive. It restarts Windows when it is done.
+# run it again from the CD drive. It restarts Windows when it is done.
 #
 # Versions are pinned here. Bump one by a pull request, then reinstall.
 

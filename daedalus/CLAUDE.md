@@ -51,32 +51,35 @@ pull request and then a reinstall. Windows Update is left on its defaults.
   has restarted with everything above. Check `C:\daedalus-setup.status`: it says
   `ok`, or `failed:` and the steps that failed. `C:\daedalus-setup.log` has the
   detail. Every step is safe to repeat: after a failure, run
-  `daedalus-setup.ps1` again from the config drive as administrator.
+  `daedalus-setup.ps1` again from the CD drive as administrator.
 
   `tofu-apply.sh` refuses a replace, so only a person does this, and that is
   deliberate. Unlike every other guest, daedalus has no `prevent_destroy`.
 
 ## How the install runs unattended
 
-Two ISOs in the `isos` storage, built on lenora by the role:
+One ISO in the `isos` storage, **`daedalus-install.iso`**, built on lenora by the
+role. It is one ISO because the OpenTofu provider attaches only one CD drive. It is
+the Windows ISO with two changes:
 
-- **`daedalus-install.iso`** is the Windows ISO, rebuilt to boot
-  `efisys_noprompt.bin` in place of `efisys.bin`. The stock loader waits a few
-  seconds for "Press any key to boot from CD or DVD" and then falls through,
-  which no unattended install can answer. Nothing else in the ISO changes. The
-  rebuild runs only when the source ISO's path, size or mtime changes. It reads
-  the source as UDF, because `install.wim` is over 4 GB.
-- **`daedalus-config.iso`** holds `autounattend.xml`, which Setup finds at the
-  root of any drive, plus `daedalus-setup.ps1`, the SSH keys and the VirtIO
-  guest tools. It also carries `$WinPEDriver$`, with the vioscsi, NetKVM,
-  vioserial and Balloon drivers from virtio-win. Setup loads that folder into
-  WinPE (so it can see the disk at all) and into the installed system. It is
-  rebuilt whenever any of those files change. It holds the password, so it is
-  mode 0600.
+- **It boots `efisys_noprompt.bin`** in place of `efisys.bin`. The stock loader
+  waits a few seconds for "Press any key to boot from CD or DVD" and then falls
+  through, which no unattended install can answer.
+- **The staged files are added at its root:** `autounattend.xml`, which Setup
+  finds at the root of any drive; `daedalus-setup.ps1`; the SSH keys; the
+  VirtIO guest tools; and `$WinPEDriver$`, with the vioscsi, NetKVM, vioserial
+  and Balloon drivers from virtio-win. Setup loads that folder into WinPE (so it
+  can see the disk at all) and into the installed system.
 
-The disk boots first and the install ISO second, so a fresh VM's empty disk
-falls through to Setup, and every later boot is Windows. Both ISOs stay
-attached for good.
+It reads the source as UDF, because `install.wim` is over 4 GB, and takes under
+a minute. `/var/lib/homelab-daedalus/install.source` records the source ISO's
+path, size and mtime plus a hash of the staged files. The ISO is rebuilt
+whenever either changes, and a rebuild that failed halfway is retried. It holds
+the password, so it is mode 0600.
+
+The disk boots first and the ISO second, so a fresh VM's empty disk falls
+through to Setup, and every later boot is Windows. The ISO stays attached for
+good.
 
 Until the Windows ISO is on lenora and `ADMIN_PASSWORD` is filled in, the role
 skips all of this with a message rather than failing, so it never blocks the
@@ -85,8 +88,9 @@ rest of lenora's role.
 **A newer Windows ISO:** put it in `/hddpool/media/software/OS/Microsoft/`, point
 `lenora_daedalus_windows_iso` at it (role `vars/main.yml`), and check that its
 edition name still matches `lenora_daedalus_edition`
-(`wiminfo` from `wimtools`, on `sources/install.wim` in the mounted ISO). Then merge, run `platform.yml`
-for lenora, and reinstall.
+(`wiminfo` from `wimtools`, on
+`sources/install.wim` in the mounted ISO). Then merge, run `platform.yml` for
+lenora, and reinstall.
 
 ## Invariants
 
@@ -106,7 +110,7 @@ for lenora, and reinstall.
 
 ## Building it
 
-Two pull requests, because the VM needs its media to exist before OpenTofu
+Two pull requests, because the VM needs its ISO to exist before OpenTofu
 creates it.
 
 1. The media: this directory, the role and the secret's manifest line. Then a

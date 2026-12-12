@@ -1,9 +1,10 @@
 ---
-# daedalus's install media, in the isos storage where its VM finds them
+# daedalus's install medium, in the isos storage where its VM finds them
 # (homelab/daedalus):
 #
-#   daedalus-install.iso  the Windows ISO, rebuilt to boot without "Press any key"
-#   daedalus-config.iso   autounattend.xml, the first-logon script, the VirtIO drivers
+#   daedalus-install.iso  the Windows ISO, rebuilt to boot without "Press any key",
+#                         with autounattend.xml, the first-logon script and the
+#                         VirtIO drivers added at its root
 #
 # Nothing here touches the VM. A fresh install is OpenTofu's -replace, which then
 # boots from these. Until the Windows ISO is uploaded and the password is in
@@ -32,14 +33,17 @@
 
     - name: Create the work directories
       ansible.builtin.file:
-        path: "{{ item }}"
+        path: "{{ item.path }}"
         state: directory
         owner: root
         group: root
-        mode: "0700"
+        mode: "{{ item.mode }}"
       loop:
-        - "{{ lenora_daedalus_work }}"
-        - "{{ lenora_daedalus_work }}/config"
+        - { path: "{{ lenora_daedalus_work }}", mode: "0700" }
+        # 0755 as the staged copy leaves it; the 0700 parent keeps it private.
+        - { path: "{{ lenora_daedalus_work }}/config", mode: "0755" }
+      loop_control:
+        label: "{{ item.path }}"
 
     - name: Download the VirtIO drivers
       ansible.builtin.get_url:
@@ -77,7 +81,6 @@
         owner: root
         group: root
         mode: preserve
-      register: lenora_daedalus_drivers
 
     # It carries the password, so no diff.
     - name: Stage the answer file
@@ -88,7 +91,6 @@
         group: root
         mode: "0600"
       diff: false
-      register: lenora_daedalus_answer
 
     - name: Stage the first-logon script and keys
       ansible.builtin.copy:
@@ -98,35 +100,21 @@
         group: root
         mode: "0644"
       loop: [daedalus-setup.ps1, administrators_authorized_keys]
-      register: lenora_daedalus_files
 
-    - name: Look for daedalus-config.iso
-      ansible.builtin.stat:
-        path: "{{ lenora_daedalus_iso_dir }}/daedalus-config.iso"
-        get_checksum: false
-      register: lenora_daedalus_config_iso
-
-    - name: Build daedalus-config.iso
+    # The stamp names the Windows ISO (path, size, mtime) and hashes everything
+    # staged above, so a change to either rebuilds, and a rebuild that failed
+    # halfway is tried again.
+    - name: Fingerprint the staged files
       ansible.builtin.shell:
-        cmd: |
-          set -euo pipefail
-          out={{ lenora_daedalus_iso_dir }}/daedalus-config.iso
-          genisoimage -quiet -J -joliet-long -r -V DAEDALUS_CFG -o "$out.tmp" {{ lenora_daedalus_work }}/config
-          chmod 0600 "$out.tmp"
-          mv "$out.tmp" "$out"
+        cmd: >-
+          set -o pipefail; cd {{ lenora_daedalus_work }}/config &&
+          find . -type f -print0 | sort -z | xargs -0 sha256sum | sha256sum | cut -d' ' -f1
         executable: /bin/bash
-      changed_when: true
-      when: >-
-        not lenora_daedalus_config_iso.stat.exists
-        or lenora_daedalus_drivers is changed
-        or lenora_daedalus_answer is changed
-        or lenora_daedalus_files is changed
+      register: lenora_daedalus_config_hash
+      changed_when: false
+      check_mode: false
 
-    # The stock ISO's EFI loader waits a few seconds for a key and then gives up,
-    # which no unattended install can answer. Windows ships the same loader
-    # without the prompt as efisys_noprompt.bin; the rebuild boots that instead
-    # and changes nothing else. UDF because install.wim is over 4 GB.
-    - name: Read which Windows ISO daedalus-install.iso came from
+    - name: Read what daedalus-install.iso was built from
       ansible.builtin.slurp:
         src: "{{ lenora_daedalus_work }}/install.source"
       register: lenora_daedalus_install_stamp
@@ -138,24 +126,35 @@
         get_checksum: false
       register: lenora_daedalus_install_iso
 
-    - name: Rebuild daedalus-install.iso from the Windows ISO
+    # One ISO, because the provider attaches only one CD drive. The stock
+    # Windows ISO's EFI loader waits a few seconds for a key and then gives up,
+    # which no unattended install can answer. Windows ships the same loader
+    # without the prompt as efisys_noprompt.bin, and the rebuild boots that and
+    # adds the staged files at the root. UDF because install.wim is over 4 GB.
+    # It carries the password, so it is mode 0600.
+    - name: Build daedalus-install.iso
       ansible.builtin.shell:
         cmd: |
           set -euo pipefail
           out={{ lenora_daedalus_iso_dir }}/daedalus-install.iso
+          rm -f {{ lenora_daedalus_work }}/install.source
           mnt=$(mktemp -d)
-          trap 'umount "$mnt" 2>/dev/null || true; rmdir "$mnt"' EXIT
+          trap 'umount "$mnt" 2>/dev/null || true; rmdir "$mnt"; rm -f "$out.tmp"' EXIT
           mount -t udf -o loop,ro {{ lenora_daedalus_windows_iso | quote }} "$mnt"
           test -f "$mnt/efi/microsoft/boot/efisys_noprompt.bin"
           genisoimage -quiet -iso-level 3 -udf -allow-limited-size -J -joliet-long -D -N \
             -relaxed-filenames -V DAEDALUS_WIN -hide boot.catalog \
             -e efi/microsoft/boot/efisys_noprompt.bin -no-emul-boot \
-            -o "$out.tmp" "$mnt"
+            -o "$out.tmp" "$mnt" {{ lenora_daedalus_work }}/config
+          chmod 0600 "$out.tmp"
           mv "$out.tmp" "$out"
-          printf '%s\n' {{ lenora_daedalus_install_source | quote }} > {{ lenora_daedalus_work }}/install.source
+          printf '%s\n' {{ lenora_daedalus_install_stamp_want | quote }} > {{ lenora_daedalus_work }}/install.source
         executable: /bin/bash
+      vars:
+        lenora_daedalus_install_stamp_want: "{{ lenora_daedalus_install_source }} {{ lenora_daedalus_config_hash.stdout }}"
       changed_when: true
       when: >-
         not lenora_daedalus_install_iso.stat.exists
         or lenora_daedalus_install_stamp.content is not defined
-        or (lenora_daedalus_install_stamp.content | b64decode | trim) != lenora_daedalus_install_source
+        or (lenora_daedalus_install_stamp.content | b64decode | trim)
+           != (lenora_daedalus_install_source ~ ' ' ~ lenora_daedalus_config_hash.stdout)
