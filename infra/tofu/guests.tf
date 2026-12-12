@@ -1491,8 +1491,8 @@ resource "proxmox_virtual_environment_container" "glpi" {
 # Windows 11 for building MSIs with WiX - homelab/daedalus. Disposable, so no
 # prevent_destroy and no disk backup: a clean reinstall is
 #   scripts/tofu.sh apply -replace=proxmox_virtual_environment_vm.daedalus
-# which tofu-apply.sh refuses, so a person runs it. The new VM boots the install
-# ISO and installs unattended from daedalus-config.iso; lenora's role builds both.
+# which tofu-apply.sh refuses, so a person runs it. The new VM boots
+# daedalus-install.iso, which lenora's role builds, and installs unattended.
 resource "proxmox_virtual_environment_vm" "daedalus" {
   bios                                 = "ovmf"
   boot_order                           = ["scsi0", "ide2"]
@@ -1527,10 +1527,6 @@ resource "proxmox_virtual_environment_vm" "daedalus" {
   cdrom {
     file_id   = "isos:iso/daedalus-install.iso"
     interface = "ide2"
-  }
-  cdrom {
-    file_id   = "isos:iso/daedalus-config.iso"
-    interface = "ide0"
   }
   cpu {
     cores   = 4
