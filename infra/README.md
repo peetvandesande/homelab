@@ -516,9 +516,20 @@ scripts/vault.py verify              # names only; exits non-zero on any differe
 
 ### Adding or changing a secret
 
-Add a line to `secrets/manifest` if it is new, put the value in the local file,
-then run `scripts/vault.py import`. It changes only what differs and reads every
-value back.
+Put the value in the local file, then run `scripts/vault.py import`. It changes
+only what differs and reads every value back.
+
+A **new** secret goes into Bitwarden *before* its manifest line reaches `main`:
+`pull` refuses to write anything while the manifest names a secret Bitwarden
+lacks, so merging first breaks `pull` on every machine until someone imports it.
+Write the local file, add the manifest line on the branch, and import just that
+key, which needs no other local file:
+
+```sh
+scripts/vault.py import daedalus/ADMIN_PASSWORD
+```
+
+Then merge.
 
 ### Rotating a secret
 

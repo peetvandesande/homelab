@@ -7,6 +7,7 @@ what belongs where; this repo is public, so it holds names and never values.
 
   vault.py check     local only, needs no token: is the manifest satisfiable?
   vault.py import    copy local values up, then read each one back and compare
+  vault.py import KEY...      only these, so a new secret needs no other local file
   vault.py verify    compare Bitwarden with the local files, writing nothing
   vault.py verify --dest DIR  the same, against a tree made by pull --dest
   vault.py pull      rebuild the local files from Bitwarden
@@ -232,7 +233,18 @@ def cmd_check(entries, _args):
     return problems
 
 
-def cmd_import(entries, _args):
+def only(entries, keys):
+    """The manifest entries named by keys, refusing a key it does not list."""
+    if not keys:
+        return entries
+    unknown = sorted(set(keys) - {e.key for e in entries})
+    if unknown:
+        die(f"not in the manifest: {', '.join(unknown)}")
+    return [e for e in entries if e.key in keys]
+
+
+def cmd_import(entries, args):
+    entries = only(entries, args.keys)
     bws, local = Bws(), Local()
     projects, found = remote_values(bws, entries)
     created = updated = same = 0
@@ -294,7 +306,10 @@ def cmd_pull(entries, args):
     _, found = remote_values(bws, entries)
     absent = [e.key for e in entries if e.key not in found]
     if absent:
-        die(f"not in Bitwarden, nothing written: {', '.join(absent)}")
+        # A manifest line merged before its secret was imported. Whoever holds
+        # the value runs `vault.py import <key>`, which needs no other file.
+        die(f"not in Bitwarden, nothing written: {', '.join(absent)}; "
+            "import each from the machine that holds its value: vault.py import <key>")
     env_files = defaultdict(list)
     written = 0
     for entry in entries:
@@ -320,6 +335,8 @@ def main():
         sub.set_defaults(handler=handler)
         if name in ("pull", "verify"):
             sub.add_argument("--dest", help="use this directory instead of the real locations")
+        if name == "import":
+            sub.add_argument("keys", nargs="*", metavar="KEY", help="manifest keys to import; all if none")
     args = parser.parse_args()
     sys.exit(1 if args.handler(load_manifest(args.manifest), args) else 0)
 

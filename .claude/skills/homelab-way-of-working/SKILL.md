@@ -78,8 +78,11 @@ without asking.
 Bitwarden is the source of truth; `~/projects/homelab-private/` is its cache.
 For a new secret: add names to `infra/secrets/manifest`, write an empty
 `homelab-private/<svc>/secrets.env` (mode 600, `VAR=` lines), and the user
-fills it and runs `infra/scripts/vault.py import`. Restricted secrets go only
-through person-run playbooks. Never print a value.
+fills it and runs `infra/scripts/vault.py import <key>` **before the PR
+merges**. A manifest line on `main` without its secret in Bitwarden makes
+`vault.py pull` refuse to write anything, on every machine. So the PR that adds
+it waits for the import, and the reply asks for the import first. Restricted
+secrets go only through person-run playbooks. Never print a value.
 
 ## Every change
 
