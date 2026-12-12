@@ -202,12 +202,12 @@ Pool names are **case-sensitive and exact** — `Non-Production`, not
 |------------------|---------------|-----------------------|
 | `Infrastructure` | 100-199       | 192.168.8.50-.59      |
 | `Production`     | 300-399       | 192.168.8.60-.69      |
-| `Non-Production` | 200-299 †     | 192.168.8.70-.79 †    |
+| `Non-Production` | 200-299       | 192.168.8.70-.79      |
 
-† Inferred from the existing pattern, not yet confirmed — Non-Production is
-currently empty with no range ever written down. Confirm before relying on
-these. Production's range was confirmed on 12 November 2026, when glpi took
-.63 (.60-.63 used).
+Non-Production's range was confirmed on 12 December 2026, when daedalus took
+VM 200 and .70. Moby's .73 and .74 sit inside it (below), so skip those.
+Production's range was confirmed on 12 November 2026, when glpi took .63
+(.60-.63 used).
 
 Three things to be aware of:
 
@@ -410,6 +410,13 @@ through `hermes.home:25` without authentication. **Nothing leaves by
 default**: mail for a domain hermes does not host bounces. A domain that really
 must go out is routed via ruby with a mailcow transport map. See
 `hermes/CLAUDE.md`.
+
+## Windows
+
+`daedalus` (VM 200, `daedalus.home`) is a **disposable Windows 11 VM** for
+building the Rust projects' MSIs with WiX. It is off unless in use, and a clean
+reinstall is one `scripts/tofu.sh apply -replace=...` that installs everything
+unattended. It is not in `FLEET` and not monitored, by design – `daedalus/CLAUDE.md`.
 
 ## GPU
 

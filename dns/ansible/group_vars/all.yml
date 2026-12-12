@@ -94,6 +94,7 @@ zones:
       - title: non-production
         records:
           - { name: lexie, data: 192.168.8.24, data6: 'fd33:5692:1834:1000:be24:11ff:fe35:8257' }
+          - { name: daedalus, data: 192.168.8.70, data6: 'fd33:5692:1834:1000:be24:11ff:fe57:1d0e', comment: 'Windows 11 VM 200 - WiX builds, usually off' }
       # ruby and jennie, the two OVH servers, at their service addresses on
       # dummy0: reached only over the tunnels, which is all the lab needs them
       # for. Outside the lab's prefixes, so they get no PTR here.

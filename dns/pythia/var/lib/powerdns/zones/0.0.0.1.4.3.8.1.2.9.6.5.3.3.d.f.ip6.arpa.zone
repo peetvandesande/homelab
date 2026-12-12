@@ -15,7 +15,7 @@ $TTL 3600
 $ORIGIN 0.0.0.1.4.3.8.1.2.9.6.5.3.3.d.f.ip6.arpa.
 
 @       IN  SOA pythia.home. hostmaster.home. (
-                2026111201  ; serial
+                2026121201  ; serial
                 3600        ; refresh
                 900         ; retry
                 604800      ; expire
@@ -42,4 +42,5 @@ b.3.1.b.5.e.e.f.f.f.1.1.4.2.e.b IN  PTR jellyfin.home.
 4.a.c.e.4.1.e.f.f.f.1.1.4.2.e.b IN  PTR forgejo.home.
 0.5.c.4.7.4.e.f.f.f.1.1.4.2.e.b IN  PTR glpi.home.
 7.5.2.8.5.3.e.f.f.f.1.1.4.2.e.b IN  PTR lexie.home.
+e.0.d.1.7.5.e.f.f.f.1.1.4.2.e.b IN  PTR daedalus.home.
 8.3.d.5.e.a.e.f.f.f.4.b.e.4.6.f IN  PTR printer.home.
