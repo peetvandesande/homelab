@@ -1561,8 +1561,12 @@ resource "proxmox_virtual_environment_vm" "daedalus" {
     datastore_id = "ssdpool"
     version      = "v2.0"
   }
-  # Turned on and off by hand as it is needed; that is not drift.
+  # Turned on and off by hand as it is needed; that is not drift. Proxmox pins
+  # a Windows guest to the QEMU machine version current when it is created
+  # (pc-q35-11.1 for the first install), because Windows can lose its device
+  # setup when that changes underneath it. Keep the pin; a reinstall after a
+  # QEMU upgrade picks up the newer version on its own.
   lifecycle {
-    ignore_changes = [started]
+    ignore_changes = [started, machine]
   }
 }

@@ -112,6 +112,12 @@ hello-world into an MSI over SSH.
 4. **`agent.wait_for_ip` is disabled** in `guests.tf`. The guest agent arrives
    with the guest tools at the end of the install, and OpenTofu must not wait
    for it.
+5. **OpenTofu ignores `machine`.** Proxmox pins a Windows guest to the QEMU
+   machine version current when it is created (`pc-q35-11.1` the first
+   time), because Windows can lose its device setup when that changes under
+   it. `guests.tf` says `q35`, and without the ignore every plan wanted to
+   undo the pin and CI failed on the drift. A reinstall takes whatever
+   version is current then.
 
 ## Building it
 
