@@ -408,6 +408,8 @@ ACME – and the lab CA supplies its certificate.
 **ruby's own webmail**, for the real mailboxes, is Roundcube at
 `https://mail.peetvandesande.com/`: a Docker stack from its own repository,
 `peet/roundcube`, installed by `outside.yml`. See `roundcube/CLAUDE.md`.
+Its domains, mailboxes and aliases are managed in **PostfixAdmin**, another such
+stack, `peet/postfixadmin`, on ruby's own MariaDB – `postfixadmin/CLAUDE.md`.
 
 Lab hosts on 192.168.32.0/21 (and lenora, for SDN zones that SNAT) relay
 through `hermes.home:25` without authentication. **Nothing leaves by

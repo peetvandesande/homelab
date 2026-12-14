@@ -327,6 +327,9 @@ scrape_configs:
       # Webmail on ruby, over the tunnel. The login page needs its database.
       - targets: ['https://mail.peetvandesande.com/']
         labels: {kind: service, service: roundcube, __param_module: http_roundcube }
+      # PostfixAdmin on ruby, also over the tunnel.
+      - targets: ['https://ruby.peetvandesande.com/postfixadmin/login.php']
+        labels: {kind: service, service: postfixadmin, __param_module: http_postfixadmin }
     relabel_configs:
       - source_labels: [__address__]
         target_label: __param_target

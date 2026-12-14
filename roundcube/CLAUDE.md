@@ -14,8 +14,8 @@ at `~/projects/roundcube`; what surrounds it on ruby is here.
 
 It replaced a hand-unpacked install on 14 December 2026, which
 `tasks/roundcube_retired.yml` removes; its last database is in
-`/opt/roundcube/backups/old-install.sql.gz`. PostfixAdmin still
-uses ruby's own php-fpm, and Postfix, Dovecot and PostfixAdmin its own MariaDB.
+`/opt/roundcube/backups/old-install.sql.gz`. Postfix,
+Dovecot and PostfixAdmin use ruby's own MariaDB, not this one.
 
 ## Deploying
 
