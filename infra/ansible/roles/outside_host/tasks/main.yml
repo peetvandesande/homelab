@@ -22,8 +22,8 @@
   ansible.builtin.include_tasks: ruby.yml
   when: inventory_hostname == 'ruby'
 
-- name: Set up webmail on ruby
-  ansible.builtin.include_tasks: webmail.yml
+- name: Set up Roundcube on ruby
+  ansible.builtin.include_tasks: roundcube.yml
   when: inventory_hostname == 'ruby'
 
 # Last, as it stops the run while a new key's record is not yet public.

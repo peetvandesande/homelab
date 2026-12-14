@@ -34,9 +34,33 @@
 - name: Flush the mail services' changes
   ansible.builtin.meta: flush_handlers
 
+# The install the stack replaces is reached through a symlink at the stack's own
+# path. Its site and PHP pool are pointed at the real directory first, so it
+# keeps serving until the stack is up, and is still there to go back to. Goes
+# with the old install.
+- name: Look for the old install's symlink
+  ansible.builtin.stat:
+    path: "{{ outside_host_roundcube_dir }}"
+  register: outside_host_roundcube_path
+
+- name: Move the old install off the stack's path
+  ansible.builtin.shell:
+    cmd: |
+      set -eu
+      old=$(readlink -e {{ outside_host_roundcube_dir }})
+      sed -i "s#{{ outside_host_roundcube_dir }}\([/;]\)#$old\1#g" \
+        /etc/nginx/sites-available/mail.peetvandesande.com /etc/php/8.4/fpm/pool.d/roundcube.conf
+      php-fpm8.4 -t
+      nginx -t
+      systemctl reload php8.4-fpm
+      systemctl reload nginx
+      rm {{ outside_host_roundcube_dir }}
+  when: outside_host_roundcube_path.stat.islnk | default(false)
+  changed_when: true
+
 - name: Create the stack's directories
   ansible.builtin.file:
-    path: "{{ outside_host_webmail_dir }}/{{ item.path }}"
+    path: "{{ outside_host_roundcube_dir }}/{{ item.path }}"
     state: directory
     owner: root
     group: root
@@ -52,8 +76,8 @@
 
 - name: Install the stack
   ansible.builtin.copy:
-    src: "{{ outside_host_webmail_repo }}/{{ item.path }}"
-    dest: "{{ outside_host_webmail_dir }}/{{ item.path }}"
+    src: "{{ outside_host_roundcube_repo }}/{{ item.path }}"
+    dest: "{{ outside_host_roundcube_dir }}/{{ item.path }}"
     owner: root
     group: root
     mode: "{{ item.mode | default('0644') }}"
@@ -65,12 +89,12 @@
     - { path: update.sh, mode: "0755" }
   loop_control:
     label: "{{ item.path }}"
-  register: outside_host_webmail_files
+  register: outside_host_roundcube_files
 
 - name: Record which commit is deployed, for the action log
   ansible.builtin.copy:
-    content: "ACTION_COMMIT={{ lookup('ansible.builtin.pipe', 'git -C ' ~ outside_host_webmail_repo ~ ' rev-parse HEAD') }}\n"
-    dest: "{{ outside_host_webmail_dir }}/deploy.env"
+    content: "ACTION_COMMIT={{ lookup('ansible.builtin.pipe', 'git -C ' ~ outside_host_roundcube_repo ~ ' rev-parse HEAD') }}\n"
+    dest: "{{ outside_host_roundcube_dir }}/deploy.env"
     owner: root
     group: root
     mode: "0644"
@@ -80,18 +104,18 @@
   ansible.builtin.shell:
     cmd: |
       set -e
-      cd {{ outside_host_webmail_dir }}
+      cd {{ outside_host_roundcube_dir }}
       umask 077
       printf 'DB_ROOT_PASSWORD=%s\nDB_PASSWORD=%s\nDES_KEY=%s\n' \
         "$(openssl rand -hex 24)" "$(openssl rand -hex 24)" "$(openssl rand -hex 16)" > .env.new
       mv .env.new .env
-    creates: "{{ outside_host_webmail_dir }}/.env"
+    creates: "{{ outside_host_roundcube_dir }}/.env"
 
 # A dry run stops short of Docker: the first one has no directory to work in.
 - name: Fetch the images
   ansible.builtin.command:
     cmd: docker compose pull --quiet --policy missing
-    chdir: "{{ outside_host_webmail_dir }}"
+    chdir: "{{ outside_host_roundcube_dir }}"
   when: not ansible_check_mode
   changed_when: false
 
@@ -124,22 +148,22 @@
         ) as latest using (user_id)
         set mail_host = 'mail.peetvandesande.com' where n = 1" < /dev/null || { undo; exit 1; }
       echo "imported users, identities, contacts: $new"
-    chdir: "{{ outside_host_webmail_dir }}"
+    chdir: "{{ outside_host_roundcube_dir }}"
     executable: /bin/bash
   when: not ansible_check_mode
-  register: outside_host_webmail_import
-  changed_when: "'imported' in outside_host_webmail_import.stdout"
+  register: outside_host_roundcube_import
+  changed_when: "'imported' in outside_host_roundcube_import.stdout"
 
 # Single files are mounted by inode, so a changed one needs a new container.
 - name: Start the stack and wait until it is healthy
   ansible.builtin.command:
     argv: >-
       {{ ['docker', 'compose', 'up', '-d', '--wait', '--wait-timeout', '300', '--remove-orphans']
-         + (['--force-recreate'] if outside_host_webmail_files is changed else []) }}
-    chdir: "{{ outside_host_webmail_dir }}"
+         + (['--force-recreate'] if outside_host_roundcube_files is changed else []) }}
+    chdir: "{{ outside_host_roundcube_dir }}"
   when: not ansible_check_mode
-  register: outside_host_webmail_up
-  changed_when: outside_host_webmail_up.stderr is regex('(Created|Recreated|Started)')
+  register: outside_host_roundcube_up
+  changed_when: outside_host_roundcube_up.stderr is regex('(Created|Recreated|Started)')
 
 # Only now, so a stack that did not start leaves the old site in place.
 - name: Point the site at the stack
@@ -163,13 +187,13 @@
     group: root
     mode: "0644"
   loop:
-    - webmail-update.service
-    - webmail-update.timer
+    - roundcube-update.service
+    - roundcube-update.timer
 
 - name: Turn the weekly update on or off
   ansible.builtin.systemd_service:
-    name: webmail-update.timer
-    enabled: "{{ outside_host_webmail_update }}"
-    state: "{{ 'started' if outside_host_webmail_update else 'stopped' }}"
+    name: roundcube-update.timer
+    enabled: "{{ outside_host_roundcube_update }}"
+    state: "{{ 'started' if outside_host_roundcube_update else 'stopped' }}"
     daemon_reload: true
   ignore_errors: "{{ ansible_check_mode }}"

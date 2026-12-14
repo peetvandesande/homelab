@@ -1,7 +1,7 @@
 # Roundcube
 
 Webmail at `https://mail.peetvandesande.com/`, on ruby, for the mailboxes ruby
-holds. Roundcube and its MariaDB run in Docker in `/opt/webmail`. The stack is a
+holds. Roundcube and its MariaDB run in Docker in `/opt/roundcube`. The stack is a
 repository of its own, `peet/roundcube` on Forgejo, checked out beside this one
 at `~/projects/roundcube`; what surrounds it on ruby is here.
 
@@ -10,7 +10,7 @@ at `~/projects/roundcube`; what surrounds it on ruby is here.
 | Compose file, Roundcube's settings, `update.sh` | `peet/roundcube` |
 | nginx site and rate limits, fail2ban jails, update timer | `ruby/` |
 | The container's submission port on dummy0 | `wireguard/ruby/services/etc/postfix/master.cf` |
-| What installs all of it | `infra/ansible/roles/outside_host/tasks/webmail.yml` |
+| What installs all of it | `infra/ansible/roles/outside_host/tasks/roundcube.yml` |
 
 Moved from a hand-unpacked install to Docker in December 2026. PostfixAdmin still
 uses ruby's own php-fpm, and Postfix, Dovecot and PostfixAdmin its own MariaDB.
@@ -28,13 +28,13 @@ ansible-playbook -i inventory/outside.yml outside.yml --ask-become-pass --limit 
 
 ## Updating
 
-`/opt/webmail/update.sh` updates within the series the compose file names: dump,
+`/opt/roundcube/update.sh` updates within the series the compose file names: dump,
 pull, restart if an image changed, and back to the previous images if the new
-ones are not healthy. `webmail-update.timer` runs it on Sundays at 05:30 Paris
-time once `outside_host_webmail_update` is true in the role's vars. It ships off:
-run `sudo /opt/webmail/update.sh` once by hand first, then turn it on by pull
+ones are not healthy. `roundcube-update.timer` runs it on Sundays at 05:30 Paris
+time once `outside_host_roundcube_update` is true in the role's vars. It ships off:
+run `sudo /opt/roundcube/update.sh` once by hand first, then turn it on by pull
 request. Runs are in the action log, `{identifier="homelab-action"} |=
-"webmail-update"`; a failed one leaves the unit failed, which alerts.
+"roundcube-update"`; a failed one leaves the unit failed, which alerts.
 
 ## Invariants
 

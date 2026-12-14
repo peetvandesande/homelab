@@ -84,7 +84,7 @@ modules:
 
   # Roundcube's login page. It reads its session from the database, so a broken
   # database fails it too. A public certificate, so the system's roots apply.
-  http_webmail:
+  http_roundcube:
     prober: http
     timeout: 10s
     http:

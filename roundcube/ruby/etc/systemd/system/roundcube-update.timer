@@ -1,5 +1,5 @@
 [Unit]
-Description=Update webmail weekly
+Description=Update Roundcube weekly
 
 # After the window in which ruby may reboot for a security update.
 [Timer]
