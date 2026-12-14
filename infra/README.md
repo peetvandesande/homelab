@@ -215,8 +215,8 @@ after the table was numbered.
   "Building it".
 
 - **Roundcube**, outside the task list: webmail on ruby moved to a Docker stack
-  with a repository of its own (14 December 2026). A second PR turns its weekly
-  update on and removes the old install – `roundcube/CLAUDE.md`.
+  with a repository of its own (14 December 2026), updating itself weekly –
+  `roundcube/CLAUDE.md`.
 
 - **13 November:** read the first live night, `{identifier="homelab-action"} |=
   "reboot:security"`: ruby and jennie should each reach `succeeded` after their

@@ -34,30 +34,6 @@
 - name: Flush the mail services' changes
   ansible.builtin.meta: flush_handlers
 
-# The install the stack replaces is reached through a symlink at the stack's own
-# path. Its site and PHP pool are pointed at the real directory first, so it
-# keeps serving until the stack is up, and is still there to go back to. Goes
-# with the old install.
-- name: Look for the old install's symlink
-  ansible.builtin.stat:
-    path: "{{ outside_host_roundcube_dir }}"
-  register: outside_host_roundcube_path
-
-- name: Move the old install off the stack's path
-  ansible.builtin.shell:
-    cmd: |
-      set -eu
-      old=$(readlink -e {{ outside_host_roundcube_dir }})
-      sed -i "s#{{ outside_host_roundcube_dir }}\([/;]\)#$old\1#g" \
-        /etc/nginx/sites-available/mail.peetvandesande.com /etc/php/8.4/fpm/pool.d/roundcube.conf
-      php-fpm8.4 -t
-      nginx -t
-      systemctl reload php8.4-fpm
-      systemctl reload nginx
-      rm {{ outside_host_roundcube_dir }}
-  when: outside_host_roundcube_path.stat.islnk | default(false)
-  changed_when: true
-
 - name: Create the stack's directories
   ansible.builtin.file:
     path: "{{ outside_host_roundcube_dir }}/{{ item.path }}"
@@ -119,41 +95,6 @@
   when: not ansible_check_mode
   changed_when: false
 
-# Copies the accounts, settings and contacts of the Roundcube that ran on the
-# host itself, only while the stack's database has no tables. A failed import is
-# undone, so the next run starts again. Goes with the old install.
-#
-# Roundcube knows an account by its name and its mail host, so each one moves to
-# the host name the stack logs in to; otherwise the first login would start an
-# empty account. Where a name has several, the one used last moves.
-- name: Bring the old database over
-  ansible.builtin.shell:
-    cmd: |
-      set -euo pipefail
-      docker compose up -d --wait --wait-timeout 300 db >&2
-      sql() { docker compose exec -T db sh -c 'MYSQL_PWD="$MARIADB_ROOT_PASSWORD" exec mariadb -uroot "$@"' sh "$@"; }
-      tables=$(sql -Nse "select count(*) from information_schema.tables where table_schema = 'roundcube'" < /dev/null)
-      [ "$tables" = 0 ] || exit 0
-      umask 077
-      mariadb-dump --single-transaction roundcube > backups/import.sql
-      undo() { sql -e 'drop database roundcube; create database roundcube' < /dev/null; }
-      sql roundcube < backups/import.sql || { undo; exit 1; }
-      count='select (select count(*) from users), (select count(*) from identities), (select count(*) from contacts)'
-      old=$(mariadb -Nse "$count" roundcube)
-      new=$(sql -Nse "$count" roundcube < /dev/null)
-      [ "$old" = "$new" ] || { echo "users, identities, contacts: $old on the host, $new in the stack" >&2; undo; exit 1; }
-      sql roundcube -e "
-        update users join (
-          select user_id, row_number() over (partition by username order by last_login desc, user_id desc) as n from users
-        ) as latest using (user_id)
-        set mail_host = 'mail.peetvandesande.com' where n = 1" < /dev/null || { undo; exit 1; }
-      echo "imported users, identities, contacts: $new"
-    chdir: "{{ outside_host_roundcube_dir }}"
-    executable: /bin/bash
-  when: not ansible_check_mode
-  register: outside_host_roundcube_import
-  changed_when: "'imported' in outside_host_roundcube_import.stdout"
-
 # Single files are mounted by inode, so a changed one needs a new container.
 - name: Start the stack and wait until it is healthy
   ansible.builtin.command:
@@ -165,7 +106,31 @@
   register: outside_host_roundcube_up
   changed_when: outside_host_roundcube_up.stderr is regex('(Created|Recreated|Started)')
 
-# Only now, so a stack that did not start leaves the old site in place.
+# Roundcube keeps an account per mail host. ruby's accounts from before August
+# 2026 are under "localhost", and the addresses collected there are moved to the
+# account in use. Moved, not copied, so an address deleted since stays deleted.
+- name: Move collected addresses to the accounts in use
+  ansible.builtin.shell:
+    cmd: |
+      set -euo pipefail
+      docker compose exec -T db sh -c 'MYSQL_PWD="$MARIADB_ROOT_PASSWORD" exec mariadb -uroot -N roundcube' <<'SQL'
+      start transaction;
+      create temporary table moves as
+        select old.user_id as from_id, new.user_id as to_id
+        from users old join users new using (username)
+        where old.mail_host = 'localhost' and new.mail_host = 'mail.peetvandesande.com';
+      update ignore collected_addresses join moves on user_id = from_id set user_id = to_id;
+      select concat('moved ', row_count());
+      delete collected_addresses from collected_addresses join moves on user_id = from_id;
+      commit;
+      SQL
+    chdir: "{{ outside_host_roundcube_dir }}"
+    executable: /bin/bash
+  when: not ansible_check_mode
+  register: outside_host_roundcube_moved
+  changed_when: "'moved 0' not in outside_host_roundcube_moved.stdout_lines"
+
+# Only now, so a stack that did not start leaves the site as it was.
 - name: Point the site at the stack
   ansible.builtin.copy:
     src: "{{ outside_host_repo }}/roundcube/ruby/{{ item }}"
@@ -173,7 +138,6 @@
     owner: root
     group: root
     mode: "0644"
-    backup: true
   loop:
     - etc/nginx/conf.d/10-roundcube-limits.conf
     - etc/nginx/sites-available/mail.peetvandesande.com
