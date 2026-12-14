@@ -405,6 +405,10 @@ their made-up customers have mailboxes to read in SOGo at
 It is cut down to Rspamd plus webmail – no ClamAV, Olefy, full-text search or
 ACME – and the lab CA supplies its certificate.
 
+**ruby's own webmail**, for the real mailboxes, is Roundcube at
+`https://mail.peetvandesande.com/`: a Docker stack from its own repository,
+`peet/roundcube`, installed by `outside.yml`. See `roundcube/CLAUDE.md`.
+
 Lab hosts on 192.168.32.0/21 (and lenora, for SDN zones that SNAT) relay
 through `hermes.home:25` without authentication. **Nothing leaves by
 default**: mail for a domain hermes does not host bounces. A domain that really

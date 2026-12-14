@@ -224,6 +224,7 @@ DNS, mail submission and ManageSieve on ruby are open to **everything on the VPN
 |---------|------------|--------------------|
 | BIND | `192.168.204.0/24` and `fd33:5692:1834:204::/64` (the wg0 addresses), plus loopback and Docker | the `wireguard` view's `match-clients` and ACLs, all `acl "vpn"` |
 | Postfix submission/smtps | `192.168.204.254`, `[fd33:5692:1834:204::254]` | SMTP AUTH from every source; the VPN is deliberately absent from `mynetworks` |
+| Postfix submission for webmail | `192.168.254.254:587` | SMTP AUTH, TLS required. For the Roundcube container, which cannot reach loopback; it strips client headers (`roundcube/CLAUDE.md`) |
 | Dovecot ManageSieve | `192.168.204.254`, `192.168.254.254` and their IPv6 twins | TLS and auth from every source |
 | Dovecot IMAPS | `*, ::` | auth |
 | OpenSSH | the wg0 and dummy0 addresses, both families | keys; the public :22 is an nginx stream proxy to Forgejo (`forgejo/CLAUDE.md` invariant 8) |
@@ -250,7 +251,7 @@ Home hosts reach ruby over IPv6 from their **ULA** address (see [Home LANs and t
 **Start order:** Postfix and Dovecot bind specific addresses, which must exist when they start, so both wait for systemd-networkd to finish configuring them (`ruby/services/etc/systemd/`):
 
 - **Dovecot** waits for `systemd-networkd-wait-online@wg0:routable` and `@dummy0:routable`.
-- **Postfix** waits for wg0 the same way. Before, it was only ordered after `network.target`, which waits for no interface, so it could fail to bind `192.168.204.254` at boot. The drop-in is on `postfix.service`: Debian 13 runs the main instance as that unit and never starts `postfix@-`, where it sat until 30 October 2026 doing nothing.
+- **Postfix** waits for wg0 and dummy0 the same way. Before, it was only ordered after `network.target`, which waits for no interface, so it could fail to bind `192.168.204.254` at boot. The drop-in is on `postfix.service`: Debian 13 runs the main instance as that unit and never starts `postfix@-`, where it sat until 30 October 2026 doing nothing.
 
 ### Docker's IPv6 forward policy is DROP
 

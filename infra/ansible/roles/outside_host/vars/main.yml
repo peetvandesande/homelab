@@ -27,3 +27,8 @@ outside_host_retired_tunnel_zones:
 outside_host_dkim_dir: /var/lib/rspamd/dkim
 outside_host_dkim_keys:
   - { domain: peetvandesande.com, selector: mail2026 }
+# Roundcube: the checkout its stack comes from, and where it lives on ruby. The
+# weekly update is off until it has been run once by hand (roundcube/CLAUDE.md).
+outside_host_roundcube_repo: "{{ outside_host_repo }}/../roundcube"
+outside_host_roundcube_dir: /opt/roundcube
+outside_host_roundcube_update: false

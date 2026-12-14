@@ -1,0 +1,12 @@
+[Unit]
+Description=Update Roundcube and its MariaDB, with a dump first and a rollback
+Documentation=file:///opt/roundcube/update.sh
+After=docker.service network-online.target
+Requires=docker.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+Environment=HOME=/root "ACTION_TRIGGER=roundcube-update.timer"
+ExecStart=/opt/roundcube/update.sh
+TimeoutStartSec=30min

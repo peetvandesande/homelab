@@ -1,0 +1,10 @@
+[Unit]
+Description=Update Roundcube weekly
+
+# After the window in which ruby may reboot for a security update.
+[Timer]
+OnCalendar=Sun *-*-* 05:30:00 Europe/Paris
+Persistent=true
+
+[Install]
+WantedBy=timers.target

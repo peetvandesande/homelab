@@ -54,3 +54,24 @@
       rspamadm configtest >/dev/null
       systemctl reload rspamd
   changed_when: true
+
+# A new listener needs a restart, not a reload. Checked first, so a bad file
+# cannot stop mail.
+- name: Restart Postfix
+  ansible.builtin.shell:
+    cmd: |
+      set -e
+      postfix check
+      systemctl daemon-reload
+      systemctl restart postfix
+      systemctl is-active postfix
+  changed_when: true
+
+# Tests the whole configuration first. Existing bans are kept.
+- name: Reload fail2ban
+  ansible.builtin.shell:
+    cmd: |
+      set -e
+      fail2ban-client -t >/dev/null
+      fail2ban-client reload >/dev/null
+  changed_when: true

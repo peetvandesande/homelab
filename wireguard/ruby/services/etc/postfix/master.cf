@@ -38,17 +38,7 @@ smtp      inet  n       -       y       -       -       smtpd
 # --------------------------------------------------------------------------
 # SUBMISSION - port 587, ::1 only
 #
-# --------------------------------------------------------------------------
-
-# --------------------------------------------------------------------------
-# SUBMISSION - port 587, WireGuard only
-#
-# The 192.168.204.254: prefix is the primary control. Postfix binds that single
-# address, so the kernel refuses any connection to 587 arriving on ens3, over
-# either address family. No restriction list, typo or later -o override can
-# reopen it. Everything below is defence in depth.
-#
-# Substitute the server's own address on wg0 if it is not 192.168.204.254.
+# For webmail on this host. In the clear, as it never leaves loopback.
 # --------------------------------------------------------------------------
 [::1]:587  inet  n       -       y       -       -       smtpd
     -o syslog_name=postfix/rc-sub
@@ -65,6 +55,41 @@ smtp      inet  n       -       y       -       -       smtpd
     -o milter_macro_daemon_name=ORIGINATING
     -o cleanup_service_name=rc-cleanup
     -o smtpd_tls_auth_only=no
+
+# --------------------------------------------------------------------------
+# SUBMISSION for the webmail container, on dummy0
+#
+# The same service as [::1]:587 above, with TLS required because a container
+# cannot reach loopback. rc-cleanup strips the client's headers, as there. The
+# firewall opens this address to Docker's range and to the VPN, never to ens3.
+# dummy0 must be up when Postfix starts: postfix.service.d/local-deps.conf.
+# --------------------------------------------------------------------------
+192.168.254.254:587  inet  n       -       y       -       -       smtpd
+    -o syslog_name=postfix/rc-sub
+    -o smtpd_tls_security_level=encrypt
+    -o smtpd_tls_auth_only=yes
+    -o smtpd_sasl_auth_enable=yes
+    -o smtpd_sasl_type=dovecot
+    -o smtpd_sasl_path=private/auth
+    -o smtpd_sasl_security_options=noanonymous
+    -o smtpd_client_restrictions=permit_sasl_authenticated,reject
+    -o smtpd_sender_restrictions=reject_sender_login_mismatch,permit_sasl_authenticated,reject
+    -o smtpd_relay_restrictions=permit_sasl_authenticated,reject
+    -o smtpd_recipient_restrictions=permit_sasl_authenticated,reject
+    -o smtpd_helo_restrictions=
+    -o milter_macro_daemon_name=ORIGINATING
+    -o cleanup_service_name=rc-cleanup
+
+# --------------------------------------------------------------------------
+# SUBMISSION - port 587, WireGuard only
+#
+# The 192.168.204.254: prefix is the primary control. Postfix binds that single
+# address, so the kernel refuses any connection to 587 arriving on ens3, over
+# either address family. No restriction list, typo or later -o override can
+# reopen it. Everything below is defence in depth.
+#
+# Substitute the server's own address on wg0 if it is not 192.168.204.254.
+# --------------------------------------------------------------------------
 192.168.204.254:submission inet n  -      y       -       -       smtpd
   -o syslog_name=postfix/submission
   -o smtpd_tls_security_level=encrypt

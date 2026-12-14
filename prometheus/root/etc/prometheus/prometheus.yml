@@ -324,6 +324,9 @@ scrape_configs:
       # database, file directories, cron and mail collectors.
       - targets: ['https://itsm.sogode.com/status.php']
         labels: {kind: service, service: glpi, __param_module: http_glpi_status }
+      # Webmail on ruby, over the tunnel. The login page needs its database.
+      - targets: ['https://mail.peetvandesande.com/']
+        labels: {kind: service, service: roundcube, __param_module: http_roundcube }
     relabel_configs:
       - source_labels: [__address__]
         target_label: __param_target
