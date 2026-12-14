@@ -1,0 +1,175 @@
+---
+# Webmail on ruby: the Docker stack of the roundcube repository, behind ruby's
+# nginx. Files come from a checkout of it beside this one, so pull both first.
+# The container submits to dummy0, because it cannot reach loopback.
+- name: Make Postfix wait for the addresses it binds
+  ansible.builtin.copy:
+    src: "{{ outside_host_repo }}/wireguard/ruby/services/etc/systemd/system/postfix.service.d/local-deps.conf"
+    dest: /etc/systemd/system/postfix.service.d/local-deps.conf
+    owner: root
+    group: root
+    mode: "0644"
+  notify: Restart Postfix
+
+- name: Install Postfix's services
+  ansible.builtin.copy:
+    src: "{{ outside_host_repo }}/wireguard/ruby/services/etc/postfix/master.cf"
+    dest: /etc/postfix/master.cf
+    owner: root
+    group: root
+    mode: "0644"
+    backup: true
+  notify: Restart Postfix
+
+- name: Install fail2ban's jails
+  ansible.builtin.copy:
+    src: "{{ outside_host_repo }}/roundcube/ruby/etc/fail2ban/jail.d/roundcube.conf"
+    dest: /etc/fail2ban/jail.d/roundcube.conf
+    owner: root
+    group: root
+    mode: "0644"
+  notify: Reload fail2ban
+
+# Before anything logs in through the stack.
+- name: Flush the mail services' changes
+  ansible.builtin.meta: flush_handlers
+
+- name: Create the stack's directories
+  ansible.builtin.file:
+    path: "{{ outside_host_webmail_dir }}/{{ item.path }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "{{ item.mode }}"
+  loop:
+    - { path: "", mode: "0755" }
+    - { path: config, mode: "0755" }
+    - { path: apache, mode: "0755" }
+    - { path: php, mode: "0755" }
+    - { path: backups, mode: "0700" }
+  loop_control:
+    label: "{{ item.path }}"
+
+- name: Install the stack
+  ansible.builtin.copy:
+    src: "{{ outside_host_webmail_repo }}/{{ item.path }}"
+    dest: "{{ outside_host_webmail_dir }}/{{ item.path }}"
+    owner: root
+    group: root
+    mode: "{{ item.mode | default('0644') }}"
+  loop:
+    - { path: compose.yaml }
+    - { path: config/custom.inc.php }
+    - { path: apache/remoteip.conf }
+    - { path: php/roundcube.ini }
+    - { path: update.sh, mode: "0755" }
+  loop_control:
+    label: "{{ item.path }}"
+  register: outside_host_webmail_files
+
+- name: Record which commit is deployed, for the action log
+  ansible.builtin.copy:
+    content: "ACTION_COMMIT={{ lookup('ansible.builtin.pipe', 'git -C ' ~ outside_host_webmail_repo ~ ' rev-parse HEAD') }}\n"
+    dest: "{{ outside_host_webmail_dir }}/deploy.env"
+    owner: root
+    group: root
+    mode: "0644"
+
+# Once and never again: the database keeps the passwords it was created with.
+- name: Generate the stack's secrets once
+  ansible.builtin.shell:
+    cmd: |
+      set -e
+      cd {{ outside_host_webmail_dir }}
+      umask 077
+      printf 'DB_ROOT_PASSWORD=%s\nDB_PASSWORD=%s\nDES_KEY=%s\n' \
+        "$(openssl rand -hex 24)" "$(openssl rand -hex 24)" "$(openssl rand -hex 16)" > .env.new
+      mv .env.new .env
+    creates: "{{ outside_host_webmail_dir }}/.env"
+
+# A dry run stops short of Docker: the first one has no directory to work in.
+- name: Fetch the images
+  ansible.builtin.command:
+    cmd: docker compose pull --quiet --policy missing
+    chdir: "{{ outside_host_webmail_dir }}"
+  when: not ansible_check_mode
+  changed_when: false
+
+# Copies the accounts, settings and contacts of the Roundcube that ran on the
+# host itself, only while the stack's database has no tables. A failed import is
+# undone, so the next run starts again. Goes with the old install.
+#
+# Roundcube knows an account by its name and its mail host, so each one moves to
+# the host name the stack logs in to; otherwise the first login would start an
+# empty account. Where a name has several, the one used last moves.
+- name: Bring the old database over
+  ansible.builtin.shell:
+    cmd: |
+      set -euo pipefail
+      docker compose up -d --wait --wait-timeout 300 db >&2
+      sql() { docker compose exec -T db sh -c 'MYSQL_PWD="$MARIADB_ROOT_PASSWORD" exec mariadb -uroot "$@"' sh "$@"; }
+      tables=$(sql -Nse "select count(*) from information_schema.tables where table_schema = 'roundcube'" < /dev/null)
+      [ "$tables" = 0 ] || exit 0
+      umask 077
+      mariadb-dump --single-transaction roundcube > backups/import.sql
+      undo() { sql -e 'drop database roundcube; create database roundcube' < /dev/null; }
+      sql roundcube < backups/import.sql || { undo; exit 1; }
+      count='select (select count(*) from users), (select count(*) from identities), (select count(*) from contacts)'
+      old=$(mariadb -Nse "$count" roundcube)
+      new=$(sql -Nse "$count" roundcube < /dev/null)
+      [ "$old" = "$new" ] || { echo "users, identities, contacts: $old on the host, $new in the stack" >&2; undo; exit 1; }
+      sql roundcube -e "
+        update users join (
+          select user_id, row_number() over (partition by username order by last_login desc, user_id desc) as n from users
+        ) as latest using (user_id)
+        set mail_host = 'mail.peetvandesande.com' where n = 1" < /dev/null || { undo; exit 1; }
+      echo "imported users, identities, contacts: $new"
+    chdir: "{{ outside_host_webmail_dir }}"
+    executable: /bin/bash
+  when: not ansible_check_mode
+  register: outside_host_webmail_import
+  changed_when: "'imported' in outside_host_webmail_import.stdout"
+
+# Single files are mounted by inode, so a changed one needs a new container.
+- name: Start the stack and wait until it is healthy
+  ansible.builtin.command:
+    argv: >-
+      {{ ['docker', 'compose', 'up', '-d', '--wait', '--wait-timeout', '300', '--remove-orphans']
+         + (['--force-recreate'] if outside_host_webmail_files is changed else []) }}
+    chdir: "{{ outside_host_webmail_dir }}"
+  when: not ansible_check_mode
+  register: outside_host_webmail_up
+  changed_when: outside_host_webmail_up.stderr is regex('(Created|Recreated|Started)')
+
+# Only now, so a stack that did not start leaves the old site in place.
+- name: Point the site at the stack
+  ansible.builtin.copy:
+    src: "{{ outside_host_repo }}/roundcube/ruby/{{ item }}"
+    dest: "/{{ item }}"
+    owner: root
+    group: root
+    mode: "0644"
+    backup: true
+  loop:
+    - etc/nginx/conf.d/10-roundcube-limits.conf
+    - etc/nginx/sites-available/mail.peetvandesande.com
+  notify: Reload nginx
+
+- name: Install the weekly update
+  ansible.builtin.copy:
+    src: "{{ outside_host_repo }}/roundcube/ruby/etc/systemd/system/{{ item }}"
+    dest: "/etc/systemd/system/{{ item }}"
+    owner: root
+    group: root
+    mode: "0644"
+  loop:
+    - webmail-update.service
+    - webmail-update.timer
+
+- name: Turn the weekly update on or off
+  ansible.builtin.systemd_service:
+    name: webmail-update.timer
+    enabled: "{{ outside_host_webmail_update }}"
+    state: "{{ 'started' if outside_host_webmail_update else 'stopped' }}"
+    daemon_reload: true
+  ignore_errors: "{{ ansible_check_mode }}"

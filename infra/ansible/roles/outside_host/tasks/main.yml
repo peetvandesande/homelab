@@ -22,6 +22,10 @@
   ansible.builtin.include_tasks: ruby.yml
   when: inventory_hostname == 'ruby'
 
+- name: Set up webmail on ruby
+  ansible.builtin.include_tasks: webmail.yml
+  when: inventory_hostname == 'ruby'
+
 # Last, as it stops the run while a new key's record is not yet public.
 - name: Set up ruby's DKIM keys
   ansible.builtin.include_tasks: dkim.yml

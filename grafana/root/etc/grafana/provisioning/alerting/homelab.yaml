@@ -916,7 +916,7 @@ groups:
             # hence noDataState: OK.
             model:
               editorMode: code
-              expr: 'node_systemd_unit_state{job="node",state="failed"} == 1'
+              expr: 'node_systemd_unit_state{job=~"node|outside-node",state="failed"} == 1'
               instant: true
               intervalMs: 1000
               maxDataPoints: 43200

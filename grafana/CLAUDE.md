@@ -179,7 +179,8 @@ substring match passed `disk-low` on `ha-vm-disk-low` alone.
 9. **`systemd-unit-failed` has no exclusions, and that is only true because
    `fleet/` keeps it true.** It alerts on any failed unit on any host. The one
    thing that used to be failed everywhere, `openipmi.service`, is masked
-   fleet-wide instead of filtered here. If this rule starts firing on something
+   fleet-wide instead of filtered here. It covers ruby and jennie too, whose job
+   is `outside-node`. If this rule starts firing on something
    structural, mask it in `fleet/masked-units` rather than adding a `name!=`
    to this query — an exclusion here hides the next real failure too.
 
