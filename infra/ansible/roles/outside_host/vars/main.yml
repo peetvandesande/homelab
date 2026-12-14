@@ -41,3 +41,7 @@ outside_host_roundcube_retired:
   - /var/www/roundcube
   - /etc/systemd/system/roundcube-gc.timer
   - /etc/systemd/system/roundcube-gc.service
+# PostfixAdmin, likewise. The weekly update goes on once the move has settled.
+outside_host_postfixadmin_repo: "{{ outside_host_repo }}/../postfixadmin"
+outside_host_postfixadmin_dir: /opt/postfixadmin
+outside_host_postfixadmin_update: false

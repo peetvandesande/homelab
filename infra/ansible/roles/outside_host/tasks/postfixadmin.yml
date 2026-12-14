@@ -1,0 +1,146 @@
+---
+# PostfixAdmin on ruby: the Docker stack of the postfixadmin repository, behind
+# ruby's nginx and on ruby's own MariaDB. Files come from a checkout of it beside
+# this one, so pull both first.
+- name: Create PostfixAdmin's directories
+  ansible.builtin.file:
+    path: "{{ outside_host_postfixadmin_dir }}/{{ item.path }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "{{ item.mode }}"
+  loop:
+    - { path: "", mode: "0755" }
+    - { path: config, mode: "0755" }
+    - { path: apache, mode: "0755" }
+    - { path: backups, mode: "0700" }
+  loop_control:
+    label: "{{ item.path }}"
+
+- name: Install PostfixAdmin's stack
+  ansible.builtin.copy:
+    src: "{{ outside_host_postfixadmin_repo }}/{{ item.path }}"
+    dest: "{{ outside_host_postfixadmin_dir }}/{{ item.path }}"
+    owner: root
+    group: root
+    mode: "{{ item.mode | default('0644') }}"
+  loop:
+    - { path: compose.yaml }
+    - { path: config/config.local.php }
+    - { path: apache/proxy.conf }
+    - { path: update.sh, mode: "0755" }
+    - { path: schema.sh, mode: "0755" }
+  loop_control:
+    label: "{{ item.path }}"
+  register: outside_host_postfixadmin_files
+
+- name: Record which commit of PostfixAdmin's stack is deployed, for the action log
+  ansible.builtin.copy:
+    content: "ACTION_COMMIT={{ lookup('ansible.builtin.pipe', 'git -C ' ~ outside_host_postfixadmin_repo ~ ' rev-parse HEAD') }}\n"
+    dest: "{{ outside_host_postfixadmin_dir }}/deploy.env"
+    owner: root
+    group: root
+    mode: "0644"
+
+- name: Generate PostfixAdmin's database password once
+  ansible.builtin.shell:
+    cmd: |
+      set -e
+      cd {{ outside_host_postfixadmin_dir }}
+      umask 077
+      printf 'DB_PASSWORD=%s\n' "$(openssl rand -hex 24)" > .env.new
+      mv .env.new .env
+    creates: "{{ outside_host_postfixadmin_dir }}/.env"
+
+# It can change what the tables hold, never the tables: Postfix and Dovecot read
+# them too. Left alone while it can log in with the password above.
+- name: Give PostfixAdmin its database account
+  ansible.builtin.shell:
+    cmd: |
+      set -eu
+      . {{ outside_host_postfixadmin_dir }}/.env
+      if MYSQL_PWD=$DB_PASSWORD mariadb -u postfixadmin_web postfix -e 'select 1 from domain limit 1' >/dev/null 2>&1; then
+        exit 0
+      fi
+      mariadb <<SQL
+      create or replace user postfixadmin_web@localhost identified by '$DB_PASSWORD';
+      grant select, insert, update, delete on postfix.* to postfixadmin_web@localhost;
+      SQL
+      echo created
+  when: not ansible_check_mode
+  register: outside_host_postfixadmin_account
+  changed_when: "'created' in outside_host_postfixadmin_account.stdout"
+
+# A dry run stops short of Docker: the first one has no directory to work in.
+- name: Fetch PostfixAdmin's image
+  ansible.builtin.command:
+    cmd: docker compose pull --quiet --policy missing
+    chdir: "{{ outside_host_postfixadmin_dir }}"
+  when: not ansible_check_mode
+  changed_when: false
+
+# Dumps the database first. It adds tables and columns, and leaves the ones
+# Postfix and Dovecot read as they are.
+- name: Bring the mail database's tables up to what the image needs
+  ansible.builtin.command:
+    cmd: ./schema.sh
+    chdir: "{{ outside_host_postfixadmin_dir }}"
+  when: not ansible_check_mode
+  register: outside_host_postfixadmin_schema
+  changed_when: "'upgraded' in outside_host_postfixadmin_schema.stdout"
+
+# Single files are mounted by inode, so a changed one needs a new container.
+- name: Start PostfixAdmin and wait until it is healthy
+  ansible.builtin.command:
+    argv: >-
+      {{ ['docker', 'compose', 'up', '-d', '--wait', '--wait-timeout', '300', '--remove-orphans']
+         + (['--force-recreate'] if outside_host_postfixadmin_files is changed else []) }}
+    chdir: "{{ outside_host_postfixadmin_dir }}"
+  when: not ansible_check_mode
+  register: outside_host_postfixadmin_up
+  changed_when: outside_host_postfixadmin_up.stderr is regex('(Created|Recreated|Started)')
+
+# Only now, so a stack that did not start leaves the old install serving.
+- name: Point ruby's admin pages at PostfixAdmin's stack
+  ansible.builtin.copy:
+    src: "{{ outside_host_repo }}/postfixadmin/ruby/etc/nginx/sites-available/ruby.peetvandesande.com"
+    dest: /etc/nginx/sites-available/ruby.peetvandesande.com
+    owner: root
+    group: root
+    mode: "0644"
+    backup: true
+  notify: Reload nginx
+
+# The way back until it is removed. Its settings hold a database password.
+- name: Find the old install's settings
+  ansible.builtin.find:
+    paths: /var/www/postfixadmin
+    patterns: 'config.local.php*'
+  register: outside_host_postfixadmin_old
+
+- name: Keep the old install's settings to itself
+  ansible.builtin.file:
+    path: "{{ item }}"
+    owner: root
+    group: postfixadmin
+    mode: "0640"
+  loop: "{{ outside_host_postfixadmin_old.files | map(attribute='path') | list }}"
+
+- name: Install PostfixAdmin's weekly update
+  ansible.builtin.copy:
+    src: "{{ outside_host_repo }}/postfixadmin/ruby/etc/systemd/system/{{ item }}"
+    dest: "/etc/systemd/system/{{ item }}"
+    owner: root
+    group: root
+    mode: "0644"
+  loop:
+    - postfixadmin-update.service
+    - postfixadmin-update.timer
+
+- name: Turn PostfixAdmin's weekly update on or off
+  ansible.builtin.systemd_service:
+    name: postfixadmin-update.timer
+    enabled: "{{ outside_host_postfixadmin_update }}"
+    state: "{{ 'started' if outside_host_postfixadmin_update else 'stopped' }}"
+    daemon_reload: true
+  ignore_errors: "{{ ansible_check_mode }}"

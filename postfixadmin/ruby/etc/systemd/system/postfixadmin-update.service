@@ -1,0 +1,12 @@
+[Unit]
+Description=Update PostfixAdmin, with a dump first and a rollback
+Documentation=file:///opt/postfixadmin/update.sh
+After=docker.service mariadb.service network-online.target
+Requires=docker.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+Environment=HOME=/root "ACTION_TRIGGER=postfixadmin-update.timer"
+ExecStart=/opt/postfixadmin/update.sh
+TimeoutStartSec=30min

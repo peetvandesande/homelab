@@ -1,0 +1,10 @@
+[Unit]
+Description=Update PostfixAdmin weekly
+
+# After the window in which ruby may reboot, and after Roundcube's update.
+[Timer]
+OnCalendar=Sun *-*-* 05:45:00 Europe/Paris
+Persistent=true
+
+[Install]
+WantedBy=timers.target

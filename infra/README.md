@@ -216,7 +216,9 @@ after the table was numbered.
 
 - **Roundcube**, outside the task list: webmail on ruby moved to a Docker stack
   with a repository of its own (14 December 2026), updating itself weekly –
-  `roundcube/CLAUDE.md`.
+  `roundcube/CLAUDE.md`. **PostfixAdmin** follows it, from 3.3 to 4.0, on ruby's
+  own MariaDB. A second PR turns its weekly update on and removes the old install
+  and php-fpm – `postfixadmin/CLAUDE.md`.
 
 - **13 November:** read the first live night, `{identifier="homelab-action"} |=
   "reboot:security"`: ruby and jennie should each reach `succeeded` after their
