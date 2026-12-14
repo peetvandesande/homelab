@@ -1,0 +1,68 @@
+---
+# What Roundcube was before it ran in Docker, unpacked on ruby itself. Included
+# after the stack is healthy. php-fpm and MariaDB stay: PostfixAdmin uses both,
+# and Postfix and Dovecot use MariaDB.
+#
+# /opt/roundcube is the live stack and is never to be listed here.
+
+# php-fpm does not start while its unit names a directory that is gone, so this
+# comes before the removal below.
+- name: Take the old data directory out of php-fpm's sandbox
+  ansible.builtin.replace:
+    path: /etc/systemd/system/php8.4-fpm.service.d/override.conf
+    regexp: '/opt/roundcube-data ?'
+    replace: ''
+
+- name: Remove the old PHP pool
+  ansible.builtin.file:
+    path: /etc/php/8.4/fpm/pool.d/roundcube.conf
+    state: absent
+
+# Decided by what php-fpm runs with rather than by what changed above, so a run
+# that stopped halfway is finished by the next one.
+- name: Restart php-fpm without them
+  ansible.builtin.shell:
+    cmd: |
+      set -eu
+      systemctl daemon-reload
+      if [ -S /run/php/php8.4-fpm-roundcube.sock ]; then
+        php-fpm8.4 -t
+        systemctl restart php8.4-fpm
+        echo restarted
+      fi
+      systemctl is-active php8.4-fpm
+  when: not ansible_check_mode
+  register: outside_host_roundcube_php
+  changed_when: "'restarted' in outside_host_roundcube_php.stdout"
+
+# update.sh prunes only roundcube-*.sql.gz, so this dump stays.
+- name: Dump the old database, then drop it
+  ansible.builtin.shell:
+    cmd: |
+      set -euo pipefail
+      [ "$(mariadb -Nse "select count(*) from information_schema.schemata where schema_name = 'roundcube'")" = 1 ] || exit 0
+      umask 077
+      dump={{ outside_host_roundcube_dir }}/backups/old-install.sql.gz
+      mariadb-dump --single-transaction roundcube | gzip > "$dump.partial"
+      zcat "$dump.partial" | tail -n 1 | grep -q '^-- Dump completed'
+      mv "$dump.partial" "$dump"
+      users=$(mariadb -Nse "select concat(quote(user), '@', quote(host)) from mysql.user where user = 'roundcube'")
+      for user in $users; do mariadb -e "drop user $user"; done
+      mariadb -e 'drop database roundcube'
+      echo dropped
+    executable: /bin/bash
+  when: not ansible_check_mode
+  register: outside_host_roundcube_old_db
+  changed_when: "'dropped' in outside_host_roundcube_old_db.stdout"
+
+- name: Find the old nginx files Ansible kept
+  ansible.builtin.find:
+    paths: [/etc/nginx/conf.d, /etc/nginx/sites-available]
+    patterns: ['10-roundcube-limits.conf.*~', 'mail.peetvandesande.com.*~']
+  register: outside_host_roundcube_old_nginx
+
+- name: Remove the old install
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: absent
+  loop: "{{ outside_host_roundcube_retired + outside_host_roundcube_old_nginx.files | map(attribute='path') | list }}"

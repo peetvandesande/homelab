@@ -23,6 +23,7 @@ directory holds only what runs on the two servers.
 etc/prometheus/blackbox.yml       the modules, identical on both
 etc/default/...                   listen addresses (@@ADDR@@), both exporters
 etc/systemd/system/...d/          wait for dummy0, CAP_NET_RAW
+usr/local/bin/docker-dns-sync.sh  ruby only: container names in BIND's docker.local
 install.sh                        sudo ~/homelab/outside/install.sh
 ```
 
