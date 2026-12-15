@@ -68,6 +68,16 @@ check_eq "ruby.peetvandesande.com answers with ruby's tunnel address" \
   "192.168.254.254" "$($DIG ruby.peetvandesande.com A +short)"
 check_eq "ruby.peetvandesande.com answers with ruby's tunnel ULA" \
   "fd33:5692:1834:254::254" "$($DIG ruby.peetvandesande.com AAAA +short)"
+# sogode.com is answered by Themis, for A and AAAA only, so its mail records
+# have to keep coming from the public zone.
+for n in sogode.com www.sogode.com; do
+  check_eq "$n answers with ruby's tunnel address" \
+    "192.168.254.254" "$($DIG $n A +short)"
+  check_eq "$n answers with ruby's tunnel ULA" \
+    "fd33:5692:1834:254::254" "$($DIG $n AAAA +short)"
+done
+check_eq "sogode.com keeps its public MX" \
+  "0 sogode-com.mail.protection.outlook.com." "$($DIG sogode.com MX +short)"
 # Scoping: the NTA must cover the one name and nothing more, so the parent
 # domain has to keep validating. A missing 'ad' here means the NTA is too wide
 # and peetvandesande.com is no longer DNSSEC-protected for the whole LAN.

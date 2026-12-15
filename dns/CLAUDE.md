@@ -150,6 +150,15 @@ the rest came out of putting the stack behind the lab CA.
    client that resolved the public name arrived over the internet from Orange's
    IPv6 prefix and was refused.
 
+   **`sogode.com` and `www.sogode.com` are the exception: Themis answers them
+   itself**, A and AAAA only, with ruby's dummy0 pair
+   (`themis/etc/dnsdist/dnsdist.conf`), because WordPress logins are admitted
+   only from home and VPN ranges. Do not turn this into a zone on Pythia.
+   `sogode.com` is an apex, so a zone and its `forward_zones` entry would hide
+   the domain's MX, SPF, DKIM and every other name under it from the LAN. No
+   NTA is needed: Delphi never sees these two queries, and everything else
+   under the domain still validates.
+
 6. **No PowerDNS component here can serve TLS on its own webserver, so nginx
    fronts all three.** The authoritative server and the recursor have no
    certificate settings at all. dnsdist is worse than that: `setWebserverConfig`

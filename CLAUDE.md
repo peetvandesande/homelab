@@ -270,6 +270,9 @@ A three-container PowerDNS stack lives in `dns/` — see `dns/CLAUDE.md` and
   **`ruby.peetvandesande.com`** is overridden to ruby's dummy0 addresses
   192.168.254.254 and `fd33:5692:1834:254::254`, so the LAN reaches ruby's
   nginx admin pages over the tunnel, where they are allowed.
+  **`sogode.com`** and `www` get the same dummy0 addresses, for WordPress
+  logins, but from a rule on Themis covering A and AAAA only: it is an apex
+  with mail records, so a zone would hide them (same invariant 5).
   **`git.sogode.com`, `itsm.sogode.com`, `n8n.peetvandesande.com` and
   `n8n.sogode.com`** go the other way: publicly they are ruby, which
   reverse-proxies them home, and inside they resolve to forgejo, glpi and

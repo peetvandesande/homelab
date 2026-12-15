@@ -20,11 +20,13 @@ ruby is lost at the next install.
 
 ## Invariants
 
-1. **Logging in needs the VPN.** `wp-login.php` and `xmlrpc.php` allow only
-   `snippets/home-lan-allow.conf`. sogode.com resolves to ruby's public
-   address everywhere, the home LAN included, so a browser at home arrives
-   from the Orange address and is refused; on the road-warrior VPN it arrives
-   from 192.168.204.0/24 and is let in.
+1. **Logging in needs the home LAN or the VPN.** `wp-login.php` and `xmlrpc.php` allow only
+   `snippets/home-lan-allow.conf`. On the home LAN, Themis
+   answers sogode.com and www with ruby's tunnel addresses
+   (`dns/CLAUDE.md` invariant 5), so a browser there arrives from its LAN
+   address and is let in; on the road-warrior VPN it arrives from
+   192.168.204.0/24 and is let in too. Everywhere else the name is ruby's
+   public address and logins are refused.
 2. **Jetpack is given up.** It talks to the site over XML-RPC – about a
    thousand calls a day before this – so closing XML-RPC disconnects it.
 3. **The two restricted locations are nested in `location /`**, so they

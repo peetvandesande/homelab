@@ -435,7 +435,13 @@ arrives over the internet from its ISP IPv6 address. The AAAA arrived on
 16 October 2026; before the router's 19000 rules, the v6 address did not answer
 from the LAN.
 
-It takes **three** changes, and it is broken until all three are in place:
+`sogode.com` (with `www`) also points at ruby's dummy0 pair, so WordPress
+logins work from the LAN, but it is **not** done this way: it is a zone apex
+with mail records, so Themis answers its A and AAAA directly from
+`themis/etc/dnsdist/dnsdist.conf` and nothing else about the domain changes.
+
+A single name takes **three** changes, and it is broken until all three are in
+place:
 
 1. An entry in `zones` in `ansible/group_vars/all.yml` with `kind: override`
    and `backend: bind`, which renders the zone file and the
