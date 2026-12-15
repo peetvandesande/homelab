@@ -220,9 +220,9 @@ after the table was numbered.
   own MariaDB. A second PR turns its weekly update on and removes the old install
   and php-fpm – `postfixadmin/CLAUDE.md`.
 - **The booking calendar**, outside the task list: cal.diy on ruby at
-  `cal.sogode.com`, on the owner's Office 365 calendar (15 December 2026). Two PRs
-  – the service, then its probes once it is live. `cal/CLAUDE.md`, "Building it",
-  has the person-run steps.
+  `cal.sogode.com`, on the owner's Office 365 calendar (15 December 2026),
+  live the same day and probed from jennie. `cal/CLAUDE.md`, "Building it", has the
+  person-run steps.
 
 - **13 November:** read the first live night, `{identifier="homelab-action"} |=
   "reboot:security"`: ruby and jennie should each reach `succeeded` after their

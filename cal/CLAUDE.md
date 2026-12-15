@@ -107,5 +107,5 @@ database has been migrated, so restore the dump first.
 ## Monitoring
 
 jennie loads the booking page from outside, which needs the database, and checks
-that the login page stays closed (`outside-probe-failing`). Both probes go on once
-the site is live, as they fail until then.
+that the login page stays closed (`outside-probe-failing`). Neither notices a lost
+Microsoft connection: the page still loads, with every working hour free.

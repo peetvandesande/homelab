@@ -393,6 +393,13 @@ scrape_configs:
         labels: {vantage: jennie, subject: ruby, check: itsm.sogode.com, __param_module: https_glpi_status }
       - targets: ['https://145.239.73.18/', 'https://[2001:41d0:305:2100::1:3a0e]/']
         labels: {vantage: jennie, subject: ruby, check: itsm-ui-closed, __param_module: https_glpi_ui_closed }
+      # The booking calendar, on ruby itself: the owner's public page, which
+      # needs its database, and its login, which must refuse the internet.
+      # redirect=false because with one event type the page sends you on to it.
+      - targets: ['https://145.239.73.18/peet?redirect=false', 'https://[2001:41d0:305:2100::1:3a0e]/peet?redirect=false']
+        labels: {vantage: jennie, subject: ruby, check: cal.sogode.com, __param_module: https_cal_booking }
+      - targets: ['https://145.239.73.18/auth/login', 'https://[2001:41d0:305:2100::1:3a0e]/auth/login']
+        labels: {vantage: jennie, subject: ruby, check: cal-login-closed, __param_module: https_cal_login_closed }
     relabel_configs:
       - source_labels: [__address__]
         target_label: __param_target
