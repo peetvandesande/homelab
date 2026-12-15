@@ -8,6 +8,7 @@ outside_host_vhosts:
   - { src: moby/ruby/etc/nginx/sites-available/n8n.sogode.com, name: n8n.sogode.com }
   - { src: moby/ruby/etc/nginx/sites-available/ntfy.sogode.com, name: ntfy.sogode.com }
   - { src: glpi/ruby/etc/nginx/sites-available/itsm.sogode.com, name: itsm.sogode.com }
+  - { src: cal/ruby/etc/nginx/sites-available/cal.sogode.com, name: cal.sogode.com }
 # Zone files under wireguard/jennie/services/etc/bind/wireguard that this role
 # owns on both hosts: the public names VPN clients get the lab's answer for.
 outside_host_tunnel_zones:
@@ -45,3 +46,9 @@ outside_host_roundcube_retired:
 outside_host_postfixadmin_repo: "{{ outside_host_repo }}/../postfixadmin"
 outside_host_postfixadmin_dir: /opt/postfixadmin
 outside_host_postfixadmin_update: false
+# The booking calendar. Its secrets come from Bitwarden through this directory.
+outside_host_cal_dir: /opt/cal
+outside_host_cal_image: "{{ (lookup('ansible.builtin.file', outside_host_repo ~ '/cal/ruby/opt/cal/compose.yaml') | from_yaml).services.web.image }}"
+outside_host_private: >-
+  {{ lookup('ansible.builtin.env', 'HOMELAB_PRIVATE')
+     | default(lookup('ansible.builtin.env', 'HOME') ~ '/projects/homelab-private', true) }}

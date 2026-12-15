@@ -388,6 +388,11 @@ also issues each site's certificate. Because ruby's public :22 is
 Forgejo's (`forgejo/CLAUDE.md` invariant 8), **ruby itself takes SSH over the
 VPN only**. Forgejo and GLPI are backed up off-site (`offsite/`); n8n is not.
 
+**`cal.sogode.com`** is the exception: cal.diy, where customers book meetings
+against the owner's Office 365 calendar, runs on ruby itself. The internet gets the
+booking pages; login and settings are for `home-lan-allow.conf` ranges, so inside the
+name is ruby's tunnel address – `cal/CLAUDE.md`.
+
 ## ITSM
 
 `glpi` (CT 304, `glpi.home`) runs **GLPI**, the lab's ITSM suite – assets,

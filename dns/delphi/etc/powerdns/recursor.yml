@@ -146,6 +146,12 @@ recursor:
       recurse: false
       forwarders:
         - 192.168.8.52
+    # The booking calendar's owner side, which ruby admits only from home and
+    # VPN ranges.
+    - zone: cal.sogode.com.
+      recurse: false
+      forwarders:
+        - 192.168.8.52
 
   lua_config_file: /etc/powerdns/recursor.lua
   lua_dns_script: /etc/powerdns/policy.lua

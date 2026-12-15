@@ -10,7 +10,7 @@ $ORIGIN sogode.com.
 $TTL 300
 
 @   IN  SOA vps-5ca50660.vps.ovh.net. hostmaster.peetvandesande.com. (
-            2026111202  ; serial
+            2026121501  ; serial
             3600        ; refresh   (no secondary; value is inert)
             900         ; retry     (inert)
             604800      ; expire    (inert)
@@ -27,3 +27,5 @@ git	60  IN  AAAA    fd33:5692:1834:1000:be24:11ff:fe14:eca4
 ; GLPI on glpi, reached over the tunnel.
 itsm	60  IN  A       192.168.8.63
 itsm	60  IN  AAAA    fd33:5692:1834:1000:be24:11ff:fe47:4c50
+; The booking calendar on ruby itself, whose owner side is open to the VPN only.
+cal	60  IN  A       192.168.204.254
