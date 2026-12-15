@@ -68,6 +68,14 @@ class Verdict(unittest.TestCase):
         self.assertEqual(weekly.verdict_line(None), "smooth sailing")
 
 
+class Schedule(unittest.TestCase):
+    def test_sally_is_judged_by_its_hours(self):
+        self.assertEqual(weekly.scheduled_jobs(), {"sally": 5.0})
+        self.assertFalse(weekly.over_schedule(0, 5))     # off all day: the backup alerts say so
+        self.assertFalse(weekly.over_schedule(6.5, 5))   # a long night
+        self.assertTrue(weekly.over_schedule(7.5, 5))    # did not power off
+
+
 class FollowUp(unittest.TestCase):
     def setUp(self):
         self.dir = tempfile.TemporaryDirectory()

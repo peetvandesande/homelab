@@ -58,6 +58,12 @@ CONF = {
     "PROMPT": "/etc/estate-report/prompt.md",
     # Scrape jobs known to be down, reported but not counted as issues.
     "IGNORE_JOBS": "",
+    # Scrape jobs whose target is on only part of each day, as job=hours. They
+    # are judged by their longest day, an issue only when it runs past the hours
+    # by more than SCHEDULE_SLACK_HOURS – the same 7 hours as the sally-on-too-long
+    # alert. sally is on from 01:00 UTC until its backups finish (homelab/sally).
+    "SCHEDULED_JOBS": "sally=5",
+    "SCHEDULE_SLACK_HOURS": "2",
     # Hosts off by choice most of the time: shown, never an issue. hermes runs
     # only while a lab needs it.
     "IGNORE_HOSTS": "hermes",
@@ -366,6 +372,16 @@ def short(instance):
 HOST_JOBS = 'job=~"node|outside-node"'
 
 
+def scheduled_jobs():
+    """SCHEDULED_JOBS as {job: hours a day}."""
+    return {j: float(h) for j, _, h in (x.partition("=") for x in CONF["SCHEDULED_JOBS"].split())}
+
+
+def over_schedule(hours, scheduled):
+    """A part-time target is an issue only when it runs well past its hours."""
+    return hours > scheduled + float(CONF["SCHEDULE_SLACK_HOURS"])
+
+
 def lab_section(prom, window):
     W = f"{int(window)}s"
     mins = window / 60
@@ -414,12 +430,24 @@ def lab_section(prom, window):
         issue("ruby or jennie is missing from Prometheus (outside-node job)")
 
     rows = []
+    scheduled = scheduled_jobs()
     for m, v in sorted(prom.q(f'avg by (job) (avg_over_time(up{{job!~"node|outside-node",{skip}}}[{W}]) and on (instance, job) up)'),
                        key=lambda x: x[0]["job"]):
-        known = m["job"] in ignore
-        rows.append([m["job"], f"{100 * v:.2f}%", "known down" if known else ""])
+        job = m["job"]
+        known = job in ignore
+        if job in scheduled:
+            # Days aligned to UTC midnight, which sally's night window sits inside.
+            longest = max((x for _, x in prom.q(
+                f'max_over_time(avg_over_time(up{{job="{job}"}}[1d])[{W}:1d])')), default=0) * 24
+            rows.append([job, f"{100 * v:.2f}%", f"scheduled {scheduled[job]:g} h/day, longest {longest:.1f} h"])
+            note(f"  scrape job {job}: on {24 * v:.1f} h/day on average, longest day {longest:.1f} h "
+                 f"(scheduled {scheduled[job]:g} h)")
+            if over_schedule(longest, scheduled[job]):
+                issue(f"scrape job {job}: up {longest:.1f} h in one day, scheduled for {scheduled[job]:g} h")
+            continue
+        rows.append([job, f"{100 * v:.2f}%", "known down" if known else ""])
         if v < 0.99 and not known:
-            issue(f"scrape job {m['job']}: up {100 * v:.1f}% of the week")
+            issue(f"scrape job {job}: up {100 * v:.1f}% of the week")
     out += ["", "Scrape jobs"] + table(rows, ["Job", "Up", ""])
 
     rows = []

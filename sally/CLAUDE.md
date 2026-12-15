@@ -86,7 +86,10 @@ reconnects lenora using that key and makes a new token.
    `homelab-backup-hook` publishes each guest's last good backup at the start
    and end of every job, and a guest below 9000 in none of the three pools reads
    as never backed up, which alerts. CT 199, the restore test's temporary copy,
-   is left out.
+   is left out. The other way round is watched: on for 7 hours on end, two
+   past its schedule, fires `sally-on-too-long` (`grafana/`), and the weekly
+   report judges the `sally` job by its longest day, never its uptime
+   (`SCHEDULED_JOBS` in `estate-report/`).
 
 8. **Guests are backed up by pool, not by a list of ids.** A new guest is in a
    job because `--pool` put it in one, so nothing needs editing when it is made.

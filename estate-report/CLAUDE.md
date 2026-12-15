@@ -96,6 +96,9 @@ merged by it (`responder/CLAUDE.md` invariant 9).
    days (lab) and 14 (public), availability below 99% of the week. Hosts off
    by choice (`IGNORE_HOSTS`, hermes) and jobs known down (`IGNORE_JOBS`, none today)
    are shown but never an issue, and are excluded from job and probe averages.
+   A job whose target is on only part of the day (`SCHEDULED_JOBS`, sally at 5
+   hours) is judged by its longest day instead, an issue past 7 hours as
+   `sally-on-too-long` is.
 6. **It runs inside the lab.** A home outage delays it until the connection is
    back; the Healthchecks.io heartbeat, not this mail, reports outages.
    Delivery is through ruby's submission port over the tunnel, as a dedicated

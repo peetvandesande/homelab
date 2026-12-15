@@ -259,3 +259,56 @@ groups:
                   evaluator:
                     type: gt
                     params: [0]
+      # sally is scheduled to be on about 5 hours a night (homelab/sally), so a
+      # failed scrape is not a fault – a sally that stays on is. Seven hours
+      # on end is two past the schedule, the same bar as the weekly report's.
+      - uid: sally-on-too-long
+        title: "sally has been on far longer than scheduled"
+        condition: B
+        for: 0s
+        labels:
+          severity: warning
+        annotations:
+          summary: "sally has been on for over 7 hours; it is scheduled for about 5 a night"
+          description: >-
+            sally powers itself off once nothing has been busy for 20 minutes after 05:15. Expected while someone holds it on (a login, /run/sally-hold, power-schedule.sh off); otherwise check what is keeping it busy in Tasks in sally's web interface, then journalctl -u sally-power-off-when-done on sally. A long scrub (second Sunday) also holds it on.
+        noDataState: OK
+        execErrState: Alerting
+        isPaused: false
+        data:
+          - refId: A
+            relativeTimeRange:
+              from: 25200
+              to: 0
+            datasourceUid: "@@PROM_DS_UID@@"
+            model:
+              editorMode: code
+              expr: 'min_over_time(up{job="sally"}[7h])'
+              instant: true
+              intervalMs: 1000
+              maxDataPoints: 43200
+              refId: A
+          - refId: B
+            relativeTimeRange:
+              from: 600
+              to: 0
+            datasourceUid: __expr__
+            model:
+              type: threshold
+              expression: A
+              refId: B
+              datasource:
+                type: __expr__
+                uid: __expr__
+              conditions:
+                - type: query
+                  operator:
+                    type: and
+                  query:
+                    params: [B]
+                  reducer:
+                    type: last
+                    params: []
+                  evaluator:
+                    type: gt
+                    params: [0]

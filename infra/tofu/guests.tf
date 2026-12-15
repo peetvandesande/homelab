@@ -1342,7 +1342,7 @@ resource "proxmox_virtual_environment_container" "prometheus" {
     mount_options = []
     quota         = false
     replicate     = false
-    size          = 20
+    size          = 24
   }
   features {
     fuse    = false

@@ -107,7 +107,7 @@ RULE_UIDS=(
   systemd-unit-activating systemd-unit-failed textfile-collector-error
   # backup.yaml
   backup-restore-test-stale backup-stale sally-certificate-expiring
-  sally-pool-unhealthy sally-tasks-failed
+  sally-pool-unhealthy sally-tasks-failed sally-on-too-long
   # offsite.yaml
   offsite-backup-large-change offsite-backup-stale offsite-lock-expiring
   offsite-maintain-stale offsite-storage-high offsite-test-stale

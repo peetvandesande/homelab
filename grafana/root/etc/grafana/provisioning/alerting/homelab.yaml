@@ -797,7 +797,7 @@ groups:
         labels:
           severity: warning
         annotations:
-          summary: "{{ $labels.role }} has {{ $values.A }}% free on /"
+          summary: "{{ $labels.role }} has {{ printf \"%.2f\" $values.A.Value }}% free on /"
           description: >-
             Container rootfs live on ssdpool. Bulk data should be on hddpool and mounted in, so a filling rootfs usually means logs or a cache that should not be there.
         noDataState: NoData
