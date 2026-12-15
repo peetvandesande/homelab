@@ -84,9 +84,22 @@ services:
         COPY --from=builder /calcom ./
         ENV NODE_ENV=production
         EXPOSE 3000
-        # In place of upstream's start.sh, which starts through turbo as root and
-        # carries on after a failed migration.
-        CMD ["sh", "-c", "set -e; export PATH=/calcom/node_modules/.bin:$$PATH; prisma migrate deploy --schema packages/prisma/schema.prisma; ts-node --transpile-only scripts/seed-app-store.ts; cd apps/web; exec node \"$$(node -p 'require.resolve(\"next/dist/bin/next\")')\" start"]
+    # In place of upstream's start.sh, which starts through turbo as root and
+    # carries on after a failed migration. EMAIL_SERVER is a URL because the mail
+    # library asks DNS itself and ignores extra_hosts: there the name is ruby's
+    # public address, where submission is closed and every booking would hang.
+    # This dials the address Postfix listens on for containers and still checks
+    # the certificate against the name.
+    command:
+      - sh
+      - -ec
+      - |
+        export PATH="/calcom/node_modules/.bin:$$PATH"
+        export EMAIL_SERVER="$$(node -p '"smtp://bookings%40cal.sogode.com:" + encodeURIComponent(process.env.EMAIL_SERVER_PASSWORD) + "@192.168.254.254:587?requireTLS=true&tls.servername=mail.peetvandesande.com"')"
+        prisma migrate deploy --schema packages/prisma/schema.prisma
+        ts-node --transpile-only scripts/seed-app-store.ts
+        cd apps/web
+        exec node "$$(node -p 'require.resolve("next/dist/bin/next")')" start
     depends_on:
       db:
         condition: service_healthy
@@ -99,6 +112,8 @@ services:
       NEXT_PUBLIC_WEBAPP_URL: https://cal.sogode.com
       NEXT_PUBLIC_WEBSITE_URL: https://cal.sogode.com
       NEXTAUTH_URL: https://cal.sogode.com/api/auth
+      # For the calls it makes to itself: the public name does not answer from here.
+      NEXTAUTH_URL_INTERNAL: http://127.0.0.1:3000/api/auth
       ALLOWED_HOSTNAMES: '"cal.sogode.com"'
       NEXTAUTH_SECRET: ${NEXTAUTH_SECRET:?run outside.yml}
       # Encrypts stored credentials: it and the database are one backup.
@@ -110,18 +125,9 @@ services:
       NEXT_PUBLIC_APP_NAME: Sogode
       NEXT_PUBLIC_COMPANY_NAME: Sogode
       NEXT_PUBLIC_SUPPORT_MAIL_ADDRESS: contact@sogode.com
-      # Through Postfix's submission port for containers. The password is
-      # EMAIL_SERVER_PASSWORD in secrets.env.
       EMAIL_FROM: bookings@cal.sogode.com
       EMAIL_FROM_NAME: Sogode
-      EMAIL_SERVER_HOST: mail.peetvandesande.com
-      EMAIL_SERVER_PORT: "587"
-      EMAIL_SERVER_USER: bookings@cal.sogode.com
       TZ: Europe/Paris
-    # The name on Postfix's certificate, at the address it listens on for
-    # containers. In DNS the name is ruby's public address, where it does not.
-    extra_hosts:
-      - mail.peetvandesande.com:192.168.254.254
     tmpfs:
       - /tmp
       - /calcom/apps/web/.next/cache:uid=1000,gid=1000

@@ -89,9 +89,15 @@ server {
         limit_except GET { deny all; }
         proxy_pass http://127.0.0.1:19083;
     }
-    location ~ ^/(embed\.js|favicon\.ico|site\.webmanifest|robots\.txt|avatar\.svg|[\w-]+\.(png|svg|ttf)|api/(logo|csrf|geolocation|auth/session|social/og/image))$ {
+    location ~ ^/(embed\.js|favicon\.ico|site\.webmanifest|robots\.txt|avatar\.svg|[\w-]+\.(png|svg|ttf)|api/(csrf|geolocation|auth/session|social/og/image))$ {
         limit_except GET { deny all; }
         proxy_pass http://127.0.0.1:19083;
+    }
+
+    # The page's icon. The app would fetch its own from its public name, which
+    # does not answer from inside its container.
+    location = /api/logo {
+        return 302 https://sogode.com/wp-content/uploads/2025/11/cropped-sogode-logo-192x192.png;
     }
 
     # Public: the calls those pages make. The read-only ones are free slots,

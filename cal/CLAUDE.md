@@ -43,9 +43,11 @@ In this order, by a person:
 4. **Secrets**: fill `homelab-private/cal/secrets.env`, then
    `infra/scripts/vault.py import cal/EMAIL_SERVER_PASSWORD cal/MS_GRAPH_CLIENT_ID
    cal/MS_GRAPH_CLIENT_SECRET`, before the branch merges.
-5. **Deploy**, below, jennie first. The first run builds the image on ruby.
+5. **Deploy**, below, jennie first. The first run builds the image on ruby,
+   which takes about 20 minutes; later runs take one.
 6. **First visit**, from home or the VPN: `https://cal.sogode.com/auth/setup` makes
-   the administrator. **The username has to be `peet`** (invariant 2).
+   the administrator. **The username has to be `peet`** (invariant 2). Then set the
+   time zone under Settings, General: it starts as London.
 7. **Connect the calendar**: Apps, Outlook Calendar, Install, and sign in with the
    Office 365 account. Under Settings, Calendars, choose the calendars checked for
    conflicts and the one bookings go to.
@@ -96,6 +98,11 @@ database has been migrated, so restore the dump first.
 6. **The client secret expires**, after two years at most. From then on the app
    cannot read the calendar. Make a new one in Entra, change it in
    `secrets.env`, import it and deploy.
+7. **Mail goes to 192.168.254.254 by address, with the certificate checked against
+   `mail.peetvandesande.com`.** The app's mail library asks DNS itself and ignores
+   `/etc/hosts`, and in DNS that name is ruby's public address, where submission is
+   closed. With the name there, each booking is saved but the customer's page hangs
+   until nginx gives up, and nobody gets mail.
 
 ## Monitoring
 
