@@ -224,7 +224,7 @@ DNS, mail submission and ManageSieve on ruby are open to **everything on the VPN
 |---------|------------|--------------------|
 | BIND | `192.168.204.0/24` and `fd33:5692:1834:204::/64` (the wg0 addresses), plus loopback and Docker | the `wireguard` view's `match-clients` and ACLs, all `acl "vpn"` |
 | Postfix submission/smtps | `192.168.204.254`, `[fd33:5692:1834:204::254]` | SMTP AUTH from every source; the VPN is deliberately absent from `mynetworks` |
-| Postfix submission for webmail | `192.168.254.254:587` | SMTP AUTH, TLS required. For the Roundcube container, which cannot reach loopback; it strips client headers (`roundcube/CLAUDE.md`) |
+| Postfix submission for webmail | `192.168.254.254:587` | SMTP AUTH, TLS required. For the Roundcube and booking calendar containers, which cannot reach loopback; it strips client headers (`roundcube/CLAUDE.md`, `cal/CLAUDE.md`) |
 | Dovecot ManageSieve | `192.168.204.254`, `192.168.254.254` and their IPv6 twins | TLS and auth from every source |
 | Dovecot IMAPS | `*, ::` | auth |
 | OpenSSH | the wg0 and dummy0 addresses, both families | keys; the public :22 is an nginx stream proxy to Forgejo (`forgejo/CLAUDE.md` invariant 8) |

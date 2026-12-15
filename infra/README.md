@@ -219,6 +219,10 @@ after the table was numbered.
   `roundcube/CLAUDE.md`. **PostfixAdmin** follows it, from 3.3 to 4.0, on ruby's
   own MariaDB. A second PR turns its weekly update on and removes the old install
   and php-fpm – `postfixadmin/CLAUDE.md`.
+- **The booking calendar**, outside the task list: cal.diy on ruby at
+  `cal.sogode.com`, on the owner's Office 365 calendar (15 December 2026). Two PRs
+  – the service, then its probes once it is live. `cal/CLAUDE.md`, "Building it",
+  has the person-run steps.
 
 - **13 November:** read the first live night, `{identifier="homelab-action"} |=
   "reboot:security"`: ruby and jennie should each reach `succeeded` after their
@@ -614,6 +618,8 @@ access the automation does not have.
 | `n8n/SMTP_PASSWD`, `n8n-sogode/SMTP_PASSWD` | Mailbox on ruby – *person* | `infra/ansible/apps.yml` |
 | `glpi/MAIL_PASSWORD` | Mailbox `helpdesk@itsm.sogode.com` on ruby – *person* | `infra/ansible/deploy-access.yml`, then a merge touching `glpi/` or `apps.yml` |
 | `glpi/ADMIN_PASSWORD` | Generate new; used only when `peet` is created in GLPI | Nothing afterwards: GLPI holds it (`glpi/CLAUDE.md` invariant 2) |
+| `cal/EMAIL_SERVER_PASSWORD` | Mailbox `bookings@cal.sogode.com` on ruby – *person* | `infra/ansible/outside.yml --limit ruby` |
+| `cal/MS_GRAPH_*` | The app registration in Entra; its secret expires – *person* | `infra/ansible/outside.yml --limit ruby` |
 | `jobsearch/*` | n8n, Forgejo or Anthropic console, or the mailbox on ruby – *person* | `infra/ansible/ci.yml` |
 | `esp32/kitchen-api-key` | ESPHome config | Reflash the device |
 | `ca/*` | `ca/README.md` – *person* | `infra/ansible/ca.yml` |

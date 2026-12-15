@@ -1,0 +1,172 @@
+# cal.diy on ruby: customers book meetings at cal.sogode.com, against the
+# owner's Office 365 calendar. Managed in homelab/cal; installed in /opt/cal by
+# infra/ansible/outside.yml.
+#
+# cal.diy publishes no image, so it is built on ruby from one pinned commit.
+# To upgrade, change the commit in the two lines that name it (cal/CLAUDE.md).
+#
+# .env holds the secrets made once on ruby; secrets.env holds the mailbox
+# password and the Microsoft app's credentials, from Bitwarden.
+name: cal
+
+x-app: &app
+  image: homelab/cal.diy:ae027bb
+  # The code is world-readable and runs unprivileged on a read-only root. It
+  # faces the internet and runs a large Node dependency tree.
+  user: node
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  restart: unless-stopped
+
+services:
+  db:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: cal
+      POSTGRES_DB: cal
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?run outside.yml}
+    volumes:
+      - db:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U cal -d cal"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+  web:
+    <<: *app
+    build:
+      context: https://github.com/calcom/cal.diy.git#ae027bb70e694e2d2c44569f398d6cbcee0389b1
+      # Upstream's Dockerfile, cut down to this one site. Upstream's has no way to
+      # set the name and the links that customers see, and Next.js fixes them
+      # when it builds. Compare it with upstream's when upgrading.
+      dockerfile_inline: |
+        FROM node:22 AS builder
+        WORKDIR /calcom
+        COPY package.json yarn.lock .yarnrc.yml playwright.config.ts turbo.json i18n.json ./
+        COPY .yarn ./.yarn
+        COPY apps/web ./apps/web
+        COPY apps/api/v2 ./apps/api/v2
+        COPY packages ./packages
+        COPY scripts ./scripts
+        # The secrets and the database here are stand-ins: the build wants them
+        # set and connects to nothing. The real ones are set when it runs.
+        ENV NEXT_PUBLIC_WEBAPP_URL=https://cal.sogode.com \
+            NEXT_PUBLIC_WEBSITE_URL=https://cal.sogode.com \
+            NEXT_PUBLIC_APP_NAME=Sogode \
+            NEXT_PUBLIC_COMPANY_NAME=Sogode \
+            NEXT_PUBLIC_SUPPORT_MAIL_ADDRESS=contact@sogode.com \
+            NEXT_PUBLIC_WEBSITE_TERMS_URL=https://sogode.com/terms/ \
+            NEXT_PUBLIC_WEBSITE_PRIVACY_POLICY_URL=https://sogode.com/privacy/ \
+            NEXT_PUBLIC_DISABLE_SIGNUP=true \
+            NEXT_PUBLIC_LICENSE_CONSENT=agree \
+            CALCOM_TELEMETRY_DISABLED=1 \
+            NEXTAUTH_SECRET=build-only \
+            CALENDSO_ENCRYPTION_KEY=build-only \
+            DATABASE_URL=postgresql://build:build@127.0.0.1:5432/build \
+            DATABASE_DIRECT_URL=postgresql://build:build@127.0.0.1:5432/build \
+            NODE_OPTIONS=--max-old-space-size=6144 \
+            BUILD_STANDALONE=true
+        RUN yarn config set httpTimeout 1200000 \
+         && npx turbo prune --scope=@calcom/web --scope=@calcom/trpc --docker \
+         && yarn install
+        RUN yarn workspace @calcom/trpc run build \
+         && yarn --cwd packages/embeds/embed-core workspace @calcom/embed-core run build \
+         && yarn --cwd apps/web workspace @calcom/web run copy-app-store-static \
+         && yarn --cwd apps/web workspace @calcom/web run build \
+         && rm -rf node_modules/.cache .yarn/cache apps/web/.next/cache \
+         && mkdir apps/web/.next/cache
+
+        FROM node:22
+        WORKDIR /calcom
+        COPY --from=builder /calcom ./
+        ENV NODE_ENV=production
+        EXPOSE 3000
+        # In place of upstream's start.sh, which starts through turbo as root and
+        # carries on after a failed migration.
+        CMD ["sh", "-c", "set -e; export PATH=/calcom/node_modules/.bin:$$PATH; prisma migrate deploy --schema packages/prisma/schema.prisma; ts-node --transpile-only scripts/seed-app-store.ts; cd apps/web; exec node \"$$(node -p 'require.resolve(\"next/dist/bin/next\")')\" start"]
+    depends_on:
+      db:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:19083:3000"
+    env_file: secrets.env
+    environment:
+      DATABASE_URL: postgresql://cal:${POSTGRES_PASSWORD}@db:5432/cal
+      DATABASE_DIRECT_URL: postgresql://cal:${POSTGRES_PASSWORD}@db:5432/cal
+      NEXT_PUBLIC_WEBAPP_URL: https://cal.sogode.com
+      NEXT_PUBLIC_WEBSITE_URL: https://cal.sogode.com
+      NEXTAUTH_URL: https://cal.sogode.com/api/auth
+      ALLOWED_HOSTNAMES: '"cal.sogode.com"'
+      NEXTAUTH_SECRET: ${NEXTAUTH_SECRET:?run outside.yml}
+      # Encrypts stored credentials: it and the database are one backup.
+      CALENDSO_ENCRYPTION_KEY: ${CALENDSO_ENCRYPTION_KEY:?run outside.yml}
+      CRON_SECRET: ${CRON_SECRET:?run outside.yml}
+      CRON_API_KEY: ${CRON_SECRET}
+      CALCOM_TELEMETRY_DISABLED: "1"
+      NEXT_PUBLIC_DISABLE_SIGNUP: "true"
+      NEXT_PUBLIC_APP_NAME: Sogode
+      NEXT_PUBLIC_COMPANY_NAME: Sogode
+      NEXT_PUBLIC_SUPPORT_MAIL_ADDRESS: contact@sogode.com
+      # Through Postfix's submission port for containers. The password is
+      # EMAIL_SERVER_PASSWORD in secrets.env.
+      EMAIL_FROM: bookings@cal.sogode.com
+      EMAIL_FROM_NAME: Sogode
+      EMAIL_SERVER_HOST: mail.peetvandesande.com
+      EMAIL_SERVER_PORT: "587"
+      EMAIL_SERVER_USER: bookings@cal.sogode.com
+      TZ: Europe/Paris
+    # The name on Postfix's certificate, at the address it listens on for
+    # containers. In DNS the name is ruby's public address, where it does not.
+    extra_hosts:
+      - mail.peetvandesande.com:192.168.254.254
+    tmpfs:
+      - /tmp
+      - /calcom/apps/web/.next/cache:uid=1000,gid=1000
+    # The first start runs several hundred database migrations.
+    healthcheck:
+      test: ["CMD", "wget", "-q", "--spider", "http://127.0.0.1:3000/auth/login"]
+      interval: 30s
+      timeout: 20s
+      retries: 5
+      start_period: 10m
+      start_interval: 5s
+
+  # What Vercel's scheduler does for the hosted version: queued tasks every
+  # minute, and hourly reminders of bookings waiting for the owner's approval.
+  cron:
+    <<: *app
+    depends_on:
+      web:
+        condition: service_healthy
+    environment:
+      CRON_SECRET: ${CRON_SECRET}
+    init: true
+    healthcheck:
+      disable: true
+    command:
+      - sh
+      - -c
+      - |
+        n=0
+        while sleep 60; do
+          wget -qO /dev/null --header="Authorization: Bearer $$CRON_SECRET" http://web:3000/api/tasks/cron \
+            || echo "the task queue run failed"
+          n=$$((n + 1))
+          [ $$((n % 60)) -eq 0 ] || continue
+          wget -qO /dev/null --post-data= --header="Authorization: $$CRON_SECRET" http://web:3000/api/cron/bookingReminder \
+            || echo "the booking reminder run failed"
+        done
+
+volumes:
+  db:
+
+# One network, with a fixed subnet: ruby's firewall keeps this range out of the
+# tunnels (wireguard/ruby/nftables.conf) and lets it submit mail.
+networks:
+  default:
+    ipam:
+      config:
+        - subnet: 172.16.202.0/24

@@ -170,6 +170,34 @@ modules:
       no_follow_redirects: true
       valid_status_codes: [403]
 
+  # The booking page on ruby. The app answers 200 only after finding the owner
+  # in its database; a missing user is a 404.
+  https_cal_booking:
+    prober: http
+    timeout: 15s
+    http:
+      headers:
+        Host: cal.sogode.com
+      tls_config:
+        server_name: cal.sogode.com
+      fail_if_not_ssl: true
+      no_follow_redirects: true
+      valid_status_codes: [200]
+
+  # Its login must refuse the internet, like n8n's editor.
+  https_cal_login_closed:
+    prober: http
+    timeout: 10s
+    http:
+      method: HEAD
+      headers:
+        Host: cal.sogode.com
+      tls_config:
+        server_name: cal.sogode.com
+      fail_if_not_ssl: true
+      no_follow_redirects: true
+      valid_status_codes: [403]
+
   # GLPI through ruby. Only jennie and home ranges may read status.php, and
   # GLPI answers it only after checking its database, so a 200 with no
   # PROBLEM means ruby, wg1, glpi and MariaDB.

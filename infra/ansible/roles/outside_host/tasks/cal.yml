@@ -1,0 +1,102 @@
+---
+# The booking calendar on ruby: cal.diy in Docker, behind ruby's nginx. It has no
+# published image, so the first run and every upgrade build one here, from the
+# commit the compose file names.
+- name: Read the calendar's secrets
+  ansible.builtin.set_fact:
+    outside_host_cal_secrets: "{{ lookup('ansible.builtin.file', outside_host_private ~ '/cal/secrets.env') }}"
+  no_log: true
+
+- name: Refuse to start the calendar without its secrets
+  ansible.builtin.assert:
+    that: outside_host_cal_secrets is search('(?m)^' ~ item ~ '=[^\s]')
+    fail_msg: "{{ item }} is empty in homelab-private/cal/secrets.env - cal/CLAUDE.md, Building it"
+    quiet: true
+  loop: [EMAIL_SERVER_PASSWORD, MS_GRAPH_CLIENT_ID, MS_GRAPH_CLIENT_SECRET]
+
+# Its drop for the calendar's containers has to be there before they are.
+- name: Load the firewall first
+  ansible.builtin.meta: flush_handlers
+
+- name: Create the calendar's directories
+  ansible.builtin.file:
+    path: "{{ outside_host_cal_dir }}/{{ item.path }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "{{ item.mode }}"
+  loop:
+    - { path: "", mode: "0755" }
+    - { path: backups, mode: "0700" }
+  loop_control:
+    label: "{{ item.path }}"
+
+- name: Install the calendar's stack
+  ansible.builtin.copy:
+    src: "{{ outside_host_repo }}/cal/ruby/opt/cal/compose.yaml"
+    dest: "{{ outside_host_cal_dir }}/compose.yaml"
+    owner: root
+    group: root
+    mode: "0644"
+
+- name: Install the calendar's mailbox password and Microsoft credentials
+  ansible.builtin.copy:
+    content: "{{ outside_host_cal_secrets }}\n"
+    dest: "{{ outside_host_cal_dir }}/secrets.env"
+    owner: root
+    group: root
+    mode: "0600"
+  no_log: true
+
+# Once and never again: the database keeps its password, and the encryption key,
+# which has to be 32 characters, is what reads the credentials stored in it.
+- name: Generate the calendar's own secrets once
+  ansible.builtin.shell:
+    cmd: |
+      set -e
+      cd {{ outside_host_cal_dir }}
+      umask 077
+      printf 'POSTGRES_PASSWORD=%s\nNEXTAUTH_SECRET=%s\nCALENDSO_ENCRYPTION_KEY=%s\nCRON_SECRET=%s\n' \
+        "$(openssl rand -hex 24)" "$(openssl rand -hex 32)" "$(openssl rand -hex 16)" "$(openssl rand -hex 32)" > .env.new
+      mv .env.new .env
+    creates: "{{ outside_host_cal_dir }}/.env"
+
+# A dry run stops short of Docker: the first one has no directory to work in.
+- name: Build that image, unless it is here already
+  ansible.builtin.shell:
+    cmd: |
+      set -e
+      docker image inspect {{ outside_host_cal_image }} >/dev/null 2>&1 && exit 0
+      docker compose build --quiet web
+      echo built
+    chdir: "{{ outside_host_cal_dir }}"
+  when: not ansible_check_mode
+  register: outside_host_cal_build
+  changed_when: "'built' in outside_host_cal_build.stdout"
+
+# A new version migrates the database as it starts, and no version goes back.
+- name: Dump the calendar's database before another version starts
+  ansible.builtin.shell:
+    cmd: |
+      set -euo pipefail
+      web=$(docker compose ps -q web)
+      [ -n "$web" ] || exit 0
+      running=$(docker inspect -f '{{ '{{' }}.Config.Image{{ '}}' }}' "$web")
+      [ "$running" != {{ outside_host_cal_image }} ] || exit 0
+      umask 077
+      dump=backups/${running##*:}-$(date +%F-%H%M%S).sql.gz
+      docker compose exec -T db pg_dump -U cal cal | gzip > "$dump"
+      echo "dumped $dump"
+    chdir: "{{ outside_host_cal_dir }}"
+    executable: /bin/bash
+  when: not ansible_check_mode
+  register: outside_host_cal_dump
+  changed_when: "'dumped' in outside_host_cal_dump.stdout"
+
+- name: Start the calendar and wait until it is healthy
+  ansible.builtin.command:
+    cmd: docker compose up -d --no-build --wait --wait-timeout 900 --remove-orphans
+    chdir: "{{ outside_host_cal_dir }}"
+  when: not ansible_check_mode
+  register: outside_host_cal_up
+  changed_when: outside_host_cal_up.stderr is regex('(Created|Recreated|Started)')

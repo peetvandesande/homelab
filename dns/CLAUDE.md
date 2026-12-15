@@ -150,6 +150,9 @@ the rest came out of putting the stack behind the lab CA.
    client that resolved the public name arrived over the internet from Orange's
    IPv6 prefix and was refused.
 
+   `cal.sogode.com`, the booking calendar, is on the dummy0 pair for the same
+   reason: its login is open to home and VPN ranges only (`../cal/CLAUDE.md`).
+
    **`sogode.com` and `www.sogode.com` are the exception: Themis answers them
    itself**, A and AAAA only, with ruby's dummy0 pair
    (`themis/etc/dnsdist/dnsdist.conf`), because WordPress logins are admitted
