@@ -56,7 +56,7 @@ echo "== provisioned dashboards"
 # nothing. Grafana 13 keeps dashboards in unified storage - the `resource`
 # table, one JSON document per object - not the legacy `dashboard` table,
 # which stays empty.
-DASHBOARD_UIDS=(homelab-dns homelab-fleet homelab-router homelab-actions)
+DASHBOARD_UIDS=(homelab-dns homelab-fleet homelab-router homelab-actions homelab-visits)
 for uid in ${DASHBOARD_UIDS[@]+"${DASHBOARD_UIDS[@]}"}; do
   title=$(ssh -o BatchMode=yes root@$HOST 'python3 -c "
 import sqlite3, json
@@ -116,6 +116,8 @@ RULE_UIDS=(
   apt-services-need-restart
   # glpi-agent.yaml
   glpi-inventory-stale
+  # github.yaml
+  github-code-scanning-alert github-alerts-poll-stale
   # heartbeat.yaml
   heartbeat
   # homeassistant-vm.yaml
@@ -130,6 +132,8 @@ RULE_UIDS=(
   ipv6-prefix-missing ont-downstream-sync-lost ont-hot ont-not-operational
   ont-rx-power-low ont-unreachable router-metrics-stale wan-receiving-nothing
   wan-watchdog-acting wifi-sta-table-stale wifi-watchdog-acting
+  # web-visits.yaml
+  web-visits-stale
 )
 for uid in ${RULE_UIDS[@]+"${RULE_UIDS[@]}"}; do
   if grep -qxF "$uid" <<<"$rule_uids"; then pass "alert rule '$uid' provisioned"

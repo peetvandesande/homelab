@@ -223,6 +223,9 @@ after the table was numbered.
   `cal.sogode.com`, on the owner's Office 365 calendar (15 December 2026),
   live the same day and probed from jennie. `cal/CLAUDE.md`, "Building it", has the
   person-run steps.
+- **The visitor count**, outside the task list: daily totals from ruby's access logs,
+  kept for good (16 December 2026). On lexie, so a person runs `ci.yml --limit
+  lexie` – `web-visits/CLAUDE.md`.
 
 - **13 November:** read the first live night, `{identifier="homelab-action"} |=
   "reboot:security"`: ruby and jennie should each reach `succeeded` after their

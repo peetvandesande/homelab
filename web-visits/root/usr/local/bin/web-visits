@@ -1,0 +1,233 @@
+#!/usr/bin/env python3
+"""Count each day's visitors to the public sites, and keep only the totals.
+
+Managed from homelab/web-visits. Standard library only. Runs on lexie every
+night. It reads ruby's nginx access logs from Loki, which deletes them after 30
+days, and adds one record per site and day to a file that is never pruned.
+Addresses and user agents are held in memory while a day is counted and are
+never written anywhere.
+
+The totals go to node-exporter's textfile collector with the date as a label,
+because Prometheus keeps 90 days and the point is to compare years.
+
+A visitor is one address and browser on one day that opened a page and loaded
+something else with it, as a browser does and most bots do not.
+"""
+import collections
+import datetime as dt
+import json
+import os
+import re
+import ssl
+import sys
+import urllib.parse
+import urllib.request
+from zoneinfo import ZoneInfo
+
+LOKI = os.environ.get("LOKI_URL", "https://loki.home:3100")
+SITES = os.environ.get("WEB_VISITS_SITES", "sogode.com cal.sogode.com").split()
+STATE = os.environ.get("WEB_VISITS_STATE", "/var/lib/web-visits/days.json")
+OUT = os.environ.get("WEB_VISITS_PROM", "/var/lib/node_exporter/textfile/web_visits.prom")
+TZ = ZoneInfo("Europe/Paris")
+
+LOOKBACK = 29                 # days Loki still holds whole
+SHOWN = {"day": 92, "week": 53, "month": 24}
+TOP_DAYS, TOP_PAGES = 28, 20
+PATHS_PER_DAY = 50            # what one day's record may hold
+ENOUGH = 0.8                  # a period missing more days than this is not shown
+
+# nginx's combined format. A request that is not HTTP does not match.
+LINE = re.compile(r'^(\S+) \S+ \S+ \[[^\]]+\] "(\S+) (\S+)[^"]*" (\d{3}) (?:\d+|-) "[^"]*" "([^"]*)"')
+# The home LAN and the VPN arrive from private addresses: the owner, not a visitor.
+INTERNAL = re.compile(r"^(127\.|::1$|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|f[cd])")
+BOT = re.compile(r"bot|crawl|spider|slurp|curl|wget|python|go-http|blackbox|scan|monitor|preview"
+                 r"|headless|java/|okhttp|wordpress|http-?client|axios|node|compatible;"
+                 r"|externalhit|fetch|lighthouse", re.I)
+NOT_A_PAGE = re.compile(r"\.\w{1,12}$|^/(index\.php/)?(wp-|_next/|api/|feed)|/feed/?$")
+# These carry one booking's secret id.
+PRIVATE_PATH = re.compile(r"^/(booking|reschedule|cancel)/.+")
+
+
+def log(*a):
+    print(*a, file=sys.stderr, flush=True)
+
+
+def midnight(day):
+    return dt.datetime.combine(day, dt.time(), TZ)
+
+
+def get(params):
+    url = f"{LOKI}/loki/api/v1/query_range?{urllib.parse.urlencode(params)}"
+    with urllib.request.urlopen(url, timeout=60, context=ssl.create_default_context()) as r:
+        return json.load(r)["data"]["result"]
+
+
+def loki_lines(site, day, fetch=get, page=5000):
+    """(nanoseconds, line) for one site and day, oldest first."""
+    start = int(midnight(day).timestamp()) * 10**9
+    end = int(midnight(day + dt.timedelta(1)).timestamp()) * 10**9
+    seen = set()
+    while start < end:
+        streams = fetch({"query": f'{{host="ruby", job="nginx", site="{site}"}}',
+                         "start": start, "end": end, "limit": page, "direction": "forward"})
+        batch = sorted((int(ts), line) for s in streams for ts, line in s["values"])
+        yield from (e for e in batch if e not in seen)
+        if len(batch) < page:
+            return
+        # Lines can share a timestamp across a page boundary: ask for the last
+        # one again and skip what was returned, unless it fills a page itself.
+        last = batch[-1][0]
+        seen = {e for e in batch if e[0] == last}
+        start = last if last > start else last + 1
+
+
+def count(lines):
+    """One day's totals, or None when its log has not all arrived.
+
+    jennie probes every site all day long, so a log that starts late or stops
+    early is missing lines, not visitors. Such a day is tried again every night.
+    """
+    first = last = None
+    pages, others = collections.defaultdict(list), set()
+    for ts, line in lines:
+        first, last = first or ts, ts
+        m = LINE.match(line)
+        if not m:
+            continue
+        ip, method, url, code, agent = m.groups()
+        if INTERNAL.match(ip) or not agent.startswith("Mozilla/5.0 (") or BOT.search(agent):
+            continue
+        if code not in ("200", "204", "304"):
+            continue
+        path = url.split("?")[0]
+        if method == "GET" and not NOT_A_PAGE.search(path):
+            pages[ip, agent].append(PRIVATE_PATH.sub(r"/\1/…", path))
+        else:
+            others.add((ip, agent))
+    if first is None:
+        return None
+    start, end = (dt.datetime.fromtimestamp(t / 1e9, TZ) for t in (first, last))
+    if start.hour >= 1 or end.hour < 23:
+        return None
+    paths = collections.Counter(p for v, seen in pages.items() if v in others for p in seen)
+    return {"visitors": len(pages.keys() & others), "pages": sum(paths.values()),
+            "paths": dict(paths.most_common(PATHS_PER_DAY))}
+
+
+def catch_up(state, today, fetch=get):
+    """Count every day Loki still holds that has no record yet."""
+    for site in SITES:
+        days = state.setdefault(site, {})
+        for back in range(LOOKBACK, 0, -1):
+            day = today - dt.timedelta(back)
+            if day.isoformat() in days:
+                continue
+            totals = count(loki_lines(site, day, fetch))
+            if totals:
+                days[day.isoformat()] = totals
+                log(f"{site} {day}: {totals['visitors']} visitors, {totals['pages']} pages")
+
+
+# ---------------------------------------------------------------- metrics
+
+def span(period, day):
+    """The first and last day of the period holding this day."""
+    if period == "day":
+        return day, day
+    if period == "week":
+        start = day - dt.timedelta(day.weekday())
+        return start, start + dt.timedelta(6)
+    start = day.replace(day=1)
+    return start, (start + dt.timedelta(32)).replace(day=1) - dt.timedelta(1)
+
+
+def year_before(period, day):
+    """Days and weeks compare with the same weekday, months with the same date."""
+    if period != "month":
+        return day - dt.timedelta(364)
+    try:
+        return day.replace(year=day.year - 1)
+    except ValueError:        # 29 February
+        return None
+
+
+def total(days, wanted, measure):
+    """The sum over these days, or None when too few of them were recorded."""
+    wanted = [d.isoformat() for d in wanted if d]
+    have = [days[d][measure] for d in wanted if d in days]
+    return sum(have) if have and len(have) >= ENOUGH * len(wanted) else None
+
+
+def label(v):
+    return str(v).replace("\\", r"\\").replace('"', r"\"").replace("\n", " ")[:200]
+
+
+def render(state, today):
+    now, before, top, fresh = [], [], [], []
+    yesterday = today - dt.timedelta(1)
+    for site in SITES:
+        days = state.get(site)
+        if not days:
+            continue
+        for period, shown in SHOWN.items():
+            start, end = span(period, yesterday)
+            for _ in range(shown):
+                # The running week or month compares with as much of last year's.
+                upto = min(end, yesterday)
+                wanted = [start + dt.timedelta(i) for i in range((upto - start).days + 1)]
+                for measure in ("visitors", "pages"):
+                    labels = f'{{site="{label(site)}",period="{period}",measure="{measure}",start="{start}"}}'
+                    value = total(days, wanted, measure)
+                    if value is None:
+                        continue
+                    now.append(f"web_visits{labels} {value}")
+                    value = total(days, [year_before(period, d) for d in wanted], measure)
+                    if value is not None:
+                        before.append(f"web_visits_year_before{labels} {value}")
+                start, end = span(period, start - dt.timedelta(1))
+        paths = collections.Counter()
+        for back in range(1, TOP_DAYS + 1):
+            paths.update(days.get((today - dt.timedelta(back)).isoformat(), {}).get("paths", {}))
+        top += [f'web_visits_page{{site="{label(site)}",path="{label(p)}"}} {c}'
+                for p, c in paths.most_common(TOP_PAGES)]
+        end = midnight(dt.date.fromisoformat(max(days)) + dt.timedelta(1))
+        fresh.append(f'web_visits_counted_until_timestamp_seconds{{site="{label(site)}"}} {int(end.timestamp())}')
+    out = []
+    for name, text, series in (
+            ("web_visits", "Visitors or pages in the day, week or month that began on start.", now),
+            ("web_visits_year_before", "The same a year earlier, under this year's date.", before),
+            ("web_visits_page", f"Times each page was opened in the last {TOP_DAYS} days.", top),
+            ("web_visits_counted_until_timestamp_seconds", "The end of the last day counted.", fresh)):
+        out += [f"# HELP {name} {text}", f"# TYPE {name} gauge", *series]
+    return "\n".join(out) + "\n"
+
+
+def write(path, text, mode):
+    tmp = f"{path}.tmp"
+    with open(tmp, "w") as f:
+        f.write(text)
+        f.flush()
+        os.fsync(f.fileno())
+    os.chmod(tmp, mode)
+    os.replace(tmp, path)
+
+
+def main():
+    today = dt.datetime.now(TZ).date()
+    try:
+        with open(STATE) as f:
+            state = json.load(f)
+    except FileNotFoundError:
+        state = {}
+    try:
+        catch_up(state, today)
+    except (OSError, ValueError, KeyError) as e:
+        # The next night counts what this one missed; an alert says if none does.
+        log(f"not everything was counted: {e}")
+    write(STATE, json.dumps(state, indent=1, sort_keys=True, ensure_ascii=False) + "\n", 0o600)
+    write(OUT, render(state, today), 0o644)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

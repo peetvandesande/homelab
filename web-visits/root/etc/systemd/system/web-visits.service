@@ -1,0 +1,21 @@
+[Unit]
+Description=Count yesterday's visitors to the public sites (web-visits/)
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/web-visits
+StateDirectory=web-visits
+StateDirectoryMode=0700
+# Root, as every job writing to the textfile collector does; confined to that
+# directory and its own.
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+NoNewPrivileges=true
+ProtectKernelTunables=true
+ProtectControlGroups=true
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+CapabilityBoundingSet=
+ReadWritePaths=/var/lib/node_exporter/textfile
