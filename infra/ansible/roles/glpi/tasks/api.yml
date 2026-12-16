@@ -243,6 +243,11 @@
       changed_when: true
       no_log: true
 
+    # ----------------------------------------- the lab's services -----
+
+    - name: Make the lab's services, their assets and the ticket rule
+      ansible.builtin.include_tasks: services.yml
+
     # ----------------------------------------- what the service desk reads -----
 
     - name: Look up the owner

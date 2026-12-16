@@ -10,6 +10,9 @@
 //   user          which profile a user holds (that one alone, as the default),
 //                 and which groups it belongs to; the API has neither.
 //   entity        a setting of an entity (autoclose) that the API does not show.
+//   impact        the impact relations between the objects the role manages (the
+//                 API has no route for them), through ImpactRelation, which
+//                 checks both ends exist and are of an enabled type.
 //
 // It boots GLPI's own kernel, so every write goes through the same classes as
 // the UI: secrets are stored encrypted with glpicrypt.key and caches are cleared.
@@ -19,6 +22,9 @@
 //   php ensure.php profile --name=N --interface=central --rights=ticket=1,task=9
 //   php ensure.php user --name=N [--profile=ID] [--groups=ID,ID]
 //   php ensure.php entity --id=0 --set=autoclose_delay=7
+//   php ensure.php impact < spec.json
+//       spec: {"objects": [["Appliance", 1], ...], "relations": [["Appliance", 1, "Appliance", 2], ...]}
+//       each relation is source, then impacted: the source's failure reaches the impacted item.
 //
 // Output: {"changed":bool, ...}. An OAuth client also gives "id" and
 // "identifier", and "secret" only when it was just made or rotated: GLPI never
@@ -201,8 +207,49 @@ switch ($command) {
         $out = ['changed' => $changed];
         break;
 
+    case 'impact':
+        // The role owns a relation only when both ends are in `objects`, so one a person
+        // drew to or from anything else is left alone, and so is one the role drew that
+        // has since lost an end from the list.
+        $spec    = json_decode((string) stream_get_contents(STDIN), true);
+        is_array($spec) && is_array($spec['objects'] ?? null) && is_array($spec['relations'] ?? null) || $fail('Bad spec.');
+        $key     = static fn(string $type, int $id): string => $type . ':' . $id;
+        $managed = [];
+        foreach ($spec['objects'] as [$type, $id]) {
+            $managed[$key($type, (int) $id)] = true;
+        }
+        $wanted = [];
+        foreach ($spec['relations'] as [$st, $sid, $it, $iid]) {
+            // The graph skips a type that is not enabled, so a relation on one would not show.
+            foreach ([$st, $it] as $type) {
+                Impact::isEnabled($type) || $fail("Impact analysis is not enabled for $type.");
+            }
+            $wanted[$key($st, (int) $sid) . '>' . $key($it, (int) $iid)] = [$st, (int) $sid, $it, (int) $iid];
+        }
+        $have = [];
+        foreach ($DB->request(['FROM' => 'glpi_impactrelations']) as $row) {
+            $src = $key($row['itemtype_source'], (int) $row['items_id_source']);
+            $dst = $key($row['itemtype_impacted'], (int) $row['items_id_impacted']);
+            if (isset($managed[$src], $managed[$dst])) {
+                $have[$src . '>' . $dst] = (int) $row['id'];
+            }
+        }
+        $added = $removed = 0;
+        $relation = new ImpactRelation();
+        foreach (array_diff_key($wanted, $have) as [$st, $sid, $it, $iid]) {
+            $relation->add(['itemtype_source' => $st, 'items_id_source' => $sid, 'itemtype_impacted' => $it, 'items_id_impacted' => $iid])
+                || $fail("Could not relate $st $sid to $it $iid.");
+            $added++;
+        }
+        foreach (array_diff_key($have, $wanted) as $id) {
+            $relation->delete(['id' => $id], true) || $fail("Could not remove relation $id.");
+            $removed++;
+        }
+        $out = ['changed' => $added + $removed > 0, 'added' => $added, 'removed' => $removed];
+        break;
+
     default:
-        $fail('Usage: ensure.php oauth-client|profile|user|entity ...');
+        $fail('Usage: ensure.php oauth-client|profile|user|entity|impact ...');
 }
 
 if ($command === 'oauth-client') {

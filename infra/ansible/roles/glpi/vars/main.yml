@@ -222,3 +222,30 @@ glpi_admin_mail_events:
   - assign_group
   - assign_supplier
   - user_mention
+
+# ------------------------------------------------------- the services -----
+
+# The one list of the lab's hosts and services; tasks/services.yml turns it
+# into appliances, links, impact relations and the ticket rule below.
+glpi_services_file: "{{ role_path }}/../../../../glpi/services.json"
+# Where the role says it made an asset, so nobody mistakes it for the agent's.
+glpi_manual_comment: >-
+  Made by the glpi role from glpi/services.json: nothing inventories this asset, so it is
+  listed by hand. glpi/CLAUDE.md, "Services", says what happens if the agent reports it.
+
+# An alert ticket names its service on a line of its own, `Service: <name>`. The
+# name stops at a tag, an entity or the end of the line, whichever way GLPI stored
+# the text (plain, HTML, or HTML escaped), which is also why services.json names
+# may not contain < > & or a newline. GLPI appends the s and i flags, and the
+# appliance is found by that exact name.
+glpi_ticket_rule:
+  name: Service from the alert text
+  comment: Links the appliance named on a `Service:` line of a new ticket
+  is_active: true
+  match: AND
+  condition: 1
+  is_recursive: true
+  criteria:
+    - { criteria: content, condition: 6, pattern: '/(?:^|[>;])[ \t]*Service:[ \t]*([^<&\r\n]*[^<&\s])/m' }
+  actions:
+    - { action_type: regex_result, field: assign_appliance, value: "#0" }
