@@ -1,0 +1,71 @@
+#!/usr/bin/python3 -I
+"""Forced command for the runbook engine's key. Managed from homelab/runbooks.
+
+sshd puts what the engine asked for in SSH_ORIGINAL_COMMAND. It has to match one of
+five forms exactly and be listed in /etc/homelab-runbook/allowed, which the
+runbook_target role writes for this host. Nothing is passed to a shell: the command
+is rebuilt from fixed strings and run through sudo, whose rules name the same ones.
+"""
+import os
+import re
+import subprocess
+import sys
+
+ALLOWED = "/etc/homelab-runbook/allowed"
+SUDO = ["/usr/bin/sudo", "-n", "--"]
+SYSTEMCTL = "/usr/bin/systemctl"
+PROGRAMS = {"restart-services": "/usr/local/sbin/homelab-restart-patched",
+            "free-disk": "/usr/local/sbin/homelab-free-disk"}
+UNIT = r"[A-Za-z0-9][A-Za-z0-9_.@-]{0,99}\.service"
+FORM = re.compile(rf"(restart-unit|rerun-job) ({UNIT})|(restart-services|free-disk|noop)", re.ASCII)
+
+
+def refuse(why):
+    print(f"refused: {why}", file=sys.stderr)
+    sys.exit(2)
+
+
+def parse(command, allowed):
+    """(verb, unit) for a command that is well formed and listed, else None."""
+    found = FORM.fullmatch(command)
+    if found is None or command not in allowed:
+        return None
+    return (found[1], found[2]) if found[1] else (found[3], "")
+
+
+def systemctl(*args):
+    return subprocess.run(SUDO + [SYSTEMCTL, *args], check=False).returncode
+
+
+def main():
+    command = os.environ.get("SSH_ORIGINAL_COMMAND", "")
+    try:
+        with open(ALLOWED) as f:
+            allowed = set(f.read().splitlines())
+    except OSError:
+        refuse("nothing is allowed on this host")
+    parsed = parse(command, allowed)
+    if parsed is None:
+        refuse("not an allowed command")
+    verb, unit = parsed
+    if verb == "noop":
+        print("noop")
+        return
+    if verb in PROGRAMS:
+        os.execv(SUDO[0], SUDO + [PROGRAMS[verb]])
+    if verb == "rerun-job":
+        # A unit in start-limit-hit refuses to start until its failed state is cleared.
+        systemctl("reset-failed", unit)
+        code = systemctl("start", unit)
+    else:
+        code = systemctl("restart", unit)
+    # A oneshot's start can return before anyone has looked at how it ended.
+    failed = subprocess.run([SYSTEMCTL, "is-failed", "--quiet", unit], check=False).returncode == 0
+    if code or failed:
+        print(f"{unit} is failed or did not start", file=sys.stderr)
+        sys.exit(1)
+    print(f"{unit} is {subprocess.run([SYSTEMCTL, 'is-active', unit], capture_output=True, text=True, check=False).stdout.strip()}")
+
+
+if __name__ == "__main__":
+    main()

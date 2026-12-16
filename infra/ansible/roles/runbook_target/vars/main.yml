@@ -1,0 +1,23 @@
+---
+runbook_target_source: "{{ role_path }}/../../../../runbooks/root"
+runbook_target_rules: "{{ lookup('ansible.builtin.file', runbook_target_source ~ '/etc/runbook/rules.toml') }}"
+# The one list of hosts and units: whatever a live rule names.
+runbook_target_all: "{{ runbook_target_rules | runbook_targets }}"
+runbook_target_hosts: "{{ runbook_target_all.keys() | list | sort }}"
+# Never reachable by the engine, whatever a rule says: the CA, the hypervisor, and the
+# two hosts outside the lab. A restart or a disk clean there stays with a person.
+runbook_target_never: [pistis, lenora, ruby, jennie]
+# The engine's key, added by a person after lexie's first run of the runbook role.
+runbook_target_pub: "{{ role_path }}/../../../../runbooks/runbook.pub"
+runbook_target_pub_found: "{{ lookup('ansible.builtin.fileglob', runbook_target_pub) }}"
+# The engine's login on every host. Not `runbook`, which on lexie is the engine's own
+# account, with a home it writes to.
+runbook_target_user: runbook-run
+runbook_target_home: /var/lib/homelab-runbook
+runbook_target_mine: "{{ runbook_target_all[inventory_hostname] | default({}) }}"
+runbook_target_allowed: >-
+  {{ (['noop'] if runbook_target_mine['noop'] | default(false) else [])
+     + (['free-disk'] if runbook_target_mine['free-disk'] | default(false) else [])
+     + (['restart-services'] if runbook_target_mine['restart-services'] | default(false) else [])
+     + (runbook_target_mine['restart-unit'] | default([]) | map('regex_replace', '^', 'restart-unit ') | list)
+     + (runbook_target_mine['rerun-job'] | default([]) | map('regex_replace', '^', 'rerun-job ') | list) }}

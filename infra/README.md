@@ -27,6 +27,7 @@ Success means all four of these:
 | Anything else | Claude Code investigates and advises, and may run allowlisted runbooks |
 | What runbooks may do | Cause outages or destroy data if written to, so destructive ones snapshot first |
 | Desired state | Changes only through Git and CI; runbooks do operational acts live and log each one |
+| Runbooks go live together | On 16 December 2026 the owner decided every listed runbook acts from day one, overriding shadow-first and one at a time. Safeguards instead: exact allowlists, a forced command and exact sudoers on each host, at most three runs per runbook, host and unit in 24 hours, the action log first, and `mode = "shadow"` to switch one off – `runbooks/CLAUDE.md` |
 | Merging | The agent merges its own changes when checks pass |
 | Git home | Forgejo primary, mirrored to GitHub, with a separate deploy runner acting only on `main` |
 | Restarts | Staggered service restarts by runbook, DNS hosts one at a time |
@@ -233,7 +234,7 @@ after the table was numbered.
 - **13 November:** read the first live night, `{identifier="homelab-action"} |=
   "reboot:security"`: ruby and jennie should each reach `succeeded` after their
   reboot; a `failed` names what did not come back.
-- **16 November:** review task 15's shadow decisions, then start task 16.
+- **16 December:** runbooks went live (task 16); read the first days of `{identifier="homelab-action"} |= "runbook:"` for `failed` and `refused`.
 - **Around 18 November:** retire the old ruby report (a `propose` PR, then the owner
   runs `outside.yml` for ruby).
 - **Around 9 February 2027:** check the off-site test version
@@ -256,8 +257,8 @@ after the table was numbered.
 | 12 | ruby and jennie, run by a person; router documented; lexie and talos | Done |
 | 13 | Apply on merge, retire the old scripts; drop the old `192.168.1.1` nameserver from themis, delphi and pythia | Done |
 | 14 | Action log for the audit trail | Done |
-| 15 | Runbook engine in shadow mode | Built: shadowing until 16 November 2026, then reviewed before task 16 |
-| 16 | Runbooks go live one at a time | Not started. `restart-patched-services` (staggered restarts after a security update, 1 Dec 2026) is shadowing with the rest |
+| 15 | Runbook engine in shadow mode | Done: shadowed until 16 December 2026, then taken live with task 16 |
+| 16 | Runbooks go live | Built 16 December 2026, all at once by the owner's decision (not one at a time): live rules, `/run` and `/runbooks` for the service desk, the `runbook_target` role on each host a rule names. Lands in two steps by a person – `ci.yml --limit lexie` generates the engine's key, which then goes in `runbooks/runbook.pub` – `runbooks/CLAUDE.md` |
 | 17 | The responder gains authority to act | |
 | 18 | Weekly email | Done 11 Nov 2026: on lexie, interpreted by Claude; "needs attention" goes to the runbook engine and the responder (at most three a week) – `estate-report/CLAUDE.md`. A fix the responder proposes becomes a PR from responder-bot's fork, which CI never runs until a person pushes it to origin – `responder/CLAUDE.md` invariant 9. The old ruby report is retired after a week in parallel |
 | 19 | Off-site copy of critical backups | Done: restic to Hetzner, first run 10 November 2026, `offsite/CLAUDE.md` |

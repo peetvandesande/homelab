@@ -20,3 +20,7 @@
     - alloy
     # Inventory to GLPI; its metric goes through node_exporter's textfile directory.
     - glpi_agent
+    # Lets the runbook engine on lexie act here, where a live rule in
+    # runbooks/root/etc/runbook/rules.toml names this host.
+    - role: runbook_target
+      tags: runbook_target

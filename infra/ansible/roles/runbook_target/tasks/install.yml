@@ -1,0 +1,78 @@
+---
+- name: Install sudo
+  ansible.builtin.apt:
+    name: sudo
+    install_recommends: false
+    update_cache: true
+    cache_valid_time: 3600
+
+# "*" is a password nothing matches, and unlike a "!" lock it does not stop sshd
+# letting a key in. The home is root's, so the account cannot change its own login.
+- name: Create the engine's login
+  ansible.builtin.user:
+    name: "{{ runbook_target_user }}"
+    system: true
+    create_home: false
+    home: "{{ runbook_target_home }}"
+    shell: /bin/sh
+    password: "*"
+    comment: runbook engine login
+
+- name: Make its home and key directory root's
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+  loop:
+    - "{{ runbook_target_home }}"
+    - "{{ runbook_target_home }}/.ssh"
+
+# Root-owned and not writable by the account, so it cannot widen its own key.
+- name: Authorise the engine's key, for one command from lexie
+  ansible.builtin.copy:
+    content: >-
+      restrict,from="{{ hostvars['lexie'].ansible_host }}",command="/usr/local/bin/homelab-runbook"
+      {{ lookup('ansible.builtin.file', runbook_target_pub) | trim }}{{ '\n' }}
+    dest: "{{ runbook_target_home }}/.ssh/authorized_keys"
+    owner: root
+    group: root
+    mode: "0644"
+
+- name: Install the forced command and the two root programs
+  ansible.builtin.copy:
+    src: "{{ runbook_target_source }}/{{ item }}"
+    dest: "/{{ item }}"
+    owner: root
+    group: root
+    mode: "0755"
+  loop:
+    - usr/local/bin/homelab-runbook
+    - usr/local/sbin/homelab-free-disk
+    - usr/local/sbin/homelab-restart-patched
+
+- name: Create the list of what is allowed here
+  ansible.builtin.file:
+    path: /etc/homelab-runbook
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: List what is allowed here
+  ansible.builtin.copy:
+    content: "{{ runbook_target_allowed | join('\n') }}\n"
+    dest: /etc/homelab-runbook/allowed
+    owner: root
+    group: root
+    mode: "0644"
+
+- name: Allow exactly those commands through sudo
+  ansible.builtin.template:
+    src: sudoers.j2
+    dest: /etc/sudoers.d/homelab-runbook
+    owner: root
+    group: root
+    mode: "0440"
+    validate: /usr/sbin/visudo -cf %s

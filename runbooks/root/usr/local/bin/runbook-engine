@@ -1,13 +1,20 @@
 #!/usr/bin/env python3
-"""Runbook engine: match Grafana alerts against exact rules and record the result.
+"""Runbook engine: match requests against exact rules and run what a rule names.
 
 Managed from homelab/runbooks. Standard library only, and no LLM, so it works with
 the internet down.
 
-POST /alert over TLS (the lab certificate) with `Authorization: Bearer <token>`.
-Every rule is in shadow mode: a match writes what would have run to the action log
-and does nothing else. Alert text is untrusted, since log lines reach labels. It is
-only ever compared against /etc/runbook/rules.toml, and never reaches a shell.
+Over TLS (the lab certificate), each with `Authorization: Bearer <token>`:
+
+  POST /alert     Grafana's webhook. A match is queued and handled in the background.
+  POST /run       The service desk asks for one rule now and waits for the answer.
+  GET  /runbooks  The rules, so the service desk can offer them.
+
+A rule in `shadow` mode records what would have run and does nothing else. A `live`
+rule writes the action log's start line, runs the runbook over SSH on the target and
+writes the outcome; if the start line cannot be written, nothing runs. Request text
+is untrusted, since log lines reach labels: it is only ever compared against
+/etc/runbook/rules.toml, and the SSH command is built from the rule's own strings.
 """
 import hmac
 import json
@@ -24,20 +31,40 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 RULES = "/etc/runbook/rules.toml"
 COMMIT = "/etc/runbook/commit"
+ADDRESSES = "/etc/runbook/addresses"
+KNOWN_HOSTS = "/etc/runbook/known_hosts"
+SSH_KEY = "/var/lib/runbook/.ssh/id_ed25519"
+SSH_USER = "runbook-run"
 ACTION_LOG = "/usr/local/bin/action-log"
 STATE = "/var/lib/runbook/seen.json"
+RUNS = "/var/lib/runbook/runs.json"
 CERT = "/etc/homelab-tls/host.crt"
 KEY = "/etc/homelab-tls/host.key"
 PORT = 9096
 COOLDOWN = 3600
+DAY = 86400
+DAILY_LIMIT = 3
+RUN_TIMEOUT = 600
+DETAIL_CHARS = 300
 MAX_BODY = 256 * 1024
 
 RUNBOOKS = {"restart-unit", "restart-services", "free-disk", "rerun-job", "noop"}
+MODES = {"shadow", "live"}
+# The runbooks that take a unit; the others take no argument.
+WITH_UNIT = {"restart-unit", "rerun-job"}
 INSTANCE = re.compile(r"([a-z0-9-]{1,63})\.home:[0-9]{1,5}")
 FINGERPRINT = re.compile(r"[0-9a-f]{1,32}")
+HOSTNAME = re.compile(r"[a-z0-9-]{1,63}")
+ADDRESS = re.compile(r"[0-9]{1,3}(\.[0-9]{1,3}){3}")
+TICKET = re.compile(r"[0-9]{0,10}")
+LINES = {"rule", "1", "2"}
 
 work = queue.Queue(maxsize=16)
 lock = threading.Lock()
+
+
+class LogError(Exception):
+    """The action log's start line could not be written, so nothing was run."""
 
 
 def log(*message):
@@ -45,22 +72,30 @@ def log(*message):
 
 
 def validate(rules):
-    """Raise ValueError unless every rule is well formed. Only shadow is accepted."""
-    alerts = set()
+    """Raise ValueError unless every rule is well formed."""
+    alerts, names = set(), set()
     for rule in rules:
         where = rule.get("name", "unnamed rule")
-        for field in ("name", "alert", "runbook", "mode"):
+        for field in ("name", "alert", "runbook", "mode", "description"):
             if not isinstance(rule.get(field), str) or not rule[field]:
                 raise ValueError(f"{where}: {field} is required")
-        if rule["mode"] != "shadow":
-            raise ValueError(f"{where}: mode must be shadow")
+        if rule["mode"] not in MODES:
+            raise ValueError(f"{where}: mode must be shadow or live")
+        if "\n" in rule["description"]:
+            raise ValueError(f"{where}: description is one line")
         if rule["runbook"] not in RUNBOOKS:
             raise ValueError(f"{where}: unknown runbook {rule['runbook']}")
+        if rule["name"] in names:
+            raise ValueError(f"{where}: name is used twice")
+        names.add(rule["name"])
         if rule["alert"] in alerts:
             raise ValueError(f"{where}: another rule already matches {rule['alert']}")
         alerts.add(rule["alert"])
         if sum(key in rule for key in ("host", "hosts", "units")) != 1:
             raise ValueError(f"{where}: needs exactly one of host, hosts or units")
+        if rule["runbook"] in WITH_UNIT and not (
+                "units" in rule or isinstance(rule.get("unit"), str) and rule["unit"]):
+            raise ValueError(f"{where}: {rule['runbook']} needs a unit")
     return rules
 
 
@@ -79,6 +114,15 @@ def clean(value):
     return re.sub(r"[^A-Za-z0-9_.@:-]", "?", value)[:80]
 
 
+def permits(rule, host, unit):
+    """Whether the rule's allowlist names this host and unit. The one place that decides."""
+    if "host" in rule:
+        return host == rule["host"] and unit == rule.get("unit", "")
+    if "hosts" in rule:
+        return host in rule["hosts"] and unit == ""
+    return unit in rule["units"].get(host, [])
+
+
 def decide(rules, labels):
     """The rule an alert matches and whether its target is allowed, or None."""
     name = label(labels, "alertname")
@@ -89,30 +133,63 @@ def decide(rules, labels):
         return {"rule": rule, "host": rule["host"], "unit": rule.get("unit", ""), "allowed": True}
     found = INSTANCE.fullmatch(label(labels, "instance"))
     host = found.group(1) if found else ""
-    if "hosts" in rule:
-        return {"rule": rule, "host": host or clean(label(labels, "instance")), "unit": "",
-                "allowed": host in rule["hosts"]}
-    unit = label(labels, "name")
+    unit = "" if "hosts" in rule else label(labels, "name")
     return {"rule": rule, "host": host or clean(label(labels, "instance")), "unit": clean(unit),
-            "allowed": unit in rule["units"].get(host, [])}
+            "allowed": permits(rule, host, unit)}
+
+
+def decide_run(rules, request):
+    """The decision for a /run request, or None if the rule is unknown. Same allowlist as /alert."""
+    rule = next((r for r in rules if r["name"] == request["rule"]), None)
+    if rule is None:
+        return None
+    host, unit = request["host"], request["unit"]
+    if "host" in rule:
+        # A rule with one fixed target may be asked for by name alone.
+        host = host or rule["host"]
+        unit = unit or rule.get("unit", "")
+    return {"rule": rule, "host": clean(host), "unit": clean(unit),
+            "allowed": bool(HOSTNAME.fullmatch(host)) and permits(rule, host, unit)}
+
+
+def read_json(path):
+    try:
+        with open(path) as f:
+            data = json.load(f)
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def write_json(path, data):
+    with open(path + ".tmp", "w") as f:
+        json.dump(data, f)
+    os.replace(path + ".tmp", path)
 
 
 def claim(key):
     """True if this alert has not been handled inside the cooldown."""
     now = time.time()
     with lock:
-        try:
-            with open(STATE) as f:
-                seen = json.load(f)
-        except (OSError, ValueError):
-            seen = {}
-        seen = {k: v for k, v in seen.items() if now - v < COOLDOWN}
+        seen = {k: v for k, v in read_json(STATE).items() if now - v < COOLDOWN}
         if key in seen:
             return False
         seen[key] = now
-        with open(STATE + ".tmp", "w") as f:
-            json.dump(seen, f)
-        os.replace(STATE + ".tmp", STATE)
+        write_json(STATE, seen)
+        return True
+
+
+def take_run(key):
+    """Count a run against the daily limit. False if the limit is already used."""
+    now = time.time()
+    with lock:
+        runs = {k: [t for t in v if now - t < DAY] for k, v in read_json(RUNS).items()
+                if isinstance(v, list)}
+        runs = {k: v for k, v in runs.items() if v}
+        if len(runs.get(key, [])) >= DAILY_LIMIT:
+            return False
+        runs.setdefault(key, []).append(now)
+        write_json(RUNS, runs)
         return True
 
 
@@ -124,32 +201,105 @@ def commit():
         return "unknown"
 
 
-def record(decision, fingerprint):
+def command_for(rule, unit):
+    """The one command line the target's forced command is given. Built from the rule only."""
+    return f"{rule['runbook']} {unit}" if rule["runbook"] in WITH_UNIT else rule["runbook"]
+
+
+def ssh_argv(address, command):
+    """Argv for ssh, no shell. Nothing in it comes from a request."""
+    return ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10",
+            "-o", "StrictHostKeyChecking=yes", "-o", f"UserKnownHostsFile={KNOWN_HOSTS}",
+            "-o", "AddressFamily=inet", "-i", SSH_KEY, "--", f"{SSH_USER}@{address}", command]
+
+
+def address_of(host):
+    try:
+        with open(ADDRESSES) as f:
+            for line in f:
+                fields = line.split()
+                if len(fields) == 2 and fields[0] == host and ADDRESS.fullmatch(fields[1]):
+                    return fields[1]
+    except OSError:
+        pass
+    return None
+
+
+def tail(text):
+    """Remote output is untrusted: printable ASCII only, one line, the end of it, capped."""
+    text = re.sub(r"[^\x20-\x7e\n]", "?", text).strip()
+    return re.sub(r"\s*\n\s*", " | ", text)[-DETAIL_CHARS:]
+
+
+def run_remote(rule, host, unit):
+    """Run the runbook on the target. Returns (outcome, detail)."""
+    address = address_of(host)
+    if address is None:
+        return "failed", "no address is installed for this host"
+    try:
+        done = subprocess.run(ssh_argv(address, command_for(rule, unit)), stdin=subprocess.DEVNULL,
+                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+                              errors="replace", timeout=RUN_TIMEOUT, check=False)
+    except subprocess.TimeoutExpired:
+        return "failed", f"no result after {RUN_TIMEOUT // 60} minutes"
+    except OSError as error:
+        return "failed", f"could not start ssh: {tail(str(error))}"
+    if done.returncode == 0:
+        return "succeeded", tail(done.stdout) or "done"
+    return "failed", f"exit {done.returncode}: {tail(done.stdout)}"
+
+
+def action_log(env, *args):
+    return subprocess.run([ACTION_LOG, *args], env=env, capture_output=True, text=True, check=True)
+
+
+def perform(decision, trigger):
+    """Handle one decision. Returns (outcome, detail, id). Raises LogError before acting."""
     rule = decision["rule"]
+    host, unit = decision["host"], decision["unit"]
     action = f"runbook:{rule['name']}"
-    targets = "/".join(filter(None, (decision["host"], decision["unit"]))) or "none"
+    targets = "/".join(filter(None, (host, unit))) or "none"
     env = dict(os.environ, ACTION_ACTOR="runbook-engine", ACTION_COMMIT=commit(),
-               ACTION_TRIGGER=f"alert {rule['alert']} {fingerprint}", ACTION_URL="")
-    started = subprocess.run([ACTION_LOG, "start", f"--action={action}", f"--targets={targets}"],
-                             env=env, capture_output=True, text=True, check=True)
-    if decision["allowed"]:
-        outcome, detail = "shadow", f"would run {rule['runbook']}"
-    else:
+               ACTION_TRIGGER=trigger, ACTION_URL="")
+    # The start line is written first, and nothing runs if it cannot be.
+    try:
+        action_id = action_log(env, "start", f"--action={action}", f"--targets={targets}").stdout.strip()
+    except (subprocess.CalledProcessError, OSError) as error:
+        raise LogError(str(error)[:200]) from error
+    if not decision["allowed"]:
         outcome, detail = "refused", "target is not on the rule's allowlist"
-    subprocess.run([ACTION_LOG, "end", started.stdout.strip(), f"--action={action}", outcome,
-                    f"--detail={detail}"], env=env, capture_output=True, text=True, check=True)
+    elif rule["mode"] == "shadow":
+        outcome, detail = "shadow", f"would run {command_for(rule, unit)}"
+    # noop changes nothing, and verify.sh uses it every time it runs.
+    elif rule["runbook"] != "noop" and not take_run(f"{rule['runbook']}|{host}|{unit}"):
+        outcome = "refused"
+        detail = f"already run {DAILY_LIMIT} times in 24 hours on this target"
+    else:
+        outcome, detail = run_remote(rule, host, unit)
+    try:
+        action_log(env, "end", action_id, f"--action={action}", outcome, f"--detail={detail}")
+    except (subprocess.CalledProcessError, OSError) as error:
+        log(f"could not close {action_id}: {str(error)[:200]}")
+    return outcome, detail, action_id
 
 
 def worker():
+    """One runbook at a time overall, whichever way it was asked for."""
     while True:
-        decision, fingerprint = work.get()
+        decision, trigger, box = work.get()
         try:
-            record(decision, fingerprint)
-            log(f"recorded {decision['rule']['name']} for {decision['host']}")
-        except Exception as error:  # one bad alert must not stop the worker
-            log(f"could not record {decision['rule']['name']}: {str(error)[:300]}")
+            outcome, detail, action_id = perform(decision, trigger)
+            log(f"{decision['rule']['name']} on {decision['host']}: {outcome}")
+            result = {"status": 200, "body": {"outcome": outcome, "detail": detail, "id": action_id}}
+        except Exception as error:  # one bad request must not stop the worker
+            log(f"could not handle {decision['rule']['name']}: {str(error)[:300]}")
+            result = {"status": 503, "body": {"outcome": "failed", "id": "",
+                                              "detail": "could not write the action log; nothing was run"}}
         finally:
             work.task_done()
+        if box is not None:
+            box["result"] = result
+            box["done"].set()
 
 
 def accept(rules, alerts):
@@ -170,11 +320,50 @@ def accept(rules, alerts):
         if not claim(key):
             continue
         try:
-            work.put_nowait((decision, fingerprint))
+            work.put_nowait((decision, f"alert {decision['rule']['alert']} {fingerprint}", None))
             queued += 1
         except queue.Full:
             log("queue full, dropped", decision["rule"]["name"])
     return queued
+
+
+def parse_run(payload):
+    """The validated /run request, or None if its shape is wrong."""
+    if not isinstance(payload, dict):
+        return None
+    request = {key: payload.get(key) for key in ("rule", "host", "unit", "ticket", "line")}
+    if not all(isinstance(value, str) for value in request.values()):
+        return None
+    if not TICKET.fullmatch(request["ticket"]) or request["line"] not in LINES:
+        return None
+    return request
+
+
+def run_now(rules, request):
+    """Run one rule for the service desk and wait. Returns (status, body)."""
+    decision = decide_run(rules, request)
+    trigger = f"service desk ticket {request['ticket'] or 'none'} line {request['line']}"
+    if decision is None:
+        decision = {"rule": {"name": "unknown", "runbook": "noop", "mode": "shadow"},
+                    "host": clean(request["host"]), "unit": clean(request["unit"]), "allowed": False}
+    box = {"done": threading.Event()}
+    try:
+        work.put_nowait((decision, trigger, box))
+    except queue.Full:
+        return 503, {"outcome": "failed", "detail": "the engine is busy", "id": ""}
+    box["done"].wait()
+    return box["result"]["status"], box["result"]["body"]
+
+
+def describe(rule):
+    """A rule as the service desk sees it."""
+    hosts = [rule["host"]] if "host" in rule else rule.get("hosts") or list(rule["units"])
+    if "units" in rule:
+        units = rule["units"]
+    else:
+        units = {rule["host"]: [rule["unit"]]} if rule.get("unit") else {}
+    return {"name": rule["name"], "alert": rule["alert"], "runbook": rule["runbook"],
+            "mode": rule["mode"], "description": rule["description"], "hosts": hosts, "units": units}
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -184,14 +373,26 @@ class Handler(BaseHTTPRequestHandler):
     def reply(self, code, body=b""):
         self.send_response(code)
         self.send_header("Content-Length", str(len(body)))
+        if body:
+            self.send_header("Content-Type", "application/json")
         self.end_headers()
         self.wfile.write(body)
 
-    def do_POST(self):
+    def authorised(self):
         given = self.headers.get("Authorization", "").removeprefix("Bearer ").encode()
-        if not hmac.compare_digest(given, self.token):
+        return hmac.compare_digest(given, self.token)
+
+    def do_GET(self):
+        if not self.authorised():
             return self.reply(401)
-        if self.path != "/alert":
+        if self.path != "/runbooks":
+            return self.reply(404)
+        self.reply(200, json.dumps({"runbooks": [describe(r) for r in self.rules]}).encode())
+
+    def do_POST(self):
+        if not self.authorised():
+            return self.reply(401)
+        if self.path not in ("/alert", "/run"):
             return self.reply(404)
         try:
             size = int(self.headers.get("Content-Length") or 0)
@@ -203,6 +404,12 @@ class Handler(BaseHTTPRequestHandler):
             payload = json.loads(self.rfile.read(size))
         except ValueError:
             return self.reply(400)
+        if self.path == "/run":
+            request = parse_run(payload)
+            if request is None:
+                return self.reply(400)
+            status, body = run_now(self.rules, request)
+            return self.reply(status, json.dumps(body).encode())
         alerts = payload.get("alerts", []) if isinstance(payload, dict) else []
         self.reply(202, json.dumps({"queued": accept(self.rules, alerts)}).encode())
 
