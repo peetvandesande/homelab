@@ -14,6 +14,7 @@ import unittest
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 SERVICES = ROOT / "glpi/services.json"
 ENROL = ROOT / "ca/scripts/enrol.sh"
+VARS = ROOT / "infra/ansible/roles/glpi/vars/main.yml"
 PROMETHEUS = ROOT / "prometheus/root/etc/prometheus/prometheus.yml"
 
 # Jobs that cover many services, so no single service owns them.
@@ -119,6 +120,17 @@ class Inventory(unittest.TestCase):
                 self.assertIn(service["criticality"], CRITICALITY)
                 self.assertRegex(service["key"], r"^[a-z0-9]+(-[a-z0-9]+)*$")
 
+    def test_names_are_unique_and_safe_in_a_ticket_line(self):
+        # The ticket rule reads `Service: <name>` out of text that may be plain, HTML
+        # or HTML-escaped, and stops at a newline, `<` or `&`; a name with one would be
+        # cut short. A double quote would break the API's filter.
+        names = [service["name"] for service in self.services]
+        self.assertEqual(len(names), len({name.lower() for name in names}), "service names must be unique")
+        for name in names:
+            with self.subTest(name=name):
+                self.assertEqual(name, name.strip())
+                self.assertFalse(re.search(r'[\r\n<>&"]', name), f"{name!r} has a newline, < > & or a quote")
+
     def test_keys_are_unique(self):
         self.assertEqual(len(self.keys), len(set(self.keys)))
 
@@ -140,6 +152,24 @@ class Inventory(unittest.TestCase):
     def test_docs_exist(self):
         for service in self.services:
             self.assertTrue((ROOT / service["docs"]).is_file(), f"{service['key']}: {service['docs']}")
+
+
+class TicketRule(unittest.TestCase):
+    def test_pattern_finds_every_name_in_every_storage_form(self):
+        """The rule's regex, as GLPI runs it (flags s and i added), on plain, HTML and escaped text."""
+        raw = re.search(r"pattern: '/(.*)/m'", VARS.read_text()).group(1)
+        pattern = re.compile(raw, re.M | re.S | re.I)
+        for service in load()["services"]:
+            name = service["name"]
+            for text in (
+                f"Alert\nService: {name}\nmore",
+                f"<p>Service: {name}</p><p>x</p>",
+                f"&lt;p&gt;Service: {name}&lt;/p&gt;&lt;p&gt;a &amp; b&lt;/p&gt;",
+                f"Service:   {name}  ",
+            ):
+                with self.subTest(name=name, text=text):
+                    self.assertEqual(pattern.search(text).group(1), name)
+        self.assertIsNone(pattern.search("No service is named here"))
 
 
 class Prometheus(unittest.TestCase):

@@ -161,8 +161,63 @@ still told. The helpdesk mailbox therefore no longer sees notifications, only
 the mail people send it.
 
 **The API cannot link an asset to a ticket** (GLPI 11.0.13, API 2.3 has a schema
-for it, `Ticket_Item`, but no route), so a ticket names the host in its text and
-`external_id`, not in a link.
+for it, `Ticket_Item`, but no route), so a program that opens a ticket names the
+service instead: see "Services", which turns that line into a link.
+
+## Services
+
+`glpi/services.json` is the lab's one list of hosts and services – the same file
+the tests check against `FLEET` and Prometheus. The role (`tasks/services.yml`)
+turns it into GLPI objects on every apply, and `infra/scripts/apply.sh` runs
+`apps.yml` when the file changes.
+
+**To add a service**, add an entry to `services` (its `key`, a unique `name`,
+`type`, `criticality`, `summary`, `hosts`, `depends_on`, `docs`; `url` if it has
+one), and a host to `hosts` if it is new. A host is `name`, optionally
+`inventory_name` (what the agent calls it, as for ruby and jennie), `runs_on`
+(the host it is a guest of) and `manual` (`Computer` or `NetworkEquipment`) for
+what no agent reports. `python3 -m unittest discover -s glpi/tests` checks it. A
+name may not contain a newline, `<`, `>`, `&` or `"`, and must be unique: the
+ticket rule below reads it out of text.
+
+**What the role owns**, and what it leaves alone:
+
+| Object | Rule |
+|---|---|
+| Appliance types | One per `type`. |
+| Appliances | One per service, found by `external_id` = `key`, so renaming a service renames its appliance. Name, type, comment (summary, criticality, URL, docs), visible to the helpdesk (the ticket rule needs that), technician group `Line 3 – Owner`. A service dropped from the list keeps its appliance: delete it in the UI. |
+| Hosts | Looked up by `inventory_name`, else `name`, in computers and then network equipment. One that is `manual` and absent is made, with a comment saying the role did. One that is not manual and absent is only reported (a debug line naming it) and linked on a later run. The role never changes or deletes an asset. |
+| Links | Appliance to host, through the API. Added when missing, removed when a service no longer lists the host – but only a link to a host the list names; a link a person made to anything else stays. |
+| Impact relations | `depends_on`: the dependency impacts the service. A host impacts each service it hosts. `runs_on`: the hypervisor impacts the guest. Both ends must be objects the role manages; any other relation is left alone, and one between two managed objects that the list no longer implies is removed. |
+| Ticket rule | `Service from the alert text`, below. |
+
+Impact relations go through `ensure.php impact`, not SQL: the API has no route
+for them, and `ImpactRelation` checks both ends exist and are of an enabled
+itemtype (GLPI's graph skips a disabled one, so a raw row would silently not
+show). The graph reads `glpi_impactrelations` alone; `glpi_impactitems` holds
+only the editor's layout and GLPI creates a row when someone opens an item's
+graph, so the role writes none.
+
+**The ticket rule** (a `RuleTicket`, on creation) matches a `Service: <name>`
+line in the ticket's content and runs `assign_appliance` with `regex_result`, so
+the appliance of that exact name (case-insensitive) is linked to the ticket. The
+line works as plain text, as HTML (`<p>Service: DNS</p>`) and as GLPI's escaped
+HTML (`&lt;p&gt;Service: DNS&lt;/p&gt;`): the name ends at a newline, `<` or `&`,
+which is why names may not contain them. A ticket with no such line, or naming
+no appliance, is untouched. `service-desk` opens the ticket and the rule links
+it; the account needs no right on appliances beyond reading them.
+
+**If the agent reports a hand-made host.** GLPI matches an inventory to an
+asset by its import rules (`resources/Rules/RuleImportAsset.xml`), in ranking
+order. For a computer: serial + UUID, then serial, then **name** ("Computer
+update (by name)", rank 17), and only then "import (by serial)" (18) and "import
+(by name)" (21); the UUID and MAC rules are off by default. So a report with a
+name and a serial *or* a UUID, but not both, updates the hand-made asset – it
+becomes dynamic and keeps its links. A report with **both** a serial and a UUID
+hits "Computer import (by serial + uuid)" (13) before the name rule is tried and
+makes a second asset. The role then links the one with `is_dynamic` and says in
+the run that the name is there twice; delete the hand-made one in the UI.
+Network equipment has no name rule: only serial and MAC.
 
 ## The public side
 

@@ -6,6 +6,10 @@
 #   glpi_hl_items  the objects, as the API's JSON bodies; each needs a `name`
 #   glpi_hl_force  patch every existing object with its whole body, for a field
 #                  the API never returns (a password) and so cannot compare
+#   glpi_hl_key    optional: look objects up by this field instead of `name`
+#                  (an appliance's external_id, which is unique, so a rename
+#                  patches the object rather than making a second). Then no
+#                  reference field identifies an object: a changed one is patched.
 # and leaves glpi_hl_ids, a map of name to id for everything in the list.
 #
 # An object is the same one when its name matches and so does every field that
@@ -14,7 +18,7 @@
 
 - name: "Look up {{ glpi_hl_path }}"
   ansible.builtin.uri:
-    url: "{{ glpi_api }}{{ glpi_hl_path }}?filter={{ ('name==\"' ~ item.name ~ '\"') | urlencode }}"
+    url: "{{ glpi_api }}{{ glpi_hl_path }}?filter={{ ((glpi_hl_key | default('name')) ~ '==\"' ~ item[glpi_hl_key | default('name')] ~ '\"') | urlencode }}"
     ca_path: /etc/homelab-tls/root_ca.crt
     headers: "{{ glpi_hl_headers }}"
     status_code: [200, 206]
@@ -33,7 +37,8 @@
       {%- set plan = [] -%}
       {%- for want in glpi_hl_items -%}
         {%- set found = glpi_hl_found.results[loop.index0].json | default([]) -%}
-        {%- set refs = want | dict2items | selectattr('value', 'mapping') | map(attribute='key') | list -%}
+        {%- set refs_all = want | dict2items | selectattr('value', 'mapping') | map(attribute='key') | list -%}
+        {%- set refs = [] if glpi_hl_key is defined else refs_all -%}
         {%- set hit = namespace(row=none) -%}
         {%- for row in found -%}
           {%- set same = namespace(yes=true) -%}
@@ -45,7 +50,12 @@
         {%- set patch = {} -%}
         {%- if hit.row is not none -%}
           {%- for key, value in want.items() -%}
-            {%- if key not in refs and (glpi_hl_force | default(false) or (key in hit.row and hit.row[key] != value)) -%}
+            {%- if glpi_hl_key is defined and value is mapping -%}
+              {#- a dropdown comes back as an object, a technician group as a list of them -#}
+              {%- set have = hit.row[key] -%}
+              {%- set have_ids = [have['id']] if have is mapping else (have | map(attribute='id') | list if have else []) -%}
+              {%- if have_ids != [value['id']] -%}{%- set _ = patch.update({key: value}) -%}{%- endif -%}
+            {%- elif key not in refs and (glpi_hl_force | default(false) or (key in hit.row and hit.row[key] != value)) -%}
               {%- set _ = patch.update({key: value}) -%}
             {%- endif -%}
           {%- endfor -%}

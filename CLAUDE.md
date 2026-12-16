@@ -533,6 +533,8 @@ service is not finished:
 4. Ship its logs: `infra/ansible/fleet.yml`, and add the host to the
    `alloy` job in `prometheus.yml` alongside its `node` entry.
 5. `infra/ansible/monitoring.yml`, then `prometheus/scripts/verify.sh`.
+6. Add it to `glpi/services.json`, so GLPI has an appliance for it and alert tickets can name it
+   (`glpi/CLAUDE.md`, "Services"); the tests there fail if a Prometheus job has no service.
 
 Prometheus targets are static and hand-maintained, so they rot when a service
 moves. They have been wrong before — the `node` job was scraping .50/.51 as
