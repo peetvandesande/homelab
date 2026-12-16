@@ -45,6 +45,7 @@ ansible-playbook fleet.yml --tags admin_keys --limit pistis,lenora,talos,lexie
 ```
 
 hermes is normally off, so run the same with `--limit hermes` when it is up.
+ruby and jennie get the same keys for `peet`, from `outside.yml`, which a person runs.
 
 **It adds and never removes**, because the same file holds the runner's, the CA's
 and Proxmox's own keys. Revoking a computer means deleting its line from the file
