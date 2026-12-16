@@ -82,6 +82,7 @@ class FakeGlpi(Server):
     def __init__(self):
         super().__init__()
         self.tickets, self.next_id = {}, 1
+        self.refuse_create, self.login_status, self.fail_get = False, 200, set()
 
     def add(self, name, content="", external_id=None, team=()):
         """A ticket somebody else opened."""
@@ -96,8 +97,10 @@ class FakeGlpi(Server):
 
     def answer(self, method, path, query, body, raw_query):
         if path == "/token":
-            return 200, {"access_token": "t", "expires_in": 3600}
+            return (200, {"access_token": "t", "expires_in": 3600}) if self.login_status == 200 else (self.login_status, {"error": "denied"})
         if path == "/Assistance/Ticket" and method == "POST":
+            if self.refuse_create:
+                return 400, {"title": "Bad request"}
             number = self.add(body["name"], body["content"], body.get("external_id"))
             self.tickets[number]["fields"] = body
             return 201, {"id": number}
@@ -110,7 +113,7 @@ class FakeGlpi(Server):
         if t is None:
             return 404, None
         if tail == "" and method == "GET":
-            return 200, self.view(t)
+            return (500, None) if t["id"] in self.fail_get else (200, self.view(t))
         if tail == "" and method == "PATCH":
             for key, value in body.items():
                 t[key] = {"id": value} if key == "status" else value
@@ -162,17 +165,20 @@ class FakeEngine(Server):
          "description": "Clear the apt cache.", "hosts": ["moby", "themis"], "units": {}},
         {"name": "engine-test", "alert": "Runbook engine test", "runbook": "noop", "mode": "live",
          "description": "Does nothing.", "hosts": ["lexie"], "units": {}},
+        {"name": "restart-patched-services", "alert": "Patched but not running the patch", "runbook": "restart-services",
+         "mode": "live", "description": "Restart what apt patched.", "hosts": ["moby", "themis", "lexie"], "units": {}},
     ]
 
     def __init__(self):
         super().__init__()
         self.outcome = "succeeded"
+        self.by_host = {}
 
     def answer(self, method, path, query, body, raw_query):
         if path == "/runbooks":
             return 200, {"runbooks": self.RUNBOOKS}
         if path == "/run":
-            return 200, {"outcome": self.outcome, "detail": "done", "id": "x"}
+            return 200, {"outcome": self.by_host.get((body or {}).get("host"), self.outcome), "detail": "done", "id": "x"}
         return 404, None
 
     def runs(self):

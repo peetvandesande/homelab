@@ -47,6 +47,9 @@ WAIT_SLOW = 5400          # for a metric that only updates hourly
 SLOW_ALERTS = {"Patched but not running the patch"}
 AI_RETRY_FOR = 3600       # transient Anthropic errors retry this long, then escalate
 POLL = 60                 # GLPI is polled for hand-opened tickets and owner changes this often
+EVENT_TRIES = 3           # an alert the desk cannot file is pushed to the phone on the third failure
+CREATE_TRIES = 3          # GLPI refusing to make a ticket this often is pushed once, then retried hourly
+CREATE_RETRY = 3600
 OUTBOX_TRIES = 5          # a request GLPI refuses (not an outage) is dropped after this many
 MAX_BODY = 512 * 1024
 WEEKLY = "Weekly report"
@@ -106,6 +109,11 @@ def http_json(method, url, body=None, headers=None, timeout=30, form=None):
         raise HttpError(status, "not JSON") from None
 
 
+def defence(text):
+    """Data placed inside a fenced block must not be able to close it."""
+    return text.replace("```", "'" * 3)
+
+
 def esc(text):
     """Text from an alert or a model, made safe for GLPI's HTML."""
     return html.escape(str(text), quote=False).replace("\n", "<br>")
@@ -131,9 +139,12 @@ class Glpi:
 
     def login(self):
         c = self.cred
-        _, data = self.send("POST", "/token", form={
-            "grant_type": "password", "scope": "api", "client_id": c["client_id"],
-            "client_secret": c["client_secret"], "username": c["username"], "password": c["password"]})
+        try:
+            _, data = self.send("POST", "/token", form={
+                "grant_type": "password", "scope": "api", "client_id": c["client_id"],
+                "client_secret": c["client_secret"], "username": c["username"], "password": c["password"]})
+        except HttpError as error:   # a login GLPI refuses is an outage for every ticket, not one ticket's fault
+            raise Unreachable(f"GLPI refused the login: {error}") from None
         self.token, self.expires = data["access_token"], self.clock() + int(data.get("expires_in", 3600))
 
     def send(self, method, path, body=None, form=None, headers=None):
@@ -250,14 +261,14 @@ create table if not exists tickets (
   next_try real default 0, first_try real default 0, wait_until real default 0, ai_done integer default 0,
   solved_at real, solved_line integer default 0, solution text, text text, notes text default '[]',
   history text default '[]', finding text default '', posted integer default 0, pushed integer default 0,
-  resolved_queued integer default 0, summary text default '');
+  resolved_queued integer default 0, summary text default '', up_note text default '');
 create table if not exists alerts (
   id integer primary key, ticket integer not null, fingerprint text not null, title text, labels text,
   annotations text, severity text, status text, first_seen real, last_seen real, last_followup real,
   resolved_at real);
 create index if not exists alerts_fp on alerts(fingerprint);
 create table if not exists events (id integer primary key, payload text not null, received real,
-  tries integer default 0);
+  tries integer default 0, not_before real default 0);
 create table if not exists outbox (id integer primary key, ticket integer, kind text not null,
   arg text not null, created real, not_before real default 0, tries integer default 0);
 create table if not exists runs (id integer primary key, ticket integer, rule text, host text, unit text,
@@ -367,13 +378,32 @@ class Desk:
                 "title": title, "severity": labels.get("severity", "warning").lower()}
 
     def process_events(self):
-        for event in self.q("select * from events order by id"):
+        for event in self.q("select * from events where not_before <= ? order by id", self.clock()):
             try:
-                alert = json.loads(event["payload"])
-                self.handle(alert)
+                self.handle(json.loads(event["payload"]))
             except Exception as error:  # one bad event must not hold up the rest
                 log(f"event {event['id']} failed: {one_line(error)}")
+                if self.event_failed(event):
+                    continue
             self.q("delete from events where id = ?", event["id"])
+
+    def event_failed(self, event):
+        """Keep a failed event and try it again later; True if it stays. The third failure is
+        pushed to the phone instead, so an alert is never lost without anyone hearing."""
+        tries = event["tries"] + 1
+        if tries < EVENT_TRIES:
+            self.q("update events set tries = ?, not_before = ? where id = ?", tries, self.clock() + 30 * 2 ** tries, event["id"])
+            return True
+        try:
+            alert = json.loads(event["payload"])
+        except ValueError:
+            alert = {}
+        title = f"Alert could not be filed: {alert.get('title', 'unknown')}"[:120]
+        summary = one_line((alert.get("annotations") or {}).get("summary", ""), 500)
+        self.q("insert into outbox (ticket, kind, arg, created) values (null, 'push', ?, ?)",
+               json.dumps({"title": title, "text": f"{summary}\nThe service desk failed to file this alert {tries} times."}), self.clock())
+        self.count("events_dropped_total")
+        return False
 
     def handle(self, alert):
         if alert["status"] == "resolved":
@@ -447,24 +477,32 @@ class Desk:
         return hosts, services
 
     def dependency(self, alert, now):
-        """An open "Host down" ticket for a host this depends on, or a critical one for a service."""
+        """A recent open ticket that has a firing "Host down" alert for a host this depends on, or a
+        firing critical alert for a service it depends on. Every alert on the ticket counts, not
+        only the one it was opened for: when lenora reboots, themis may be the first to be down."""
         host, service = self.locate(alert)
         hosts, services = self.closure(host, service["key"] if service else "")
         for t in self.q("select * from tickets where kind = 'alert' and weekly = 0 and stage != 'solved' "
                         "and created_at > ? order by id desc", now - JOIN_WINDOW):
-            if t["alert_title"] == "Host down" and t["host"] in hosts:
-                return t
-            if t["critical"] and t["service"] and t["service"] in services:
-                return t
+            for a in self.alerts_of(t["id"]):
+                if a["status"] != "firing":
+                    continue
+                a_host, a_service = self.locate({"labels": json.loads(a["labels"]), "title": a["title"]})
+                if a["title"] == "Host down" and a_host in hosts:
+                    return t
+                if a["severity"] == "critical" and a_service and a_service["key"] in services:
+                    return t
         return None
 
     def locate(self, alert):
-        """(host name, service entry or None) for an alert, from its labels and the maps."""
+        """(host name, service entry or None) for an alert. A host is only ever a name services.json
+        lists, taken from the host label, then the instance's hostname, then role: lenora's role is
+        `pve-host`, which names nothing."""
         labels = alert["labels"]
-        host = labels.get("host") or labels.get("role") or ""
-        if not host:
-            found = INSTANCE.fullmatch(labels.get("instance", ""))
-            host = found.group(1) if found else ""
+        known = {h["name"] for h in self.cfg["hosts"]}
+        found = INSTANCE.fullmatch(labels.get("instance", ""))
+        host = next((n for n in (labels.get("host"), found.group(1) if found else None, labels.get("role"))
+                     if n in known), "")
         return host, self.find_service(alert, host)
 
     def find_service(self, alert, host):
@@ -496,6 +534,8 @@ class Desk:
         self.update(t["id"], critical=1 if alert["severity"] == "critical" else t["critical"])
         if t["stage"] == "settling":
             return   # the ticket is made from everything on it
+        if t["stage"] == "l1_wait":
+            self.update(t["id"], stage="l1")   # line 1 looks at the new alert's own target; the others stay run
         name = alert["title"] + (f" on {self.locate(alert)[0]}" if self.locate(alert)[0] else "")
         # A burst is one followup: add to one that has not gone out yet.
         row = self.one("select * from outbox where ticket = ? and kind = 'joins' and not_before > ?", t["id"], self.clock())
@@ -529,7 +569,8 @@ class Desk:
         mapped = self.alert_map.get(alert["title"]) or {}
         category = mapped.get("category") or "Monitoring"
         level = self.level(alert["severity"], service)
-        subject = alert["labels"].get("key") if weekly else (host or (service or {}).get("name") or "")
+        instance = re.sub(r"[^A-Za-z0-9_.:-]", "?", alert["labels"].get("instance", ""))[:60]
+        subject = alert["labels"].get("key") if weekly else (host or instance or (service or {}).get("name") or "")
         title = f"{alert['title']} – {subject}" if subject else alert["title"]
         unit = alert["labels"].get("name", "")
         unit = unit if re.fullmatch(r"[A-Za-z0-9@:._-]{1,100}", unit) else ""
@@ -589,8 +630,11 @@ class Desk:
             if self.maybe_solve(t):
                 continue
             n = int(t["stage"][1])
-            self.up(t, n + 1, f"The alert had not resolved {self.wait_for(t) // 60} minutes after the runbook ran.",
-                    "not_resolved")
+            note = f"The alert had not resolved {self.wait_for(t) // 60} minutes after the runbook ran."
+            if t["up_note"]:
+                note = f"{t['up_note'][0].upper()}{t['up_note'][1:]}. {note}"
+            self.update(t["id"], up_note="")
+            self.up(t, n + 1, note, "not_resolved")
 
     def wait_for(self, t):
         return WAIT_SLOW if t["alert_title"] in SLOW_ALERTS else WAIT
@@ -679,7 +723,7 @@ class Desk:
         for row in self.q("select * from outbox order by id"):
             t = self.ticket(row["ticket"])
             if row["kind"] == "push":
-                if t["glpi_id"] is not None or json.loads(row["arg"]).get("text"):   # the link needs the number
+                if json.loads(row["arg"]).get("text") or t["glpi_id"] is not None:   # the link needs the number
                     self.try_push(row, t)
                 continue
             if down or row["ticket"] in blocked or now < row["not_before"]:
@@ -703,9 +747,21 @@ class Desk:
                 blocked.add(row["ticket"])
                 self.q("update outbox set tries = tries + 1 where id = ?", row["id"])
                 log(f"GLPI refused {row['kind']} for ticket {row['ticket']}: {one_line(error)}")
-                if row["tries"] + 1 >= OUTBOX_TRIES:
+                if row["kind"] == "create":
+                    self.create_refused(row, t, error)
+                elif row["tries"] + 1 >= OUTBOX_TRIES:
                     self.q("delete from outbox where id = ?", row["id"])
                     self.count("outbox_dropped_total", row["kind"])
+
+    def create_refused(self, row, t, error):
+        """A ticket that never gets a number would block everything behind it, so a create is never
+        dropped: the third refusal is pushed (whatever the severity) and it is then retried hourly."""
+        if row["tries"] + 1 < CREATE_TRIES:
+            return
+        if row["tries"] + 1 == CREATE_TRIES:
+            self.post(t, "push", title=f"No ticket could be made: {t['title']}"[:120],
+                      text=f"GLPI refused to create the ticket ({one_line(error, 200)}). The desk will keep trying hourly.")
+        self.q("update outbox set not_before = ? where id = ?", self.clock() + CREATE_RETRY, row["id"])
 
     def warn_without_ticket(self, row, t):
         """GLPI is down and this ticket does not exist yet: warnings still reach the phone (Grafana pushes criticals)."""
@@ -840,16 +896,18 @@ class Desk:
         if floor is None:
             self.set_kv("poll_floor", top)   # what was already open before the desk started is not its to take
             return
-        for item in listed:
+        failed = []
+        for item in sorted(listed, key=lambda x: int(x["id"])):
             number = int(item["id"])
             ours = str(item.get("external_id") or "").startswith("grafana:")
             if number <= floor or ours or self.one("select 1 from tickets where glpi_id = ?", number):
                 continue
             try:
                 self.adopt(self.glpi.get(number))
-            except Exception as error:  # one bad ticket never stops the poll
+            except Exception as error:  # one bad ticket never stops the poll, and is tried again next time
+                failed.append(number)
                 log(f"could not take up ticket {number}: {one_line(error)}")
-        self.set_kv("poll_floor", top)
+        self.set_kv("poll_floor", min([top] + [n - 1 for n in failed]))
 
     def adopt(self, got):
         """A ticket someone opened or mailed in: line 1 to 3 look at it, and a person always decides."""
@@ -933,12 +991,12 @@ class Desk:
         rules = self.runbooks()
         if rules is None:
             return self.up(t, 2, "The runbook engine could not be reached.", "engine_down")
-        rule = next((r for r in rules if r["alert"] == t["alert_title"] and self.covers(r, t["host"], t["unit"])), None)
-        if rule:
-            return self.run_rule(t, rule, t["host"], t["unit"], "rule")
-        if t["glpi_id"] is None:
-            return self.defer(t)   # without GLPI only exact rules run
-        self.line1_ai(t, rules)
+        targets, _ = self.plan(t, rules)
+        if not targets and not self.ran(t):
+            if t["glpi_id"] is None:
+                return self.defer(t)   # without GLPI only exact rules run
+            return self.line1_ai(t, rules)
+        self.run_rules(t, rules)
 
     def refresh(self, t):
         return self.ticket(t["id"])
@@ -946,12 +1004,71 @@ class Desk:
     def defer(self, t):
         self.update(t["id"], next_try=self.clock() + 5)
 
-    def run_rule(self, t, rule, host, unit, line):
-        """Ask the engine to run a rule. A runbook runs once per ticket. Moves the ticket on."""
-        n = {"rule": 1, "1": 1, "2": 2}[line]
+    def alert_target(self, a):
+        """(title, host, unit) of one alert on a ticket, from its own labels."""
+        labels = json.loads(a["labels"])
+        unit = labels.get("name", "")
+        unit = unit if re.fullmatch(r"[A-Za-z0-9@:._-]{1,100}", unit) else ""
+        return a["title"], self.locate({"labels": labels, "title": a["title"]})[0], unit
+
+    def plan(self, t, rules):
+        """(targets, uncovered): the (rule, host, unit) every firing alert on the ticket has an exact
+        rule for, and a description of each firing alert that has none."""
+        targets, uncovered = [], []
+        for a in self.alerts_of(t["id"]):
+            if a["status"] != "firing":
+                continue
+            title, host, unit = self.alert_target(a)
+            for rule in rules:
+                use = unit if rule.get("units") else ""   # a rule with a host list takes no unit
+                if rule["alert"] == title and host and self.covers(rule, host, use):
+                    if (rule, host, use) not in targets:
+                        targets.append((rule, host, use))
+                    break
+            else:
+                uncovered.append(f"{title} on {host or 'an unknown host'}")
+        return targets, uncovered
+
+    def ran(self, t):
+        """The exact-rule runs already made for this ticket, as {(rule, host, unit): outcome}."""
+        return {(r["rule"], r["host"], r["unit"]): r["outcome"]
+                for r in self.q("select * from runs where ticket = ? and line = 'rule'", t["id"])}
+
+    def run_rules(self, t, rules):
+        """Run the exact rule for every firing alert on the ticket, one after another, each target
+        once, carrying on past a failure; then wait once. What failed, and what no rule covered,
+        goes with the ticket to line 2 if the alerts do not resolve."""
+        problems = [x for x in t["up_note"].split("; ") if x]
+        executed = False
+        while True:
+            t = self.refresh(t)
+            targets, uncovered = self.plan(t, rules)
+            todo = [x for x in targets if (x[0]["name"], x[1], x[2]) not in self.ran(t)]
+            if not todo:
+                break
+            rule, host, unit = todo[0]
+            outcome, detail = self.execute(t, rule, host, unit, "rule")
+            executed = True
+            if outcome == "engine_down":
+                return self.up(t, 2, f"The runbook engine did not answer ({detail}).", "engine_down")
+            if outcome != "succeeded":
+                problems.append(f"'{rule['name']}' on {host} did not fix it: {outcome}, {detail}")
+        problems += [f"no runbook covers {u}" for u in uncovered if f"no runbook covers {u}" not in problems]
+        note = "; ".join(dict.fromkeys(problems))
+        if not any(o == "succeeded" for o in self.ran(t).values()):
+            self.update(t["id"], up_note="")
+            return self.up(t, 2, note.capitalize() + "." if note else "No runbook succeeded.", "runbook_failed")
+        self.update(t["id"], up_note=note, stage="l1_wait", line=1)
+        if executed or not t["wait_until"]:   # counted from the last run; a join that ran nothing keeps the old wait
+            self.update(t["id"], wait_until=self.clock() + self.wait_for(t))
+
+    def execute(self, t, rule, host, unit, line):
+        """Ask the engine to run a rule on one target, once per ticket. (outcome, detail); the outcome
+        is the engine's, or `skipped` for a repeat and `engine_down`."""
         key = (t["id"], rule["name"], host, unit)
         if self.one("select 1 from runs where ticket = ? and rule = ? and host = ? and unit = ?", *key):
-            return self.up(t, n + 1, f"The '{rule['name']}' runbook has already run on this ticket, and only runs once.", "no_runbook")
+            return "skipped", "it has already run on this ticket, and only runs once"
+        n = {"rule": 1, "1": 1, "2": 2}[line]
         self.q("insert into runs (ticket, rule, host, unit, line, at) values (?, ?, ?, ?, ?, ?)", *key, line, self.clock())
         self.update(t["id"], ai_done=1 if line != "rule" else t["ai_done"])
         self.say(t, f"Line {n} is running the '{rule['name']}' runbook on {host}{' (' + unit + ')' if unit else ''}.")
@@ -959,13 +1076,26 @@ class Desk:
             result = self.engine.call("POST", "/run", {"rule": rule["name"], "host": host, "unit": unit,
                                                       "ticket": str(t["glpi_id"] or ""), "line": line}) or {}
         except Unreachable as error:
-            return self.up(t, n + 1, f"The runbook engine did not answer ({one_line(error, 80)}).", "engine_down")
+            return "engine_down", one_line(error, 80)
         outcome, detail = str(result.get("outcome", "failed")), one_line(result.get("detail", ""), 200)
-        self.q("update runs set outcome = ? where ticket = ? and rule = ? and host = ? and unit = ?", outcome, *key[:1], *key[1:])
+        self.q("update runs set outcome = ? where ticket = ? and rule = ? and host = ? and unit = ?", outcome, *key)
         self.count("runbooks_total", outcome)
         if outcome == "succeeded":
             self.history_add(t, f"Line {n} ran '{rule['name']}' on {host}: {detail}")
             self.say(t, f"The '{rule['name']}' runbook succeeded ({detail}). Waiting for the alert to resolve.")
+        else:
+            self.say(t, f"The '{rule['name']}' runbook did not fix it: {outcome}, {detail}.")
+        return outcome, detail
+
+    def run_rule(self, t, rule, host, unit, line):
+        """Run one rule chosen by the model (line 1) or the responder (line 2) and move the ticket on."""
+        n = {"rule": 1, "1": 1, "2": 2}[line]
+        outcome, detail = self.execute(t, rule, host, unit, line)
+        if outcome == "skipped":
+            return self.up(t, n + 1, f"The '{rule['name']}' runbook has already run on this ticket, and only runs once.", "no_runbook")
+        if outcome == "engine_down":
+            return self.up(t, n + 1, f"The runbook engine did not answer ({detail}).", "engine_down")
+        if outcome == "succeeded":
             if t["weekly"] or t["kind"] == "other":
                 return self.up(t, n + 1, "A runbook ran, but this ticket does not resolve by itself.", "findings")
             return self.update(t["id"], stage=f"l{n}_wait", line=n, wait_until=self.clock() + self.wait_for(t))
@@ -1060,7 +1190,7 @@ class Desk:
         return out
 
     def l1_prompt(self, t, offered):
-        fence = lambda x: "```json\n" + json.dumps(x, indent=2) + "\n```"
+        fence = lambda x: "```json\n" + defence(json.dumps(x, indent=2)) + "\n```"
         past = [r["solution"] for r in self.q("select solution from tickets where alert_title = ? and stage = 'solved' and "
                                               "solution is not null order by solved_at desc limit 5", t["alert_title"] or t["title"])]
         runbooks = [{"name": r["name"], "runbook": r["runbook"], "description": r["description"], "units": r["_units"]} for r in offered]

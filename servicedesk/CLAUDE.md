@@ -49,8 +49,13 @@ Critical; warning on a critical service -> High, on a high one -> Medium, else L
 The group on the ticket shows the line; each step adds a followup in plain English, and the
 AI's notes are private.
 
-1. **Rule, else AI.** A runbook on the engine whose `alert` is the title and whose hosts or
-   units cover the target runs at once (`POST /run`, line `rule`). Otherwise one direct call
+1. **Rule, else AI.** For **every firing alert on the ticket** (one alert can be firing for a
+   dozen hosts on one ticket) a runbook on the engine whose `alert` is its title and whose hosts
+   or units cover that alert's target runs at once, one after another (`POST /run`, line
+   `rule`), each target once per ticket and carrying on past a failed one. Then it waits once,
+   counted from the last run. If a run failed, or a firing alert had no covered target, the
+   ticket goes to line 2 after the wait with a note saying which; an alert that joins during
+   the wait brings the ticket back for its own target without rerunning the others. Otherwise one direct call
    to the Anthropic Messages API (`claude-haiku-5-5`, no tools, structured output) with the
    alert as fenced data, the runbooks allowed on **this ticket's own host only**, up to five
    past solutions of the same title and the last 30 journal lines from Loki. It answers
@@ -74,7 +79,9 @@ once per ticket.
 ## Invariants
 
 1. **Alert, ticket and log text is untrusted.** It is HTML-escaped before it reaches GLPI and
-   fenced as data for the models. A model cannot name a host: line 1 always runs on the
+   fenced as data for the models, with any ``` in it replaced so it cannot close the fence. A
+   host is only ever a name `glpi/services.json` lists (the `host` label, then the instance's
+   hostname, then `role`). A model cannot name a host: line 1 always runs on the
    ticket's own host and may choose only among the runbooks and units offered for it, and
    anything outside that is an escalation; line 2's runbook must be on the engine's list for
    that target, and the engine's allowlist is the gate behind it. `tests/` holds the
@@ -90,7 +97,13 @@ once per ticket.
    findings. If the owner assigns any ticket to the Line 1 or Line 2 group it runs that line;
    a ticket with `peet` already assigned is left alone unless they do. Tickets that were open
    when the desk first started are not taken up.
-4. **Losing the database costs duplicates, never tickets.** Every decision is made on the
+4. **Nothing is lost quietly.** An event the desk fails to file is kept and retried, and pushed
+   to the phone on the third failure. A ticket creation GLPI refuses is never dropped: the third
+   refusal is pushed whatever the severity, then it is retried hourly, and a login GLPI refuses
+   counts as an outage rather than as that ticket's fault. A hand-opened ticket whose adoption
+   fails holds the poll back so it is tried again.
+
+   **Losing the database costs duplicates, never tickets.** Every decision is made on the
    database and every write to GLPI goes through its outbox, so an outage delays tickets and
    loses nothing; a ticket is looked up by `external_id` before it is created (the API does not
    keep it unique, and `status` must be filtered as `status.id`).
