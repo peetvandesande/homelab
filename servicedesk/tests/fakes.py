@@ -1,0 +1,318 @@
+"""Local stand-ins for everything the service desk talks to, and a clock the tests move by hand."""
+import importlib.machinery
+import importlib.util
+import json
+import pathlib
+import re
+import tempfile
+import threading
+import urllib.parse
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+SCRIPT = pathlib.Path(__file__).resolve().parents[1] / "root/usr/local/bin/service-desk"
+loader = importlib.machinery.SourceFileLoader("service_desk", str(SCRIPT))
+spec = importlib.util.spec_from_loader("service_desk", loader)
+sd = importlib.util.module_from_spec(spec)
+loader.exec_module(sd)
+
+
+class Clock:
+    def __init__(self, now=1_800_000_000.0):
+        self.now = now
+
+    def __call__(self):
+        return self.now
+
+    def advance(self, seconds):
+        self.now += seconds
+
+
+class Server:
+    """An HTTP server on a free port whose answers come from `self.answer(method, path, query, body)`."""
+
+    def __init__(self):
+        self.calls, self.down = [], False
+        outer = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def handle_any(self):
+                size = int(self.headers.get("Content-Length") or 0)
+                raw = self.rfile.read(size) if size else b""
+                parsed = urllib.parse.urlsplit(self.path)
+                query = dict(urllib.parse.parse_qsl(parsed.query))
+                if self.headers.get("Content-Type", "").startswith("application/json") and raw:
+                    body = json.loads(raw)
+                elif raw:
+                    body = dict(urllib.parse.parse_qsl(raw.decode()))
+                else:
+                    body = None
+                outer.calls.append((self.command, parsed.path, query, body, dict(self.headers)))
+                if outer.down:
+                    status, reply = 503, {"error": "down"}
+                else:
+                    status, reply = outer.answer(self.command, parsed.path, query, body, parsed.query)
+                data = json.dumps(reply).encode() if reply is not None else b""
+                self.send_response(status)
+                self.send_header("Content-Length", str(len(data)))
+                self.send_header("Content-Type", "application/json")
+                self.end_headers()
+                self.wfile.write(data)
+
+            do_GET = do_POST = do_PATCH = do_DELETE = handle_any
+
+            def log_message(self, *args):
+                pass
+
+        self.httpd = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.url = f"http://127.0.0.1:{self.httpd.server_address[1]}"
+        threading.Thread(target=lambda: self.httpd.serve_forever(poll_interval=0.01), daemon=True).start()
+
+    def stop(self):
+        self.httpd.shutdown()
+        self.httpd.server_close()
+
+    def answer(self, method, path, query, body, raw_query):
+        return 404, None
+
+    def to(self, path):
+        return [c for c in self.calls if c[1] == path]
+
+
+class FakeGlpi(Server):
+    def __init__(self):
+        super().__init__()
+        self.tickets, self.next_id = {}, 1
+
+    def add(self, name, content="", external_id=None, team=()):
+        """A ticket somebody else opened."""
+        number, self.next_id = self.next_id, self.next_id + 1
+        self.tickets[number] = {"id": number, "name": name, "content": content, "external_id": external_id,
+                                "status": {"id": 1}, "team": [dict(m) for m in team], "followups": [], "solutions": [],
+                                "sla_ttr": None, "category": None}
+        return number
+
+    def view(self, t):
+        return {k: v for k, v in t.items() if k not in ("followups", "solutions")}
+
+    def answer(self, method, path, query, body, raw_query):
+        if path == "/token":
+            return 200, {"access_token": "t", "expires_in": 3600}
+        if path == "/Assistance/Ticket" and method == "POST":
+            number = self.add(body["name"], body["content"], body.get("external_id"))
+            self.tickets[number]["fields"] = body
+            return 201, {"id": number}
+        if path == "/Assistance/Ticket" and method == "GET":
+            return 200, [self.view(t) for t in self.tickets.values() if self.matches(t, query.get("filter", ""))]
+        found = re.fullmatch(r"/Assistance/Ticket/(\d+)(/.*)?", path)
+        if not found:
+            return 404, None
+        t, tail = self.tickets.get(int(found.group(1))), found.group(2) or ""
+        if t is None:
+            return 404, None
+        if tail == "" and method == "GET":
+            return 200, self.view(t)
+        if tail == "" and method == "PATCH":
+            for key, value in body.items():
+                t[key] = {"id": value} if key == "status" else value
+            return 200, self.view(t)
+        if tail == "/TeamMember":
+            return self.team(method, t, body)
+        if tail == "/Timeline/Followup":
+            if method == "POST":
+                t["followups"].append(body)
+                return 201, {"id": len(t["followups"])}
+            return 200, t["followups"]
+        if tail == "/Timeline/Solution" and method == "POST":
+            t["solutions"].append(body)
+            t["status"] = {"id": 5}
+            return 201, {"id": 1}
+        return 404, None
+
+    def team(self, method, t, body):
+        member = {"type": body["type"], "id": body["id"], "role": body["role"]} if body else None
+        if method == "GET":
+            return 200, t["team"]
+        if method == "POST":
+            t["team"].append(member)
+            t["status"] = {"id": 2}
+        else:
+            t["team"] = [m for m in t["team"] if (m["type"], m["id"]) != (member["type"], member["id"])]
+        return (201 if method == "POST" else 200), None
+
+    def matches(self, t, expression):
+        for part in filter(None, expression.split(";")):
+            if part.startswith("external_id=="):
+                if t["external_id"] != part.split("==", 1)[1]:
+                    return False
+            elif part.startswith("status.id!="):
+                if t["status"]["id"] == int(part.split("!=", 1)[1]):
+                    return False
+        return True
+
+    def groups(self, number):
+        return sorted(m["id"] for m in self.tickets[number]["team"] if m["type"] == "Group")
+
+
+class FakeEngine(Server):
+    RUNBOOKS = [
+        {"name": "restart-failed-unit", "alert": "systemd unit failed", "runbook": "restart-unit", "mode": "live",
+         "description": "Restart a failed unit.", "hosts": ["themis", "moby"],
+         "units": {"themis": ["pdns.service"], "moby": ["nginx.service"]}},
+        {"name": "free-disk", "alert": "Root filesystem nearly full", "runbook": "free-disk", "mode": "live",
+         "description": "Clear the apt cache.", "hosts": ["moby", "themis"], "units": {}},
+        {"name": "engine-test", "alert": "Runbook engine test", "runbook": "noop", "mode": "live",
+         "description": "Does nothing.", "hosts": ["lexie"], "units": {}},
+    ]
+
+    def __init__(self):
+        super().__init__()
+        self.outcome = "succeeded"
+
+    def answer(self, method, path, query, body, raw_query):
+        if path == "/runbooks":
+            return 200, {"runbooks": self.RUNBOOKS}
+        if path == "/run":
+            return 200, {"outcome": self.outcome, "detail": "done", "id": "x"}
+        return 404, None
+
+    def runs(self):
+        return [c[3] for c in self.to("/run")]
+
+
+class FakeResponder(Server):
+    def __init__(self):
+        super().__init__()
+        self.reply = {"verdict": "unsure", "report": "Nothing obvious.", "runbook": None, "cost": 0.05,
+                      "file": "r.md", "proposed": False}
+
+    def answer(self, method, path, query, body, raw_query):
+        return (200, self.reply) if path == "/investigate" else (404, None)
+
+
+class FakeAnthropic(Server):
+    """Answers from a list of (status, body) in order, then repeats the last."""
+
+    def __init__(self):
+        super().__init__()
+        self.script = []
+
+    def say(self, **answer):
+        base = {"decision": "escalate", "runbook": "none", "unit": "none", "category": "Application",
+                "summary": "A thing is wrong.", "reason": "Nothing offered fixes it."}
+        self.script.append((200, self.wrap(dict(base, **answer))))
+
+    def wrap(self, answer, stop="end_turn", text=None):
+        return {"content": [{"type": "text", "text": text if text is not None else json.dumps(answer)}],
+                "stop_reason": stop, "usage": {"input_tokens": 1000, "output_tokens": 100}}
+
+    def answer(self, method, path, query, body, raw_query):
+        if not self.script:
+            return 500, {"error": "no script"}
+        status, reply = self.script[0] if len(self.script) == 1 else self.script.pop(0)
+        return status, reply
+
+
+class FakeHome(Server):
+    def answer(self, method, path, query, body, raw_query):
+        return 200, {}
+
+
+class FakeLoki(Server):
+    def answer(self, method, path, query, body, raw_query):
+        return 200, {"data": {"result": [{"values": [["1", "journal line one"]]}]}}
+
+
+SERVICES = {
+    "hosts": [{"name": "lenora"}, {"name": "router", "manual": "NetworkEquipment"},
+              {"name": "themis", "runs_on": "lenora"}, {"name": "moby", "runs_on": "lenora"},
+              {"name": "lexie", "runs_on": "lenora"}],
+    "services": [
+        {"key": "dns", "name": "DNS", "criticality": "critical", "hosts": ["themis"], "depends_on": ["router"],
+         "jobs": ["dns"], "probes": ["internal"], "units": ["pdns.service"]},
+        {"key": "router", "name": "Router", "criticality": "critical", "hosts": ["router"], "depends_on": [],
+         "jobs": [], "probes": [], "units": []},
+        {"key": "web", "name": "Web", "criticality": "medium", "hosts": ["moby"], "depends_on": ["dns"],
+         "jobs": ["web"], "probes": ["web-probe"], "units": ["nginx.service"]},
+        {"key": "desk", "name": "Service desk", "criticality": "medium", "hosts": ["lexie"], "depends_on": [],
+         "jobs": [], "probes": [], "units": []},
+    ],
+}
+ALERTS = {"systemd unit failed": {"category": "Availability"}, "Host down": {"category": "Availability"},
+          "Disk": {"category": "Capacity", "service": "web"}}
+CRED = {"url": "", "client_id": "c", "client_secret": "s", "username": "service-desk", "password": "p",
+        "groups": {"line1": 1, "line2": 2, "line3": 3}, "users": {"peet": 7}, "category_alert": 9,
+        "categories": {"Monitoring": 10, "Availability": 11, "Capacity": 12, "Application": 13, "Network": 14},
+        "slas": {"Critical": 21, "High": 22, "Medium": 23, "Low": 24}, "request_type": 5}
+
+
+class World:
+    """One desk with every peer faked."""
+
+    def __init__(self, path=None, clock=None, cap=6):
+        self.glpi, self.engine, self.responder = FakeGlpi(), FakeEngine(), FakeResponder()
+        self.anthropic, self.home, self.loki = FakeAnthropic(), FakeHome(), FakeLoki()
+        self.clock = clock or Clock()
+        self.dir = tempfile.TemporaryDirectory()
+        self.path = path or f"{self.dir.name}/desk.db"
+        self.cap = cap
+        self.desk = self.new_desk()
+
+    def config(self):
+        return {"db": self.path, "prom": f"{self.dir.name}/desk.prom", "glpi": dict(CRED, url=self.glpi.url),
+                "services": SERVICES["services"], "hosts": SERVICES["hosts"], "alerts": ALERTS,
+                "engine_url": self.engine.url, "engine_token": "e", "responder_url": self.responder.url,
+                "responder_token": "r", "anthropic_url": self.anthropic.url, "l1_key": "k",
+                "loki_url": self.loki.url, "ha_url": self.home.url + "/hook",
+                "ticket_url": "https://itsm.example/front/ticket.form.php?id={id}", "investigations_per_day": self.cap}
+
+    def new_desk(self):
+        return sd.Desk(self.config(), self.clock)
+
+    def close(self):
+        for server in (self.glpi, self.engine, self.responder, self.anthropic, self.home, self.loki):
+            server.stop()
+        self.desk.db.close()
+        self.dir.cleanup()
+
+    # ---- driving it
+
+    def send(self, *alerts):
+        self.desk.spool({"alerts": list(alerts)})
+        self.desk.tick()
+
+    def run(self, seconds=0, step=30):
+        """Let time pass, working the lines and the clock until nothing more happens."""
+        for _ in range(max(1, seconds // step + 1)):
+            self.settle()
+            self.clock.advance(step if seconds else 0)
+        self.settle()
+
+    def settle(self):
+        for _ in range(40):
+            self.desk.tick()
+            busy = self.desk.work("l1", self.desk.line1) | self.desk.work("l2", self.desk.line2)
+            self.desk.tick()
+            if not busy:
+                break
+
+    def ticket(self, n=1):
+        return self.desk.one("select * from tickets where id = ?", n)
+
+    def stage(self, n=1):
+        return self.ticket(n)["stage"]
+
+    def notes(self, glpi_id=1, private=None):
+        out = [f["content"] for f in self.glpi.tickets[glpi_id]["followups"]
+               if private is None or f["is_private"] == private]
+        return " | ".join(out)
+
+
+def alert(title="systemd unit failed", host="moby", fp="f1", status="firing", severity="warning", **extra):
+    labels = {"alertname": title, "severity": severity}
+    if host:
+        labels["instance"] = f"{host}.home:9100"
+    labels.update(extra)
+    if title == "systemd unit failed":
+        labels.setdefault("name", "nginx.service")
+    return {"status": status, "fingerprint": fp, "labels": labels,
+            "annotations": {"summary": f"{title} on {host}", "description": "Details."}}
