@@ -193,7 +193,8 @@
     - name: Put the owner on the third line
       ansible.builtin.command:
         argv: >-
-          {{ glpi_ensure + ['user', '--name=' ~ glpi_owner, '--groups=' ~ (glpi_service_group_members[glpi_owner] | map('extract', glpi_group_ids) | join(','))] }}
+          {{ glpi_ensure + ['user', '--name=' ~ glpi_owner,
+             '--groups=' ~ (glpi_service_group_members[glpi_owner] | map('extract', glpi_group_ids) | join(','))] }}
       register: glpi_owner_account
       changed_when: (glpi_owner_account.stdout | from_json).changed
 
