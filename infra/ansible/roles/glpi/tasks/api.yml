@@ -1,0 +1,284 @@
+---
+# The high-level API (/api.php), its OAuth clients, and everything the role keeps
+# in GLPI through it: the mail collector and the service desk's objects. Included
+# from main.yml once the settings are in place.
+
+# ------------------------------------------------------ OAuth clients -----
+
+# GLPI shows a client's secret once, at creation. The role keeps it in
+# /etc/glpi-homelab; if that file is lost the client gets a new secret, which
+# nothing else holds, so nothing is locked out.
+- name: Look for the clients' secrets
+  ansible.builtin.stat:
+    path: "/etc/glpi-homelab/oauth-{{ item.name }}.json"
+  loop: "{{ glpi_oauth_clients }}"
+  loop_control:
+    label: "{{ item.name }}"
+  register: glpi_oauth_files
+
+- name: Ensure the OAuth clients
+  ansible.builtin.command:
+    argv: >-
+      {{ glpi_ensure + ['oauth-client', '--name=' ~ item.item.name, '--grants=password', '--scopes=api',
+         '--allowed-ips=' ~ (item.item.allowed_ips | join(','))]
+         + ([] if item.stat.exists else ['--rotate-secret']) }}
+  loop: "{{ glpi_oauth_files.results }}"
+  loop_control:
+    label: "{{ item.item.name }}"
+  register: glpi_oauth
+  changed_when: (glpi_oauth.stdout | from_json).changed
+  no_log: true
+
+- name: Keep each new secret
+  ansible.builtin.copy:
+    content: "{{ {'client_id': (item.stdout | from_json).identifier, 'client_secret': (item.stdout | from_json).secret} | to_json }}\n"
+    dest: "/etc/glpi-homelab/oauth-{{ item.item.item.name }}.json"
+    owner: root
+    group: root
+    mode: "0600"
+  loop: "{{ glpi_oauth.results | rejectattr('skipped', 'defined') | list }}"
+  loop_control:
+    label: "{{ item.item.item.name }}"
+  when: "'secret' in (item.stdout | from_json)"
+  no_log: true
+
+# ---------------------------------------------------------- the token -----
+
+- name: Look for the automation client's secret
+  ansible.builtin.slurp:
+    src: "/etc/glpi-homelab/oauth-{{ glpi_automation_user }}.json"
+  register: glpi_automation_oauth
+  failed_when: false
+  no_log: true
+
+# A check run on a host that has not applied this yet has no client to log in
+# with, so it stops at what it can see.
+- name: Note whether the API can be used
+  ansible.builtin.set_fact:
+    glpi_hl_ready: "{{ glpi_automation_oauth.content is defined }}"
+
+- name: Use the API
+  when: glpi_hl_ready
+  block:
+    - name: Log in to the API as the automation account
+      ansible.builtin.uri:
+        url: "{{ glpi_api }}/token"
+        ca_path: /etc/homelab-tls/root_ca.crt
+        method: POST
+        body_format: form-urlencoded
+        body:
+          grant_type: password
+          scope: api
+          client_id: "{{ (glpi_automation_oauth.content | b64decode | from_json).client_id }}"
+          client_secret: "{{ (glpi_automation_oauth.content | b64decode | from_json).client_secret }}"
+          username: "{{ glpi_automation_user }}"
+          password: "{{ glpi_automation_password }}"
+      register: glpi_token
+      check_mode: false
+      no_log: true
+
+    - name: Name the header
+      ansible.builtin.set_fact:
+        glpi_hl_headers:
+          Authorization: "Bearer {{ glpi_token.json.access_token }}"
+      no_log: true
+
+    # --------------------------------------------------- the mail collector -----
+
+    # Through the API, which stores the password encrypted as the UI does. The
+    # password cannot be read back, so the hash of what was last applied decides
+    # whether to send it again.
+    - name: Apply the mail collector
+      ansible.builtin.include_tasks: hl-ensure.yml
+      vars:
+        glpi_hl_path: /Setup/EmailCollector
+        glpi_hl_items: "{{ [glpi_collector] }}"
+        glpi_hl_force: "{{ glpi_collector_due }}"
+
+    - name: Record the collector as applied
+      ansible.builtin.copy:
+        content: "{{ glpi_collector_hash }}\n"
+        dest: /etc/glpi-homelab/collector.sha256
+        owner: root
+        group: root
+        mode: "0600"
+      when: glpi_collector_due
+
+    # ------------------------------------------------------ the service desk -----
+
+    - name: Make the groups
+      ansible.builtin.include_tasks: hl-ensure.yml
+      vars:
+        glpi_hl_path: /Administration/Group
+        glpi_hl_items: "{{ glpi_service_groups }}"
+
+    - name: Keep their ids
+      ansible.builtin.set_fact:
+        glpi_group_ids: "{{ glpi_hl_ids }}"
+
+    - name: Make the request type
+      ansible.builtin.include_tasks: hl-ensure.yml
+      vars:
+        glpi_hl_path: /Dropdowns/RequestType
+        glpi_hl_items: "{{ glpi_request_types }}"
+
+    - name: Keep its id
+      ansible.builtin.set_fact:
+        glpi_request_type_ids: "{{ glpi_hl_ids }}"
+
+    # The parent first, as its id is what the others name.
+    - name: Make the parent alert category
+      ansible.builtin.include_tasks: hl-ensure.yml
+      vars:
+        glpi_hl_path: /Dropdowns/ITILCategory
+        glpi_hl_items:
+          - { name: "{{ glpi_alert_parent }}", comment: Tickets opened by monitoring }
+
+    - name: Keep its id
+      ansible.builtin.set_fact:
+        glpi_alert_id: "{{ glpi_hl_ids[glpi_alert_parent] }}"
+        glpi_category_ids: "{{ glpi_hl_ids }}"
+
+    - name: Make the alert categories
+      ansible.builtin.include_tasks: hl-ensure.yml
+      vars:
+        glpi_hl_path: /Dropdowns/ITILCategory
+        glpi_hl_items: >-
+          {{ glpi_alert_categories | map('combine', {'parent': {'id': glpi_alert_id | int}, 'is_incident_visible': true,
+                                                      'is_request_visible': false}) | list }}
+
+    - name: Keep their ids
+      ansible.builtin.set_fact:
+        glpi_category_ids: "{{ glpi_category_ids | combine(glpi_hl_ids) }}"
+
+    - name: Make the service level
+      ansible.builtin.include_tasks: hl-ensure.yml
+      vars:
+        glpi_hl_path: /Setup/SLM
+        glpi_hl_items:
+          - { name: "{{ glpi_slm }}", comment: Resolution times for alert tickets }
+
+    - name: Keep its id
+      ansible.builtin.set_fact:
+        glpi_slm_id: "{{ glpi_hl_ids[glpi_slm] }}"
+
+    - name: Make its agreements
+      ansible.builtin.include_tasks: hl-ensure.yml
+      vars:
+        glpi_hl_path: /Setup/SLA
+        glpi_hl_items: "{{ glpi_slas | map('combine', {'slm': {'id': glpi_slm_id | int}, 'type': 0}) | list }}"
+
+    - name: Keep their ids
+      ansible.builtin.set_fact:
+        glpi_sla_ids: "{{ glpi_hl_ids }}"
+
+    # ------------------------------------- what the API does not expose -----
+
+    - name: Make the service desk profile
+      ansible.builtin.command:
+        argv: >-
+          {{ glpi_ensure + ['profile', '--name=' ~ glpi_service_profile.name, '--interface=' ~ glpi_service_profile.interface,
+             '--rights=' ~ glpi_service_rights_arg] }}
+      register: glpi_profile
+      changed_when: (glpi_profile.stdout | from_json).changed
+
+    - name: Give the service desk account that profile and its groups
+      ansible.builtin.command:
+        argv: >-
+          {{ glpi_ensure + ['user', '--name=' ~ glpi_service_user, '--profile=' ~ (glpi_profile.stdout | default('{"id":0}', true) | from_json).id,
+             '--groups=' ~ (glpi_service_group_members[glpi_service_user] | map('extract', glpi_group_ids) | join(','))] }}
+      register: glpi_service_account
+      changed_when: (glpi_service_account.stdout | from_json).changed
+
+    - name: Put the owner on the third line
+      ansible.builtin.command:
+        argv: >-
+          {{ glpi_ensure + ['user', '--name=' ~ glpi_owner,
+             '--groups=' ~ (glpi_service_group_members[glpi_owner] | map('extract', glpi_group_ids) | join(','))] }}
+      register: glpi_owner_account
+      changed_when: (glpi_owner_account.stdout | from_json).changed
+
+    - name: Close solved tickets by themselves
+      ansible.builtin.command:
+        argv: "{{ glpi_ensure + ['entity', '--id=0', '--set=autoclose_delay=' ~ glpi_autoclose_days] }}"
+      register: glpi_autoclose
+      changed_when: (glpi_autoclose.stdout | from_json).changed
+
+    # --------------------------------------------------------- the mail -----
+
+    - name: List the ticket notifications
+      ansible.builtin.uri:
+        url: "{{ glpi_api }}/Notifications/Notification?filter={{ 'itemtype==Ticket' | urlencode }}&limit=500"
+        ca_path: /etc/homelab-tls/root_ca.crt
+        headers: "{{ glpi_hl_headers }}"
+        status_code: [200, 206]
+      register: glpi_notifications
+      check_mode: false
+      no_log: true
+
+    - name: Read who each of them goes to
+      ansible.builtin.uri:
+        url: "{{ glpi_api }}/Notifications/Notification/{{ item.id }}/Recipient"
+        ca_path: /etc/homelab-tls/root_ca.crt
+        headers: "{{ glpi_hl_headers }}"
+        status_code: [200, 206]
+      loop: "{{ glpi_notifications.json | selectattr('event', 'in', glpi_admin_mail_events) | list }}"
+      loop_control:
+        label: "{{ item.event }}"
+      register: glpi_recipients
+      check_mode: false
+      no_log: true
+
+    # Recipient type 1 is a kind of user, and 1 of those is the administrator.
+    - name: Stop sending those events to the helpdesk mailbox
+      ansible.builtin.uri:
+        url: "{{ glpi_api }}/Notifications/Notification/{{ item.notification.id }}/Recipient/{{ item.id }}"
+        ca_path: /etc/homelab-tls/root_ca.crt
+        method: DELETE
+        headers: "{{ glpi_hl_headers }}"
+        status_code: [200, 204]
+      loop: "{{ glpi_recipients.results | map(attribute='json') | flatten | selectattr('type', 'equalto', 1) | selectattr('items_id', 'equalto', 1) | list }}"
+      loop_control:
+        label: "{{ item.notification.name }}"
+      changed_when: true
+      no_log: true
+
+    # ----------------------------------------- what the service desk reads -----
+
+    - name: Look up the owner
+      ansible.builtin.command:
+        argv: [mariadb, -N, glpi, -e, "SELECT id FROM glpi_users WHERE name = '{{ glpi_owner }}'"]
+      register: glpi_owner_id
+      changed_when: false
+      check_mode: false
+
+    - name: Look for its client secret
+      ansible.builtin.slurp:
+        src: "/etc/glpi-homelab/oauth-{{ glpi_service_user }}.json"
+      register: glpi_service_oauth
+      no_log: true
+
+    # What a program that opens tickets needs to know, in one place: how to log in
+    # and the ids of what to file tickets under. Root-only, as it holds secrets.
+    - name: Write the service desk's file
+      ansible.builtin.copy:
+        content: "{{ glpi_service_file | to_nice_json }}\n"
+        dest: /etc/glpi-homelab/service-desk.json
+        owner: root
+        group: root
+        mode: "0600"
+      vars:
+        glpi_service_client: "{{ glpi_service_oauth.content | b64decode | from_json }}"
+        glpi_service_file:
+          url: "https://{{ glpi_api_name }}/api.php"
+          client_id: "{{ glpi_service_client.client_id }}"
+          client_secret: "{{ glpi_service_client.client_secret }}"
+          username: "{{ glpi_service_user }}"
+          password: "{{ glpi_service_password }}"
+          groups: "{{ dict(glpi_service_group_keys.values() | zip(glpi_service_group_keys.keys() | map('extract', glpi_group_ids))) }}"
+          category_alert: "{{ glpi_alert_id }}"
+          categories: "{{ glpi_category_ids | dict2items | rejectattr('key', 'equalto', glpi_alert_parent) | items2dict }}"
+          slas: "{{ glpi_sla_ids }}"
+          request_type: "{{ glpi_request_type_ids[glpi_request_types[0].name] }}"
+          users: "{{ {glpi_owner: glpi_owner_id.stdout | trim | int} }}"
+      no_log: true

@@ -1,0 +1,107 @@
+---
+# Makes a list of objects exist through the high-level API: look each up, create
+# the ones that are missing, patch the ones that differ, touch nothing else.
+# Included once per kind of object, with:
+#   glpi_hl_path   the collection, e.g. /Administration/Group
+#   glpi_hl_items  the objects, as the API's JSON bodies; each needs a `name`
+#   glpi_hl_force  patch every existing object with its whole body, for a field
+#                  the API never returns (a password) and so cannot compare
+# and leaves glpi_hl_ids, a map of name to id for everything in the list.
+#
+# An object is the same one when its name matches and so does every field that
+# refers to another object (a parent, an SLM): two categories may share a name
+# under different parents. A field the API does not return is not compared.
+
+- name: "Look up {{ glpi_hl_path }}"
+  ansible.builtin.uri:
+    url: "{{ glpi_api }}{{ glpi_hl_path }}?filter={{ ('name==\"' ~ item.name ~ '\"') | urlencode }}"
+    ca_path: /etc/homelab-tls/root_ca.crt
+    headers: "{{ glpi_hl_headers }}"
+    status_code: [200, 206]
+  loop: "{{ glpi_hl_items }}"
+  loop_control:
+    label: "{{ item.name }}"
+  register: glpi_hl_found
+  check_mode: false
+  no_log: true
+
+- name: Work out what differs
+  ansible.builtin.set_fact:
+    glpi_hl_plan: "{{ glpi_hl_plan_json | from_json }}"
+  vars:
+    glpi_hl_plan_json: >-
+      {%- set plan = [] -%}
+      {%- for want in glpi_hl_items -%}
+        {%- set found = glpi_hl_found.results[loop.index0].json | default([]) -%}
+        {%- set refs = want | dict2items | selectattr('value', 'mapping') | map(attribute='key') | list -%}
+        {%- set hit = namespace(row=none) -%}
+        {%- for row in found -%}
+          {%- set same = namespace(yes=true) -%}
+          {%- for key in refs -%}
+            {%- if (row[key] or {}).get('id') != want[key]['id'] -%}{%- set same.yes = false -%}{%- endif -%}
+          {%- endfor -%}
+          {%- if same.yes and hit.row is none -%}{%- set hit.row = row -%}{%- endif -%}
+        {%- endfor -%}
+        {%- set patch = {} -%}
+        {%- if hit.row is not none -%}
+          {%- for key, value in want.items() -%}
+            {%- if key not in refs and (glpi_hl_force | default(false) or (key in hit.row and hit.row[key] != value)) -%}
+              {%- set _ = patch.update({key: value}) -%}
+            {%- endif -%}
+          {%- endfor -%}
+        {%- endif -%}
+        {%- set _ = plan.append({
+              'name': want.name,
+              'body': want,
+              'id': hit.row.id if hit.row is not none else none,
+              'patch': patch,
+              'action': 'create' if hit.row is none else ('patch' if patch else 'none')}) -%}
+      {%- endfor -%}
+      {{ plan | to_json }}
+  no_log: true
+
+- name: "Create what is missing from {{ glpi_hl_path }}"
+  ansible.builtin.uri:
+    url: "{{ glpi_api }}{{ glpi_hl_path }}"
+    ca_path: /etc/homelab-tls/root_ca.crt
+    method: POST
+    headers: "{{ glpi_hl_headers }}"
+    body_format: json
+    body: "{{ item.body }}"
+    status_code: [201]
+  loop: "{{ glpi_hl_plan | selectattr('action', 'equalto', 'create') | list }}"
+  loop_control:
+    label: "{{ item.name }}"
+  register: glpi_hl_created
+  changed_when: true
+  no_log: true
+
+- name: "Correct what differs in {{ glpi_hl_path }}"
+  ansible.builtin.uri:
+    url: "{{ glpi_api }}{{ glpi_hl_path }}/{{ item.id }}"
+    ca_path: /etc/homelab-tls/root_ca.crt
+    method: PATCH
+    headers: "{{ glpi_hl_headers }}"
+    body_format: json
+    body: "{{ item.patch }}"
+    status_code: [200]
+  loop: "{{ glpi_hl_plan | selectattr('action', 'equalto', 'patch') | list }}"
+  loop_control:
+    label: "{{ item.name }}"
+  changed_when: true
+  no_log: true
+
+# A check run creates nothing, so a new object has no id yet and gets 0.
+- name: Name them
+  ansible.builtin.set_fact:
+    glpi_hl_ids: "{{ dict(all_names | zip(zeros)) | combine(dict(old_names | zip(old_ids))) | combine(dict(new_names | zip(new_ids))) }}"
+  vars:
+    all_names: "{{ glpi_hl_items | map(attribute='name') | list }}"
+    zeros: "{{ all_names | map('regex_replace', '^.*$', '0') | map('int') | list }}"
+    old: "{{ glpi_hl_plan | rejectattr('id', 'none') | list }}"
+    old_names: "{{ old | map(attribute='name') | list }}"
+    old_ids: "{{ old | map(attribute='id') | list }}"
+    new: "{{ glpi_hl_created.results | default([]) | selectattr('json', 'defined') | list }}"
+    new_names: "{{ new | map(attribute='item.name') | list }}"
+    new_ids: "{{ new | map(attribute='json.id') | list }}"
+  no_log: true
