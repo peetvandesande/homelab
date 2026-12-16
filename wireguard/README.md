@@ -495,7 +495,7 @@ journalctl -u systemd-networkd -b          # networkd errors (bad keys, route co
 
 **Port 19080 was reachable from the internet. Fixed on 2026-10-08.** The `wordpress-sogode-nginx-1` container was published on `0.0.0.0:19080` and `[::]:19080`. Docker DNATs published ports in `prerouting`, so the traffic never hit the `input` chain, and `inet filter forward` has an accept policy. The live ruleset's counters showed connections from outside reaching the container. `nftables.conf`'s `wg0` input rule for 19080 was dead for the same reason, and is gone.
 
-It's meant to be fronted by the host's nginx (`proxy_pass http://localhost:19080` in `/etc/nginx/sites-available/sogode.com`). `/opt/wordpress-sogode/docker-compose.yml` publishes it on loopback only:
+It's meant to be fronted by the host's nginx (`proxy_pass http://localhost:19080` in `/etc/nginx/sites-available/sogode.com`). `/opt/wordpress-sogode/compose.yaml` (`docker-compose.yml` until the move in `wordpress/CLAUDE.md`) publishes it on loopback only:
 
 ```yaml
     ports:

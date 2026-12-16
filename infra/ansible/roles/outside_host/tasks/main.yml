@@ -34,6 +34,10 @@
   ansible.builtin.include_tasks: postfixadmin.yml
   when: inventory_hostname == 'ruby'
 
+- name: Set up WordPress on ruby
+  ansible.builtin.include_tasks: wordpress.yml
+  when: inventory_hostname == 'ruby'
+
 - name: Set up the booking calendar on ruby
   ansible.builtin.include_tasks: cal.yml
   when: inventory_hostname == 'ruby'
