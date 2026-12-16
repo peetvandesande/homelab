@@ -116,6 +116,34 @@ class Prepare(unittest.TestCase):
             self.prepare(12)  # wrong password
 
 
+class NewBucket(unittest.TestCase):
+    def test_waits_for_several_good_answers_in_a_row(self):
+        answers = [True, False, True, True, False] + [True] * 5
+        offsite.wait_until_steady(lambda: answers.pop(0), pause=0)
+        self.assertEqual(answers, [])
+
+    def test_gives_up(self):
+        with self.assertRaises(SystemExit):
+            offsite.wait_until_steady(lambda: False, tries=3, pause=0)
+
+
+class Address(unittest.TestCase):
+    def load(self, repository):
+        with tempfile.TemporaryDirectory() as d:
+            env = pathlib.Path(d, "offsite.env")
+            env.write_text(f"RESTIC_REPOSITORY='{repository}'\n")
+            with mock.patch.object(offsite, "ENV", env):
+                return offsite.load_env()["RESTIC_REPOSITORY"]
+
+    def test_only_a_full_address(self):
+        good = "s3:https://nbg1.your-objectstorage.com/bucket"
+        self.assertEqual(self.load(good), good)
+        for bad in ("bucket", "https://nbg1.your-objectstorage.com/bucket",
+                    "s3:https://nbg1.your-objectstorage.com/"):
+            with self.assertRaises(SystemExit):
+                self.load(bad)
+
+
 class Grouping(unittest.TestCase):
     def test_each_dump_is_kept_on_its_own(self):
         self.assertIn("paths", offsite.GROUP_BY.split(","))
