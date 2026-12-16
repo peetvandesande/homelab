@@ -53,12 +53,9 @@ def main():
         return
     if verb in PROGRAMS:
         os.execv(SUDO[0], SUDO + [PROGRAMS[verb]])
-    if verb == "rerun-job":
-        # A unit in start-limit-hit refuses to start until its failed state is cleared.
-        systemctl("reset-failed", unit)
-        code = systemctl("start", unit)
-    else:
-        code = systemctl("restart", unit)
+    # A unit that failed repeatedly refuses to start until its failed state is cleared.
+    systemctl("reset-failed", unit)
+    code = systemctl("start" if verb == "rerun-job" else "restart", unit)
     # A oneshot's start can return before anyone has looked at how it ended.
     failed = subprocess.run([SYSTEMCTL, "is-failed", "--quiet", unit], check=False).returncode == 0
     if code or failed:

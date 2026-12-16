@@ -91,7 +91,8 @@ class Main(unittest.TestCase):
             return mock.Mock(returncode=1 if argv[1] == "is-failed" else 0, stdout="active\n")
         with mock.patch.object(forced.subprocess, "run", fake):
             self.run_main("restart-unit a.service")
-        self.assertEqual(calls[0], ["/usr/bin/sudo", "-n", "--", "/usr/bin/systemctl", "restart", "a.service"])
+        sudo = ["/usr/bin/sudo", "-n", "--", "/usr/bin/systemctl"]
+        self.assertEqual(calls[:2], [sudo + ["reset-failed", "a.service"], sudo + ["restart", "a.service"]])
 
     def test_a_unit_still_failed_exits_1(self):
         def fake(argv, **kwargs):
@@ -126,7 +127,7 @@ class RestartPatched(unittest.TestCase):
         self.assertEqual(patched.services(out), ["nginx.service", "ssh.service"])
 
     def test_the_services_that_carry_this_path_are_never_restarted(self):
-        for unit in ("runbook-engine.service", "service-desk.service", "responder.service",
+        for unit in ("containerd.service", "runbook-engine.service", "service-desk.service", "responder.service",
                      "responder-web.service", "forgejo-runner.service", "forgejo-runner-x.service",
                      "networking.service"):
             self.assertTrue(patched.skipped(unit, []), unit)
@@ -156,12 +157,25 @@ class RestartPatched(unittest.TestCase):
                 restarted.append(argv[2])
             return mock.Mock(returncode=0)
         with mock.patch.object(patched.subprocess, "run", fake), \
-                mock.patch.object(patched, "needrestart_never", return_value=[]), \
+                mock.patch.object(patched, "needrestart_never", return_value=[patched.re.compile("^dbus")]), \
                 mock.patch.object(patched, "active", side_effect=lambda unit: unit != "b.service"):
             with self.assertRaises(SystemExit) as caught:
                 patched.main()
         self.assertEqual(caught.exception.code, 1)
         self.assertEqual(restarted, ["a.service", "b.service"])
+
+    def test_an_unreadable_never_list_restarts_nothing(self):
+        calls = []
+
+        def fake(argv, **kwargs):
+            calls.append(argv)
+            return mock.Mock(stdout="NEEDRESTART-SVC: dbus.service\nNEEDRESTART-SVC: nginx.service\n", returncode=0)
+        with mock.patch.object(patched.subprocess, "run", fake), \
+                mock.patch.object(patched, "needrestart_never", return_value=[]):
+            with self.assertRaises(SystemExit) as caught:
+                patched.main()
+        self.assertEqual(caught.exception.code, 1)
+        self.assertEqual(calls, [["needrestart", "-b"]])
 
 
 if __name__ == "__main__":

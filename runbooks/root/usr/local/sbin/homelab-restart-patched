@@ -13,8 +13,9 @@ import subprocess
 import sys
 import time
 
-# The engine, service desk, responder and runner would cut off the run or its caller.
-NEVER = re.compile(r"(runbook-engine|service-desk|responder[^.]*|forgejo-runner[^.]*|networking)\.service")
+# The engine, service desk, responder and runner would cut off the run or its caller;
+# containerd goes with Docker, which needrestart's own list covers.
+NEVER = re.compile(r"(containerd|runbook-engine|service-desk|responder[^.]*|forgejo-runner[^.]*|networking)\.service")
 SETTLE = 30
 
 
@@ -55,6 +56,10 @@ def active(unit):
 def main():
     listed = subprocess.run(["needrestart", "-b"], capture_output=True, text=True, check=False)
     never = needrestart_never()
+    if not never:
+        # Without it, dbus, logind and Docker would all count as fair game.
+        print("needrestart's never-restart list could not be read; restarting nothing", file=sys.stderr)
+        sys.exit(1)
     todo = [u for u in services(listed.stdout) if not skipped(u, never)]
     left = [u for u in services(listed.stdout) if skipped(u, never)]
     if left:

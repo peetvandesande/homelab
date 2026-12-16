@@ -1,7 +1,7 @@
 # Managed from homelab/runbooks - do not edit here.
 # Exactly what homelab-runbook runs for the engine on this host: no wildcards.
 {% for unit in runbook_target_mine['restart-unit'] | default([]) %}
-{{ runbook_target_user }} ALL=(root) NOPASSWD: /usr/bin/systemctl restart {{ unit }}
+{{ runbook_target_user }} ALL=(root) NOPASSWD: /usr/bin/systemctl reset-failed {{ unit }}, /usr/bin/systemctl restart {{ unit }}
 {% endfor %}
 {% for unit in runbook_target_mine['rerun-job'] | default([]) %}
 {{ runbook_target_user }} ALL=(root) NOPASSWD: /usr/bin/systemctl reset-failed {{ unit }}, /usr/bin/systemctl start {{ unit }}

@@ -73,14 +73,16 @@ On each:
   else exits 2, `refused`. `restart-unit` and `rerun-job` wait and exit non-zero if the
   unit is failed afterwards.
 - **`/etc/sudoers.d/homelab-runbook`**, checked with `visudo -cf`: exact commands, no
-  wildcards – `systemctl restart <unit>` per restartable unit, `reset-failed` and `start`
-  per rerunnable one, and the two root programs with no arguments.
+  wildcards – `systemctl reset-failed <unit>` with `restart` or `start` for each listed
+  unit, since a unit that failed repeatedly will not start until that is cleared, and the
+  two root programs with no arguments.
 - **`homelab-free-disk`** (`apt-get clean`, journal to 14 days, root use before and
   after – no data) and **`homelab-restart-patched`**: restarts what `needrestart -b`
   lists one by one, waits for each to be active and stops at the first that is not, so a
   broken DNS restart does not roll on. It skips needrestart's own never list
-  (`override_rc` in its config) and the engine, service desk, responder, runner and
-  networking, and prints what it skipped.
+  (`override_rc` in its config, which covers dbus, logind and Docker) and the engine,
+  service desk, responder, runner, containerd and networking, and prints what it skipped.
+  If that list cannot be read it restarts nothing.
 
 Lexie's own copy is applied by a person (`ci.yml`, then `fleet.yml --limit lexie`); the
 rest by the runner on merge.
