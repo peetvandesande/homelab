@@ -85,8 +85,8 @@
     quiet: true
   no_log: true
 
-# Written by systemd's own root, never opened by the account: no one on lexie
-# can read it, and `lab` drops it from the environment before any child starts.
+# Root-only: systemd reads it and passes it on, so the account cannot open the
+# file, and `lab` drops it from the environment before starting anything.
 - name: Install the Anthropic API key
   ansible.builtin.copy:
     content: |

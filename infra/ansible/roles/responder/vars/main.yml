@@ -4,7 +4,7 @@ responder_private: "{{ lookup('ansible.builtin.env', 'HOMELAB_PRIVATE') | defaul
 responder_secrets: "{{ lookup('ansible.builtin.file', responder_private ~ '/responder/secrets.env') }}"
 responder_token: "{{ responder_secrets | regex_search('(?m)^RESPONDER_TOKEN=(.*)$', '\\1') | first }}"
 responder_ha_webhook_id: "{{ responder_secrets | regex_search('(?m)^HA_WEBHOOK_ID=(.*)$', '\\1') | first }}"
-# Level 2 of the service desk: Claude's API key for the capped Console workspace.
+# Second line's Claude API key, from the capped Console workspace.
 responder_servicedesk: "{{ lookup('ansible.builtin.file', responder_private ~ '/servicedesk/secrets.env') }}"
 responder_api_key: >-
   {{ (responder_servicedesk | regex_search("(?m)^L2_API_KEY='?(.*?)'?$", '\1')) | default([''], true) | first }}
