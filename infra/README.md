@@ -259,8 +259,8 @@ after the table was numbered.
 | 14 | Action log for the audit trail | Done |
 | 15 | Runbook engine in shadow mode | Done: shadowed until 16 December 2026, then taken live with task 16 |
 | 16 | Runbooks go live | Built 16 December 2026, all at once by the owner's decision (not one at a time): live rules, `/run` and `/runbooks` for the service desk, the `runbook_target` role on each host a rule names. Lands in two steps by a person – `ci.yml --limit lexie` generates the engine's key, which then goes in `runbooks/runbook.pub` – `runbooks/CLAUDE.md` |
-| 17 | The responder gains authority to act | |
-| 18 | Weekly email | Done 11 Nov 2026: on lexie, interpreted by Claude; "needs attention" goes to the runbook engine and the responder (at most three a week) – `estate-report/CLAUDE.md`. A fix the responder proposes becomes a PR from responder-bot's fork, which CI never runs until a person pushes it to origin – `responder/CLAUDE.md` invariant 9. The old ruby report is retired after a week in parallel |
+| 17 | The responder gains authority to act | Built 16 December 2026 as a service desk (`servicedesk/CLAUDE.md`): every alert becomes a GLPI ticket and goes line 1 (exact runbook rule, or a small model choosing among the engine's runbooks for that host), line 2 (the responder, which may name a runbook) and line 3 (the owner, pushed to the phone). **First PR: the program, its role and its tests, with Grafana's routes and the Home Assistant automation unchanged**; the next PR switches Grafana over. A person runs `ci.yml --limit lexie` |
+| 18 | Weekly email | Done 11 Nov 2026: on lexie, interpreted by Claude; "needs attention" goes to the service desk as tickets (at most three a week) – `estate-report/CLAUDE.md`. A fix the responder proposes becomes a PR from responder-bot's fork, which CI never runs until a person pushes it to origin – `responder/CLAUDE.md` invariant 9. The old ruby report is retired after a week in parallel |
 | 19 | Off-site copy of critical backups | Done: restic to Hetzner, first run 10 November 2026, `offsite/CLAUDE.md` |
 | 20 | Hands-off soak period: 30 days; each unplanned intervention adds 7; material changes approved by the owner do not count against it | Planned, starts after 16, 17, 18 and 22 |
 | 21 | Human takeover drill | |
@@ -623,7 +623,8 @@ access the automation does not have.
 | `grafana/HEALTHCHECKS_PING_URL` | Healthchecks.io – *person* | `infra/ansible/monitoring.yml` |
 | `responder/RESPONDER_TOKEN` | Generate new | `infra/ansible/ci.yml` |
 | `servicedesk/L2_API_KEY` | New key in the responder's capped Console workspace, then revoke the old – *person* | `infra/ansible/ci.yml` (lexie) |
-| `servicedesk/L1_API_KEY` | New key in the first-level desk's capped Console workspace – *person*; nothing uses it yet | Nothing yet; its consumer arrives in a later change |
+| `servicedesk/L1_API_KEY` | New key in the first-level desk's capped Console workspace – *person* | `infra/ansible/ci.yml` (lexie) |
+| `responder/DESK_TOKEN` | Generate new | `infra/ansible/ci.yml` (lexie), and `infra/ansible/monitoring.yml` once Grafana's route to the desk exists |
 | `n8n/SMTP_PASSWD`, `n8n-sogode/SMTP_PASSWD` | Mailbox on ruby – *person* | `infra/ansible/apps.yml` |
 | `glpi/MAIL_PASSWORD` | Mailbox `helpdesk@itsm.sogode.com` on ruby – *person* | `infra/ansible/deploy-access.yml`, then a merge touching `glpi/` or `apps.yml` |
 | `glpi/ADMIN_PASSWORD` | Generate new; used only when `peet` is created in GLPI | Nothing afterwards: GLPI holds it (`glpi/CLAUDE.md` invariant 2) |
