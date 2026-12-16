@@ -46,6 +46,8 @@
   "Router metrics not collected": {"category": "Monitoring", "service": "router"},
   "Runbook engine test": {"category": "Monitoring", "service": "runbooks"},
   "Security update held back": {"category": "Security and patching", "service": "security-patching"},
+  "Service desk AI is failing": {"category": "Monitoring", "service": "service-desk"},
+  "Service desk not working": {"category": "Monitoring", "service": "service-desk"},
   "Service scrape target down": {"category": "Availability"},
   "Textfile metrics unreadable": {"category": "Monitoring"},
   "VPN domain sync has not run": {"category": "DNS", "service": "dns"},
