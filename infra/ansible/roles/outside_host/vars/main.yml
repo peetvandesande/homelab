@@ -46,6 +46,12 @@ outside_host_roundcube_retired:
 outside_host_postfixadmin_repo: "{{ outside_host_repo }}/../postfixadmin"
 outside_host_postfixadmin_dir: /opt/postfixadmin
 outside_host_postfixadmin_update: false
+# WordPress: the stack of the sogode-website repository, where it lives on ruby. The
+# project name stays wordpress-sogode, so its volumes (the live site) are the same.
+# The trees are copied whole and the rest of the directory is left as it is.
+outside_host_wordpress_repo: "{{ outside_host_repo }}/../sogode-website"
+outside_host_wordpress_dir: /opt/wordpress-sogode
+outside_host_wordpress_trees: [nginx, php, theme/sogode, content, tools]
 # The booking calendar. Its secrets come from Bitwarden through this directory.
 outside_host_cal_dir: /opt/cal
 outside_host_cal_image: "{{ (lookup('ansible.builtin.file', outside_host_repo ~ '/cal/ruby/opt/cal/compose.yaml') | from_yaml).services.web.image }}"
