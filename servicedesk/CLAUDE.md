@@ -142,5 +142,9 @@ the responder, Anthropic and Home Assistant, with a clock the tests move.
 `scripts/verify.sh` runs synthetic alerts against the live desk; `--full` adds one that spends
 money, because it reaches the models.
 
-Unproven until it runs against the real GLPI: the exact shape of the followup list the
-owner-wrote check counts, and `team` inside a plain ticket `GET`.
+`tests/real_glpi.py` walks the real `Desk` through a real GLPI 11.0.13 built by the `glpi` role in a
+container (its header says how); it is run by hand, never in CI, and Anthropic is not called.
+What it found is in `FakeGlpi`: the timeline lists `{"type", "item": {..., "user": {"id", "name"}}}`
+(so "has the owner written" is decided by the author's name, not by counting), adding a team member
+twice is a 400, a token GLPI no longer accepts is a 400 `Invalid OAuth token`, and a wrong
+password is a 400 `invalid_grant`.

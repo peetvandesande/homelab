@@ -499,7 +499,7 @@ class Hardening(Base):
         self.assertEqual(self.d.one("select count(*) as n from outbox where kind = 'create'")["n"], 0)
 
     def test_a_login_glpi_refuses_is_an_outage_not_a_refusal(self):
-        self.g.login_status = 401
+        self.g.login_status = 400      # GLPI's answer to a wrong password
         self.w.send(alert(name="x.service"))
         self.w.run(300)
         row = self.d.one("select * from outbox where kind = 'create'")
@@ -509,6 +509,14 @@ class Hardening(Base):
         self.w.anthropic.say()
         self.w.run(1200)
         self.assertEqual(len(self.g.tickets), 1)
+
+    def test_a_token_glpi_no_longer_accepts_is_replaced_once(self):
+        self.w.anthropic.say()
+        self.open_ticket(alert(name="x.service"))
+        self.g.expire_tokens()
+        self.g.write(self.g.tickets[1], "x", user="peet")
+        self.assertTrue(self.d.glpi.written_by_others(1))       # logged in again, silently
+        self.assertEqual(len(self.g.to("/token")), 2)
 
     def test_the_poll_floor_stops_below_a_ticket_that_could_not_be_taken_up(self):
         self.d.tick()
@@ -665,7 +673,7 @@ class Proof(Base):
     def test_a_resolve_on_line_3_leaves_it_if_the_owner_has_written(self):
         self.w.anthropic.say()
         self.open_ticket(alert(name="x.service"))
-        self.g.tickets[1]["followups"].append({"content": "looking now", "is_private": False})
+        self.g.write(self.g.tickets[1], "looking now", user="peet")
         self.w.send(alert(name="x.service", status="resolved"))
         self.w.run()
         self.assertNotEqual(self.g.tickets[1]["status"]["id"], 5)

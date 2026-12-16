@@ -162,9 +162,11 @@ class Glpi:
             try:
                 return self.send(method, path, body, headers={"Authorization": f"Bearer {self.token}"})[1]
             except HttpError as error:
-                if error.status != 401 or attempt == 2:
+                # GLPI answers a token it does not accept with 400 "Invalid OAuth token", an expired one with 401.
+                stale = error.status == 401 or (error.status == 400 and "oauth token" in str(error).lower())
+                if not stale or attempt == 2:
                     raise
-                self.token = None   # expired early: log in again once
+                self.token = None   # log in again once
 
     def ticket_path(self, number, tail=""):
         return f"/Assistance/Ticket/{int(number)}{tail}"
@@ -196,8 +198,14 @@ class Glpi:
     def followup(self, number, content, private=False):
         self.call("POST", self.ticket_path(number, "/Timeline/Followup"), {"content": content, "is_private": private})
 
-    def followups(self, number):
-        return self.call("GET", self.ticket_path(number, "/Timeline/Followup")) or []
+    def timeline(self, number):
+        """Everything on the ticket's timeline, each entry `{"type", "item": {..., "user": {"id", "name"}}}`."""
+        return self.call("GET", self.ticket_path(number, "/Timeline")) or []
+
+    def written_by_others(self, number):
+        """Whether anyone but this account has written a followup or task on the ticket."""
+        return any(e.get("type") in ("Followup", "Task") and ((e.get("item") or {}).get("user") or {}).get("name") != self.cred["username"]
+                   for e in self.timeline(number) if isinstance(e, dict))
 
     def solve(self, number, content):
         self.call("POST", self.ticket_path(number, "/Timeline/Solution"), {"content": content})
@@ -850,7 +858,7 @@ class Desk:
         """The alert cleared while the owner has it: say so, and solve unless they are working on it."""
         got = self.glpi.get(t["glpi_id"])
         pending = (got.get("status") or {}).get("id") == 4
-        written = len(self.glpi.followups(t["glpi_id"])) > t["posted"]
+        written = self.glpi.written_by_others(t["glpi_id"])
         if pending or written:
             return self.do_followup(t, {"text": "The alert has resolved. I have left the ticket open because you are working on it."})
         self.do_followup(t, {"text": "The alert has resolved, so this ticket is solved."})

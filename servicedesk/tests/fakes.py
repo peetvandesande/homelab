@@ -31,7 +31,7 @@ class Server:
     """An HTTP server on a free port whose answers come from `self.answer(method, path, query, body)`."""
 
     def __init__(self):
-        self.calls, self.down = [], False
+        self.calls, self.down, self.headers = [], False, {}
         outer = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -46,6 +46,7 @@ class Server:
                     body = dict(urllib.parse.parse_qsl(raw.decode()))
                 else:
                     body = None
+                outer.headers = dict(self.headers)
                 outer.calls.append((self.command, parsed.path, query, body, dict(self.headers)))
                 if outer.down:
                     status, reply = 503, {"error": "down"}
@@ -83,6 +84,7 @@ class FakeGlpi(Server):
         super().__init__()
         self.tickets, self.next_id = {}, 1
         self.refuse_create, self.login_status, self.fail_get = False, 200, set()
+        self.token_n = 1       # `expire_tokens()` makes every earlier token invalid, as an expired one is
 
     def add(self, name, content="", external_id=None, team=()):
         """A ticket somebody else opened."""
@@ -92,12 +94,24 @@ class FakeGlpi(Server):
                                 "sla_ttr": None, "category": None}
         return number
 
+    author = "service-desk"
+
+    def expire_tokens(self):
+        self.token_n += 1
+
+    def write(self, t, content, private=False, user="service-desk"):
+        """A followup as `user` wrote it; the program's own are `service-desk`, the owner's another name."""
+        t["followups"].append({"content": content, "is_private": private, "user": user, "user_id": 9 if user == "service-desk" else 7})
+
     def view(self, t):
         return {k: v for k, v in t.items() if k not in ("followups", "solutions")}
 
     def answer(self, method, path, query, body, raw_query):
         if path == "/token":
-            return (200, {"access_token": "t", "expires_in": 3600}) if self.login_status == 200 else (self.login_status, {"error": "denied"})
+            # a refused login is a 400 invalid_grant in GLPI 11.0.13
+            return (200, {"access_token": f"t{self.token_n}", "expires_in": 3600}) if self.login_status == 200 else (self.login_status, {"error": "invalid_grant"})
+        if self.headers.get("Authorization") != f"Bearer t{self.token_n}":
+            return 400, {"status": "ERROR_INVALID_PARAMETER", "title": "Invalid OAuth token"}
         if path == "/Assistance/Ticket" and method == "POST":
             if self.refuse_create:
                 return 400, {"title": "Bad request"}
@@ -120,11 +134,14 @@ class FakeGlpi(Server):
             return 200, self.view(t)
         if tail == "/TeamMember":
             return self.team(method, t, body)
-        if tail == "/Timeline/Followup":
+        if tail in ("/Timeline/Followup", "/Timeline"):
             if method == "POST":
-                t["followups"].append(body)
-                return 201, {"id": len(t["followups"])}
-            return 200, t["followups"]
+                self.write(t, body["content"], body["is_private"], self.author)
+                return 201, {"id": len(t["followups"]), "href": f"/Assistance/Ticket/{t['id']}/Timeline/Followup/{len(t['followups'])}"}
+            # GLPI 11.0.13: each entry is {"type", "item": {..., "user": {"id", "name"}}}, in time order
+            return 200, [{"type": "Followup", "item": {"id": n, "itemtype": "Ticket", "items_id": t["id"], "content": f["content"],
+                                                        "is_private": f["is_private"], "user": {"id": f["user_id"], "name": f["user"]}}}
+                         for n, f in enumerate(t["followups"], 1)]
         if tail == "/Timeline/Solution" and method == "POST":
             t["solutions"].append(body)
             t["status"] = {"id": 5}
@@ -134,8 +151,10 @@ class FakeGlpi(Server):
     def team(self, method, t, body):
         member = {"type": body["type"], "id": body["id"], "role": body["role"]} if body else None
         if method == "GET":
-            return 200, t["team"]
+            return 200, [dict(m, name="x", href="/x") for m in t["team"]]
         if method == "POST":
+            if any((m["type"], m["id"]) == (member["type"], member["id"]) for m in t["team"]):
+                return 400, {"status": "ERROR_INVALID_PARAMETER"}     # GLPI refuses a member twice
             t["team"].append(member)
             t["status"] = {"id": 2}
         else:
