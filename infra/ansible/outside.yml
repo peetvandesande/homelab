@@ -74,9 +74,10 @@
           # Postfix's, Dovecot's and PostfixAdmin's accounts and aliases.
           - name: mariadb.sql
             command: mariadb-dump --single-transaction --routines --triggers --events --all-databases
+          # By project, as the first move (wordpress/CLAUDE.md) renames its compose file.
           - name: wordpress.sql
             command: >-
-              docker compose -f /opt/wordpress-sogode/docker-compose.yml exec -T db
+              docker compose -p wordpress-sogode exec -T db
               sh -c 'MYSQL_PWD="$MARIADB_PASSWORD" exec mariadb-dump -u"$MARIADB_USER"
               --single-transaction --no-tablespaces "$MARIADB_DATABASE"'
           - name: roundcube.sql
