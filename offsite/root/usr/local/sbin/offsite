@@ -18,6 +18,7 @@ import hashlib
 import json
 import os
 import random
+import re
 import shutil
 import subprocess
 import sys
@@ -61,6 +62,9 @@ def load_env():
             key, _, value = line.partition("=")
             env[key.strip()] = value.strip().strip("'\"")
     env["RESTIC_CACHE_DIR"] = CACHE
+    if not re.fullmatch(r"s3:https?://[^/]+/[^/]+/?", env.get("RESTIC_REPOSITORY", "")):
+        die("RESTIC_REPOSITORY must be a full address: "
+            "s3:https://<location>.your-objectstorage.com/<bucket>")
     return env
 
 
@@ -160,6 +164,18 @@ def add_md5(request, **_):
     request.headers["Content-MD5"] = base64.b64encode(hashlib.md5(body).digest()).decode()
 
 
+def wait_until_steady(visible, tries=60, pause=2):
+    """A new bucket reaches Hetzner's servers one by one, and a request can land on one
+    that does not know it yet, so wait for several good answers in a row."""
+    row = 0
+    for _ in range(tries):
+        row = row + 1 if visible() else 0
+        if row == 5:
+            return
+        time.sleep(pause)
+    die("the new bucket is still not visible everywhere; run this again in a few minutes")
+
+
 def prepare_bucket(client, bucket):
     """Makes the bucket if missing. One without Object Lock is refused, not used."""
     from botocore.exceptions import ClientError
@@ -176,6 +192,14 @@ def prepare_bucket(client, bucket):
             Bucket=bucket, ObjectLockEnabledForBucket=True,
             CreateBucketConfiguration={"LocationConstraint": client.meta.region_name})
         log(f"created bucket {bucket}")
+
+        def visible():
+            try:
+                client.head_bucket(Bucket=bucket)
+            except ClientError:
+                return False
+            return True
+        wait_until_steady(visible)
 
     try:
         lock = client.get_object_lock_configuration(Bucket=bucket)["ObjectLockConfiguration"]

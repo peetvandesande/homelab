@@ -19,7 +19,8 @@ XWiki is left out for now, by choice. Everything else is rebuilt from this repo.
 ruby faces the internet, and whoever holds a repository's key and password can read
 all of it. So ruby has a separate repository, and shares nothing with the four lab
 hosts: its own bucket, password and key, in a **Hetzner project of its own**, because
-a key opens every bucket in its project. The secrets are `offsite-ruby/*`.
+a key opens every bucket in its project. It is in Nuremberg (`nbg1`), as Helsinki had no
+room for new buckets in December 2026. The secrets are `offsite-ruby/*`.
 
 - Installed by `infra/ansible/outside.yml`, which also says what is backed up.
 - It starts at 01:00 UTC, to be done before ruby's reboot window at 04:30 Paris time.
@@ -35,7 +36,8 @@ a key opens every bucket in its project. The secrets are `offsite-ruby/*`.
   "Security reboots").
 
 **Setting it up**, once: in the Hetzner console make a new project, and an S3 key in
-it. Make no bucket there. Fill in `homelab-private/offsite-ruby/secrets.env`, run
+it. Make no bucket there. Fill in `homelab-private/offsite-ruby/secrets.env`, with
+`RESTIC_REPOSITORY` as `s3:https://nbg1.your-objectstorage.com/<bucket>`, run
 `infra/scripts/vault.py import` for the four keys, then `outside.yml --limit ruby`.
 
 ## Working on this
