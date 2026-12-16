@@ -1,4 +1,5 @@
-# Backups from lenora to sally (homelab/sally). sally is powered off for most of
+# Backups from lenora to sally (homelab/sally), and how old OVH's backups of ruby
+# and jennie are (homelab/apt). sally is powered off for most of
 # the day, so anything that has to notice a missed backup comes from lenora, and
 # sally's own figures are read over the last two days. Managed from homelab/grafana.
 apiVersion: 1
@@ -31,6 +32,57 @@ groups:
             model:
               editorMode: code
               expr: 'time() - homelab_backup_last_success_timestamp_seconds'
+              instant: true
+              intervalMs: 1000
+              maxDataPoints: 43200
+              refId: A
+          - refId: B
+            relativeTimeRange:
+              from: 600
+              to: 0
+            datasourceUid: __expr__
+            model:
+              type: threshold
+              expression: A
+              refId: B
+              datasource:
+                type: __expr__
+                uid: __expr__
+              conditions:
+                - type: query
+                  operator:
+                    type: and
+                  query:
+                    params: [B]
+                  reducer:
+                    type: last
+                    params: []
+                  evaluator:
+                    type: gt
+                    params: [129600]
+      # The age is kept in a file that outlives a failed request, so a fault shows as age.
+      - uid: ovh-backup-stale
+        title: "OVH has no recent backup of a server"
+        condition: B
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: "OVH's newest backup of {{ $labels.instance }} is over 36h old"
+          description: >-
+            OVH takes it nightly. ruby and jennie ask OVH every 6 hours (homelab-ovh-backups.timer) and keep the last answer when OVH cannot be asked, so first see whether asking works: journalctl -u homelab-ovh-backups on the server. If it does, look at Automated backup for that VPS in the OVH console. A value of decades means OVH holds none at all.
+        noDataState: OK
+        execErrState: Alerting
+        isPaused: false
+        data:
+          - refId: A
+            relativeTimeRange:
+              from: 600
+              to: 0
+            datasourceUid: "@@PROM_DS_UID@@"
+            model:
+              editorMode: code
+              expr: 'time() - homelab_ovh_backup_last_timestamp_seconds'
               instant: true
               intervalMs: 1000
               maxDataPoints: 43200

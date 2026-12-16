@@ -106,7 +106,7 @@ RULE_UIDS=(
   disk-low host-down mailcow-container-down memory-low service-target-down
   systemd-unit-activating systemd-unit-failed textfile-collector-error
   # backup.yaml
-  backup-restore-test-stale backup-stale sally-certificate-expiring
+  backup-restore-test-stale backup-stale ovh-backup-stale sally-certificate-expiring
   sally-pool-unhealthy sally-tasks-failed sally-on-too-long
   # offsite.yaml
   offsite-backup-large-change offsite-backup-stale offsite-lock-expiring

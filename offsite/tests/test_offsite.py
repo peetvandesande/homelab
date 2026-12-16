@@ -2,8 +2,12 @@
 import datetime as dt
 import importlib.machinery
 import importlib.util
+import json
 import pathlib
+import tempfile
+import types
 import unittest
+from unittest import mock
 
 SCRIPT = pathlib.Path(__file__).resolve().parents[1] / "root/usr/local/sbin/offsite"
 loader = importlib.machinery.SourceFileLoader("offsite", str(SCRIPT))
@@ -57,6 +61,66 @@ class Maintain(unittest.TestCase):
         self.assertEqual(calls, ["unlock", "forget", "prune"])
 
 
+class Backup(unittest.TestCase):
+    def run_backup(self, *codes):
+        """Runs cmd_backup with restic answering the file backup with codes, in turn."""
+        codes, calls = list(codes), []
+
+        def restic(_env, *args, **_):
+            if args[0] == "snapshots":
+                return types.SimpleNamespace(returncode=0, stdout="[]")
+            calls.append(args)
+            summary = {"message_type": "summary", "data_added": 1, "files_new": 1, "files_changed": 0,
+                       "files_unmodified": 0, "total_bytes_processed": 1}
+            return types.SimpleNamespace(returncode=codes.pop(0), stdout=json.dumps(summary))
+        with tempfile.TemporaryDirectory() as d:
+            job = pathlib.Path(d, "job.json")
+            job.write_text(json.dumps({"paths": ["/"], "excludes": ["/tmp"]}))
+            with mock.patch.multiple(offsite, JOB=job, restic=restic, publish=mock.DEFAULT) as m:
+                try:
+                    offsite.cmd_backup({}, None)
+                finally:
+                    self.published = m["publish"].called
+        return calls
+
+    def test_a_file_that_moved_is_retried_once(self):
+        self.assertEqual(len(self.run_backup(3, 0)), 2)
+        self.assertTrue(self.published)
+
+    def test_still_unreadable_is_a_failure(self):
+        with self.assertRaises(SystemExit):
+            self.run_backup(3, 3)
+        self.assertFalse(self.published)
+
+    def test_other_failures_are_not_retried(self):
+        with self.assertRaises(SystemExit):
+            self.run_backup(1)
+
+
+class Prepare(unittest.TestCase):
+    def prepare(self, code):
+        calls = []
+
+        def restic(_env, *args, **_):
+            calls.append(args[0])
+            return types.SimpleNamespace(returncode=code if args[0] == "cat" else 0)
+        with mock.patch.multiple(offsite, restic=restic, prepare_bucket=mock.DEFAULT,
+                                 s3_client=lambda _env: (None, "b")):
+            offsite.cmd_prepare({}, None)
+        return calls
+
+    def test_makes_a_repository_only_when_there_is_none(self):
+        self.assertEqual(self.prepare(10), ["cat", "init"])
+        self.assertEqual(self.prepare(0), ["cat"])
+        with self.assertRaises(SystemExit):
+            self.prepare(12)  # wrong password
+
+
+class Grouping(unittest.TestCase):
+    def test_each_dump_is_kept_on_its_own(self):
+        self.assertIn("paths", offsite.GROUP_BY.split(","))
+
+
 class RenewLocks(unittest.TestCase):
     def test_renews_only_current_versions_running_short(self):
         bucket = FakeBucket([
@@ -101,12 +165,12 @@ class Timestamps(unittest.TestCase):
 
 class DumpComplete(unittest.TestCase):
     def test_postgres_and_mariadb(self):
-        self.assertTrue(offsite.dump_complete("forgejo", "...\n-- PostgreSQL database dump complete\n\n"))
-        self.assertTrue(offsite.dump_complete("glpi", "...\n-- Dump completed on 2026-11-13  3:30:01\n"))
+        self.assertTrue(offsite.dump_complete("...\n-- PostgreSQL database dump complete\n\n"))
+        self.assertTrue(offsite.dump_complete("...\n-- Dump completed on 2026-11-13  3:30:01\n"))
 
     def test_truncated(self):
-        self.assertFalse(offsite.dump_complete("glpi", "INSERT INTO `glpi_tickets` VALUES (1,"))
-        self.assertFalse(offsite.dump_complete("moby", "COPY public.oc_filecache"))
+        self.assertFalse(offsite.dump_complete("INSERT INTO `glpi_tickets` VALUES (1,"))
+        self.assertFalse(offsite.dump_complete("COPY public.oc_filecache"))
 
 
 if __name__ == "__main__":

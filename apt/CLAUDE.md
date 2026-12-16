@@ -136,7 +136,10 @@ jennie 05:10 – and reboots only if:
 3. **A backup has succeeded:** on lenora every guest's within six hours and no
    `vzdump` running; on ruby and jennie an OVH automated backup under 26 hours
    old, read with a read-only API key (`ovh/` in Bitwarden). Without the key
-   the check refuses and says so.
+   the check refuses and says so. The same key publishes those backups' age and
+   number every six hours (`homelab-ovh-backups.timer`), for the
+   `ovh-backup-stale` alert: the condition above is only looked at on a night
+   that needs a reboot.
 4. **On jennie, ruby answers** SMTP and HTTPS, asked of jennie's own blackbox
    exporter, so the two are never down together.
 

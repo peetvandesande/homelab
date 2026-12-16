@@ -5,6 +5,8 @@
 #   ansible-playbook offsite.yml --check --diff
 #   ansible-playbook offsite.yml
 #
+# ruby has a repository of its own and is in outside.yml.
+#
 # A new restic repository is initialised once, by hand, before the first backup:
 # offsite/CLAUDE.md, "First run".
 - name: Lexie, the photos and videos, and the maintenance
@@ -14,6 +16,7 @@
     - role: offsite
       vars:
         offsite_maintainer: true
+        offsite_test_hosts: [forgejo, moby, glpi]
         offsite_paths:
           - /home/shared/pictures
           - /home/shared/Giulia

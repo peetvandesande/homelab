@@ -351,10 +351,17 @@ def backup_section(prom):
             issue(f"off-site backup: {host} last succeeded {age:.0f} h ago")
     for expr, label in (("offsite_maintain_last_success_timestamp_seconds", "off-site: lock renewal"),
                         ("offsite_test_last_success_timestamp_seconds", "off-site: restore test")):
-        for _, v in prom.q(expr, now=True):
-            rows.append([label, f"{(now - v) / 86400:.0f} days ago"])
-    for _, v in prom.q("max(offsite_bucket_stored_bytes)", now=True):
-        before = prom.q("max(offsite_bucket_stored_bytes)", at=prom.at - 7 * 86400)
+        for m, v in prom.q(expr, now=True):
+            host = m.get("instance", "?").split(":")[0].removesuffix(".home")
+            rows.append([f"{label}, {host}", f"{(now - v) / 86400:.0f} days ago"])
+    for m, v in prom.q("homelab_ovh_backup_last_timestamp_seconds", now=True):
+        host = m.get("instance", "?").split(":")[0].removesuffix(".home")
+        age = (now - v) / 3600
+        rows.append([f"OVH: {host}", f"{age:.0f} h ago"])
+        if age > 36:
+            issue(f"OVH's backup of {host} is {age:.0f} h old")
+    for _, v in prom.q("sum(offsite_bucket_stored_bytes)", now=True):
+        before = prom.q("sum(offsite_bucket_stored_bytes)", at=prom.at - 7 * 86400)
         b = before[0][1] if before else 0
         rows.append(["off-site: stored", f"{human(v)} {change(v, b)}".strip()])
         note(f"Off-site storage: {human(v)} of the 1 TB included ({change(v, b) or 'no earlier figure'} on last week).")
