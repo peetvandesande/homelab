@@ -1,0 +1,10 @@
+[Unit]
+Description=Publish how old OVH's backups of this server are
+Documentation=file:///usr/local/sbin/homelab-security-reboot
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+EnvironmentFile=/etc/homelab/security-reboot.env
+ExecStart=/usr/local/sbin/homelab-security-reboot backups

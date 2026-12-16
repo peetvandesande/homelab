@@ -10,7 +10,33 @@ and sally together, and malware in the lab. Task 19 in `infra/README.md`.
 | forgejo | a `pg_dump`, then `/var/lib/forgejo` and `/etc/forgejo` | under 40 MB |
 | glpi | a `mariadb-dump`, then `/var/lib/glpi`, `/etc/glpi` and `/etc/glpi-homelab` | new, November 2026 |
 
+| ruby | four database dumps, then the whole disk but for what can be fetched again | new, December 2026; not yet measured |
+
 XWiki is left out for now, by choice. Everything else is rebuilt from this repo.
+
+## ruby has its own
+
+ruby faces the internet, and whoever holds a repository's key and password can read
+all of it. So ruby has a separate repository, and shares nothing with the four lab
+hosts: its own bucket, password and key, in a **Hetzner project of its own**, because
+a key opens every bucket in its project. The secrets are `offsite-ruby/*`.
+
+- Installed by `infra/ansible/outside.yml`, which also says what is backed up.
+- It starts at 01:00 UTC, to be done before ruby's reboot window at 04:30 Paris time.
+- ruby maintains and tests its own repository, at the same times as lexie does the
+  lab's. Object Lock is what stops a ruby that has been taken over from deleting it.
+- The role makes the bucket and the repository (`offsite prepare`), and refuses a
+  bucket without Object Lock.
+- The paths are `/` with exclusions, not a list, so something new on ruby is in by
+  default. **A new database needs a dump** in `outside.yml`, and its raw files
+  excluded: copied while it runs, they may not start again.
+- OVH's nightly snapshots stay the quick way to bring back the whole server, and the
+  only backup jennie has. They are watched by `ovh-backup-stale` (`apt/CLAUDE.md`,
+  "Security reboots").
+
+**Setting it up**, once: in the Hetzner console make a new project, and an S3 key in
+it. Make no bucket there. Fill in `homelab-private/offsite-ruby/secrets.env`, run
+`infra/scripts/vault.py import` for the four keys, then `outside.yml --limit ruby`.
 
 ## Working on this
 
@@ -24,15 +50,18 @@ One script, `/usr/local/sbin/offsite`, does everything:
 
 | Command | Where, when | Does |
 |---|---|---|
-| `backup` | all four, nightly 03:30-04:00 UTC | the dumps, then the paths |
-| `maintain` | lexie, Sundays 07:00 UTC | clear stale restic locks, forget, prune without repacking, renew the locks, measure the bucket |
-| `test` | lexie, first Sunday 09:00 UTC | read 5 GB of packs, restore the three dumps and 20 of lexie's files and compare them |
+| `prepare` | ruby, on each deploy | make the bucket and repository if missing, and check Object Lock |
+| `backup` | the four lab hosts, nightly 03:30-04:00 UTC; ruby 01:00-01:30 | the dumps, then the paths |
+| `maintain` | lexie and ruby, Sundays 07:00 UTC | clear stale restic locks, forget, prune without repacking, renew the locks, measure the bucket |
+| `test` | lexie and ruby, first Sunday 09:00 UTC | read 5 GB of packs, restore the repository's dumps and 20 of the host's own files and compare them |
 | `undelete --since T` | by a person | see "After a deletion" |
 
 Each writes `offsite_*.prom` into the textfile collector. `journalctl -u
 offsite-backup` (or `-maintain`, `-test`) on the host says what happened.
 
 ## The bucket
+
+This is the lab's. ruby's is set up the same way, by `offsite prepare`.
 
 `hel1.your-objectstorage.com`, bucket and keys in Bitwarden as
 `offsite/RESTIC_REPOSITORY`, `offsite/RESTIC_PASSWORD`, `offsite/AWS_ACCESS_KEY_ID`
@@ -78,7 +107,8 @@ the lab.
 
 ## First run
 
-After `offsite.yml` has run, once, on lexie:
+For the lab's repository only; ruby's is made by the role. After `offsite.yml` has
+run, once, on lexie:
 
 ```
 set -a; . /etc/offsite/offsite.env; set +a
@@ -92,7 +122,8 @@ rules treat NoData as alerting.
 
 ## Restoring
 
-From any machine with restic and the four secrets:
+From any machine with restic and the four secrets – `offsite/*`, or `offsite-ruby/*`
+for ruby, whose host name in restic is `vps-5ca50660`:
 
 ```
 restic snapshots                                   # --host lexie|moby|forgejo|glpi
@@ -105,11 +136,17 @@ nothing extra. After restoring Nextcloud's files, load the dump and run
 `occ files:scan --all`: the dump is taken before the files, so a file newer
 than it is otherwise invisible.
 
+ruby's dumps are `mariadb.sql` (every database of its own MariaDB, accounts included),
+`wordpress.sql`, `roundcube.sql` and `cal.sql`. To rebuild it on a new server: restore
+`/etc`, `/opt`, `/usr/local`, `/home`, `/root`, `/var` and `/srv` over a fresh Debian
+with the same packages, start the databases empty, load the dumps, then start the
+rest. `cal.sql` is only readable with `/opt/cal/.env`, which is in the files.
+
 ## After a deletion
 
 Malware with the key can make the repository look empty by writing delete
-markers. The versions beneath stay locked. Stop the timers on all four hosts
-first, so nothing writes over the evidence, then:
+markers. The versions beneath stay locked. Stop the timers on every host
+that uses the repository first, so nothing writes over the evidence, then:
 
 ```
 offsite undelete --since 2026-11-10T00:00     # dry run: counts the markers
@@ -135,6 +172,8 @@ As given by Hetzner on 10 November 2026, excluding VAT:
 
 - The included amounts are pooled over the month, not per hour.
 - Every object is billed as at least 64 kB.
+- The base price is per account, so ruby's project adds none, and the included
+  amounts are shared by both buckets.
 - Hetzner's own limits per bucket: 750 requests/s, 10 Gbit/s and 256 parallel
   sessions per source IP.
 
@@ -142,8 +181,8 @@ As given by Hetzner on 10 November 2026, excluding VAT:
 
 1. **Uploads are not throttled for cost.** Ingress is free. If a cap is ever
    needed it is to spare the home uplink, and is set from a measurement.
-2. **Routine downloads are a fixed size, not a share**: the monthly `test`
-   reads 5 GB of packs plus three dumps and 20 files, well under 1% of what is
+2. **Routine downloads are a fixed size, not a share**: each monthly `test`
+   reads 5 GB of packs plus the dumps and 20 files, well under 1% of what is
    included, and cannot grow with the repository.
 3. **A restore by a person is never throttled.** Restoring everything is inside
    the included egress; a slower restore saves nothing.
@@ -152,8 +191,9 @@ As given by Hetzner on 10 November 2026, excluding VAT:
    anyway, so it costs egress and saves no storage.
 5. **Keep restic's default pack size** (16 MiB). Smaller packs mean more
    objects, and anything under 64 kB is billed as 64 kB.
-6. **Alert at 80% of the included storage**, measured by `maintain` over every
-   version, since locked versions are billed until their lock expires. Egress is
-   not measured – Hetzner exposes no figure – and is bounded by 2 and 3 instead.
+6. **Alert at 80% of the included storage**, both buckets together, measured by
+   `maintain` over every version, since locked versions are billed until their
+   lock expires. Egress is not measured – Hetzner exposes no figure – and is
+   bounded by 2 and 3 instead.
 
 At about 50 GB plus 90 days of locked versions, this stays inside the €6.49 base.

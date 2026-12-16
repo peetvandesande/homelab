@@ -36,6 +36,56 @@
     # Debian security updates, unattended, as on the fleet, and a reboot for one
     # only under homelab/apt's "Security reboots".
     - apt_security
+    # ruby's off-site copy (offsite/), in a bucket and Hetzner project of its own:
+    # with the lab's key, whoever took ruby could read the lab's backups. The whole
+    # disk but for what can be fetched again, so mail and sites are in wherever they
+    # live. A database that runs is dumped, and its raw files are left out.
+    - role: offsite
+      when: inventory_hostname == 'ruby'
+      tags: offsite
+      vars:
+        offsite_secrets_dir: offsite-ruby
+        offsite_prepare: true
+        offsite_maintainer: true
+        # Done before the 04:30 Paris reboot window (roles/apt_security), summer too.
+        offsite_backup_at: "*-*-* 01:00 UTC"
+        offsite_paths: [/]
+        offsite_excludes:
+          - /usr/*
+          - "!/usr/local"
+          - /boot
+          - /swap*
+          - /tmp/*
+          - /var/tmp/*
+          - /var/cache/*
+          - /var/log/*
+          - /var/spool/postfix/*
+          - /var/lib/apt/*
+          - /var/lib/containerd/*
+          - /var/lib/mysql/*
+          - /var/lib/docker/*
+          - "!/var/lib/docker/volumes"
+          - /var/lib/docker/volumes/cal_db
+          - /var/lib/docker/volumes/roundcube_db
+          - /var/lib/docker/volumes/wordpress-sogode_db-data
+          - /root/.cache
+          - /home/*/.cache
+        offsite_dumps:
+          # Postfix's, Dovecot's and PostfixAdmin's accounts and aliases.
+          - name: mariadb.sql
+            command: mariadb-dump --single-transaction --routines --triggers --events --all-databases
+          - name: wordpress.sql
+            command: >-
+              docker compose -f /opt/wordpress-sogode/docker-compose.yml exec -T db
+              sh -c 'MYSQL_PWD="$MARIADB_PASSWORD" exec mariadb-dump -u"$MARIADB_USER"
+              --single-transaction --no-tablespaces "$MARIADB_DATABASE"'
+          - name: roundcube.sql
+            command: >-
+              docker compose -f /opt/roundcube/compose.yaml exec -T db
+              sh -c 'MYSQL_PWD="$MARIADB_ROOT_PASSWORD" exec mariadb-dump -uroot
+              --single-transaction --routines --triggers roundcube'
+          - name: cal.sql
+            command: docker compose -f /opt/cal/compose.yaml exec -T db pg_dump -U cal cal
     # The GLPI agent, as on the fleet: inventory to glpi.home over the tunnels.
     - glpi_agent
     # The public keys of the owner's computers, from shared/sshkeys.pub. Login is

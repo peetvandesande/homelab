@@ -17,7 +17,7 @@ groups:
         annotations:
           summary: "{{ $labels.instance }} has not copied off-site in over 48h"
           description: >-
-            offsite-backup runs nightly on lexie, moby, forgejo and glpi (offsite/CLAUDE.md). journalctl -u offsite-backup on the host. NoData means the host has never published a result.
+            offsite-backup runs nightly on lexie, moby, forgejo, glpi and ruby (offsite/CLAUDE.md). journalctl -u offsite-backup on the host. NoData means the host has never published a result.
         noDataState: Alerting
         execErrState: Alerting
         isPaused: false
@@ -118,7 +118,7 @@ groups:
         annotations:
           summary: "offsite-maintain has not succeeded in over 9 days"
           description: >-
-            It runs on lexie on Sundays and renews the Object Lock on every current file; without it the oldest files become deletable. journalctl -u offsite-maintain on lexie.
+            It runs on Sundays on lexie, and on ruby for its own bucket, and renews the Object Lock on every current file; without it the oldest files become deletable. journalctl -u offsite-maintain on {{ $labels.instance }}.
         noDataState: Alerting
         execErrState: Alerting
         isPaused: false
@@ -168,7 +168,7 @@ groups:
         annotations:
           summary: "A current file in the off-site bucket is locked for under 60 more days"
           description: >-
-            offsite-maintain renews every current file to 90 days whenever under 80 remain, so this means renewal is failing or being refused. journalctl -u offsite-maintain on lexie.
+            offsite-maintain renews every current file to 90 days whenever under 80 remain, so this means renewal is failing or being refused. journalctl -u offsite-maintain on {{ $labels.instance }}.
         noDataState: OK
         # A failed query is not a measurement: an unreachable Prometheus must alert as that, via its own rules, not under this title.
         execErrState: OK
@@ -219,7 +219,7 @@ groups:
         annotations:
           summary: "The off-site copy has not been proven restorable in over 40 days"
           description: >-
-            offsite-test runs on lexie on the first Sunday of the month. journalctl -u offsite-test on lexie.
+            offsite-test runs on lexie and ruby on the first Sunday of the month. journalctl -u offsite-test on {{ $labels.instance }}.
         noDataState: Alerting
         execErrState: Alerting
         isPaused: false
@@ -267,7 +267,7 @@ groups:
         labels:
           severity: warning
         annotations:
-          summary: "The off-site bucket holds over 80% of the 1 TB included in the base price"
+          summary: "The off-site buckets together hold over 80% of the 1 TB included in the base price"
           description: >-
             Beyond 1 TB Hetzner bills extra storage (offsite/CLAUDE.md, "Pricing"). Locked versions count until their lock expires. Measured weekly by offsite-maintain.
         noDataState: OK
@@ -282,7 +282,7 @@ groups:
             datasourceUid: "@@PROM_DS_UID@@"
             model:
               editorMode: code
-              expr: 'offsite_bucket_stored_bytes'
+              expr: 'sum(offsite_bucket_stored_bytes)'
               instant: true
               intervalMs: 1000
               maxDataPoints: 43200
