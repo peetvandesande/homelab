@@ -11,6 +11,18 @@
     mode: "0644"
   notify: Restart Postfix
 
+# Before master.cf, which names them: mail to GLPI's helpdesk address is taken
+# from the lab and the VPN only (homelab/glpi).
+- name: Install who may mail the helpdesk
+  ansible.builtin.copy:
+    src: "{{ outside_host_repo }}/glpi/ruby/etc/postfix/{{ item }}"
+    dest: "/etc/postfix/{{ item }}"
+    owner: root
+    group: root
+    mode: "0644"
+  loop: [helpdesk_clients.cidr, helpdesk_recipients]
+  notify: Restart Postfix
+
 - name: Install Postfix's services
   ansible.builtin.copy:
     src: "{{ outside_host_repo }}/wireguard/ruby/services/etc/postfix/master.cf"
