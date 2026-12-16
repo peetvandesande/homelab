@@ -695,6 +695,7 @@ class Http(Base):
     def setUp(self):
         super().setUp()
         self.workers = sd.Workers(self.d)
+        self.workers.IDLE = 0.05
         sd.Handler.desk, sd.Handler.workers, sd.Handler.token = self.d, self.workers, b"secret"
         self.httpd = ThreadingHTTPServer(("127.0.0.1", 0), sd.Handler)
         threading.Thread(target=lambda: self.httpd.serve_forever(poll_interval=0.01), daemon=True).start()
@@ -714,11 +715,13 @@ class Http(Base):
             error.close()
             return error.code, None
 
-    def until(self, condition):
-        for _ in range(150):
+    def until(self, condition, tick=0):
+        """Wait for the threads; `tick` moves the fake clock too, as real time would."""
+        for _ in range(300):
             if condition():
                 return
-            threading.Event().wait(0.1)
+            self.w.clock.advance(tick)
+            threading.Event().wait(0.05)
 
     def test_the_token_is_required_everywhere(self):
         self.assertEqual(self.call("/alert", {"alerts": []}, token="wrong")[0], 401)
@@ -741,8 +744,7 @@ class Http(Base):
         self.w.anthropic.say()
         self.call("/alert", {"alerts": [alert(name="x.service")]})
         self.until(lambda: self.w.ticket() is not None)
-        self.w.clock.advance(200)
-        self.until(lambda: self.w.stage() == "l3")
+        self.until(lambda: self.w.stage() == "l3", tick=6)
         self.assertEqual(self.w.stage(), "l3")
 
 

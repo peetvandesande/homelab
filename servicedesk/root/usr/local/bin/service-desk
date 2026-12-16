@@ -944,7 +944,7 @@ class Desk:
         return self.ticket(t["id"])
 
     def defer(self, t):
-        self.update(t["id"], next_try=self.clock() + 30)
+        self.update(t["id"], next_try=self.clock() + 5)
 
     def run_rule(self, t, rule, host, unit, line):
         """Ask the engine to run a rule. A runbook runs once per ticket. Moves the ticket on."""
@@ -1186,6 +1186,8 @@ class Desk:
 class Workers:
     """Intake and the two lines each in a thread, so a ten-minute investigation never holds line 1."""
 
+    IDLE = 2   # seconds a worker sleeps when it found nothing to do
+
     def __init__(self, desk):
         self.desk, self.stop = desk, threading.Event()
         self.threads = [threading.Thread(target=self.loop, args=(name, fn), daemon=True, name=name)
@@ -1216,7 +1218,7 @@ class Workers:
                 log(f"{name} pass failed: {one_line(error)}")
                 busy = False
             if not busy:
-                self.stop.wait(2)
+                self.stop.wait(self.IDLE)
 
 
 class Handler(BaseHTTPRequestHandler):
