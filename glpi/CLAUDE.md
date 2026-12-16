@@ -19,7 +19,8 @@ is the mailbox `helpdesk@itsm.sogode.com` on ruby.
 ```
 /opt/glpi/glpi-<version>/        each release, root-owned; current -> the one in use
 /etc/glpi/                       config_db.php, glpicrypt.key, local_define.php
-/etc/glpi-homelab/               the passwords the role generates; applied-settings hashes
+/etc/glpi-homelab/               generated passwords, OAuth client secrets, service-desk.json, applied-settings hashes
+/var/backups/glpi/               the database as it was before the service desk change
 /var/lib/glpi/files/             documents, sessions, cache (GLPI_VAR_DIR)
 /var/lib/glpi/marketplace/       plugins (GLPI_MARKETPLACE_DIR)
 /var/log/glpi/                   GLPI's own logs
@@ -46,14 +47,17 @@ like tickets, and are backed up with them.
 
 **Inventory** is GLPI's native one, at `/front/inventory.php`: every enrolled
 host's agent posts there daily (`glpi-agent/CLAUDE.md`). The role owns
-`enabled_inventory` (`glpi_inventory_settings`); the rest of Administration >
+`enabled_inventory` (`glpi_checked_settings`); the rest of Administration >
 Inventory is the UI's.
 
-**Configuration through the UI is fine** for everything the role does not set:
-it owns the settings in `glpi_settings` (URL, API, notification addresses,
-SMTP) and the one mail collector in `glpi_collector`, and leaves the rest of
-GLPI alone. A change made in the UI to one of those is overwritten only when the
-role's own values change – see invariant 4.
+**Configuration through the UI is fine** for everything the role does not set.
+It owns the settings in `glpi_settings` (URL, notification addresses, SMTP), the
+ones it reads back and corrects in `glpi_checked_settings` (inventory and the
+APIs – a change in the UI to those is undone on the next run), the one mail
+collector, and the service desk objects below. A change made in the UI to a hashed
+setting or the collector is overwritten only when the role's own values change –
+see invariant 4 – and an object the role lists is put back as the list says it
+is, field by field, though anything it does not name is left alone.
 
 **Console:** `runuser -u www-data -- php /opt/glpi/current/bin/console` on glpi.
 Never as root: files it creates become unwritable to php-fpm.
@@ -72,21 +76,33 @@ Never as root: files it creates become unwritable to php-fpm.
    the default for `peet` and `homelab-automation`, or a login starts in the
    simple interface and the API lacks its rights.
 
-3. **The REST API answers this host only, for the role.** It is enabled, with
-   password login, because mail collectors have no console command: the role
-   writes the collector through it, as `homelab-automation`, a Super-Admin whose
-   password the role generates once into `/etc/glpi-homelab`, at
-   `https://127.0.0.1/apirest.php`. Two locks keep it local: nginx admits
-   `/apirest.php` however it is spelt from 127.0.0.1 and ::1 only, and GLPI's
-   only API client is "full access from localhost". It has to be HTTPS: GLPI's
-   session cookies are secure-only, and over plain HTTP the API answers 400. Do not add an API client or open the
-   path without replacing that account.
+3. **The high-level API (`/api.php`) answers this host and lexie only.** The
+   classic REST API is off – the owner turned it off in the UI on 20 November
+   2026, and the role now keeps it off (`enable_api` and
+   `enable_api_login_credentials` are 0, `enable_hlapi` 1). Everything the role
+   does through GLPI goes through `/api.php` as `homelab-automation`, a Super-Admin,
+   over `https://127.0.0.1`; the alert programs on lexie use it as `service-desk`
+   (below). Two locks, both required: nginx admits `/api.php` from 127.0.0.1, ::1
+   and lexie's two addresses only, and each OAuth client lists its own addresses
+   (`allowed_ips`, compared as exact strings – no clients with an empty list).
+   `/apirest.php` stays behind nginx for localhost alone. It has to be HTTPS:
+   GLPI's session cookies are secure-only. GLPI's own pages never call `/api.php`;
+   only its Swagger page (`/api.php/doc`) does, and so works from those hosts only.
 
-4. **The role's settings are applied by hash, not compared.** `config:set`
-   always writes, and the SMTP and IMAP passwords are stored encrypted, so they
-   cannot be read back to compare. The role keeps a hash of what it last
-   applied in `/etc/glpi-homelab/{settings,collector}.sha256` and applies again
-   only when its values change. Delete a hash file to force a reapply.
+   An API client needs a login, and GLPI can only make one in the UI or in PHP,
+   so `/opt/glpi/ensure.php` makes the two, with the password grant and the `api`
+   scope. It shows a secret once; the role stores it in
+   `/etc/glpi-homelab/oauth-<name>.json` and, if that file is lost, gives the
+   client a new secret. Add a client only by listing it in `glpi_oauth_clients`.
+
+4. **The role's secret-bearing settings are applied by hash, not compared.**
+   `config:set` always writes, and the SMTP and IMAP passwords are stored
+   encrypted, so they cannot be read back to compare. The role keeps a hash of
+   what it last applied in `/etc/glpi-homelab/{settings,collector}.sha256` and
+   applies again only when its values change. Delete a hash file to force a
+   reapply. The hash hides a change made in the UI, so settings with nothing
+   secret in them are not hashed: the role reads them back and corrects any that
+   differ (`glpi_checked_settings`).
 
 5. **`/etc/glpi/glpicrypt.key` is the key to every stored password.** Losing it
    loses the SMTP and mail collector passwords, and any LDAP or OAuth secrets
@@ -104,6 +120,49 @@ Never as root: files it creates become unwritable to php-fpm.
    domain `itsm.sogode.com` is ruby's: MX, SPF and DKIM are public records,
    checked by `shared/ruby-mail-domain.sh itsm.sogode.com helpdesk@itsm.sogode.com`
    on ruby.
+
+## The service desk
+
+GLPI is where alerts become tickets. A program on lexie opens and updates them
+through the high-level API as `service-desk`; the role only makes what it needs.
+All of it is declared in the role's vars and made through the API by
+`tasks/hl-ensure.yml` (look up by name, create what is missing, patch what
+differs), except what the API cannot reach, which `ensure.php` does: the profile's
+rights, the account's profile and groups, and the entity's autoclose.
+
+| | |
+|---|---|
+| Groups | `Line 1 – Triage`, `Line 2 – Investigation` (the `service-desk` account), `Line 3 – Owner` (`peet`) |
+| Profile `Service desk` | Central interface. Tickets: create, update (which is also solve), see all, assign; followups and tasks, public and private; computers, network equipment, appliances and software read-only; knowledge base read; put a service level on a ticket; **nothing** in setup or administration. |
+| Account `service-desk` | That profile alone and by default – GLPI's rules add Self-Service to every new account, and `ensure.php` takes it off. Password generated once into `/etc/glpi-homelab/service-desk-password`. |
+| Categories | `Alert` with ten children (Availability, Capacity, Certificates, Backups, DNS, Network, Security and patching, Monitoring, Mail, Application). The owner's own categories are not touched. |
+| Request type | `Monitoring` |
+| SLM `Lab` | Time to resolve: Critical 4 h, High 24 h, Medium 3 days, Low 14 days. The service desk may put one on a ticket (without that right the API accepts the field and ignores it). |
+| Entity | A solved ticket closes itself after 7 days. |
+
+`/etc/glpi-homelab/service-desk.json` (root, 0600) is what the lexie side reads:
+the URL, the client id and secret, the account's login, and the ids of the
+groups (`line1`..`line3`), the categories (by name, plus `category_alert`), the
+SLAs (by name), the request type and the owner's user. It is rewritten when an id
+changes, so it never needs reading from GLPI at run time.
+
+**Mail.** The owner is mailed only when a ticket is assigned to them or to
+`Line 3 – Owner`: the `New user in assignees` and `New group in assignees`
+notifications, whose recipients are the assignee and the members of the assigned
+group. That needs an address on the owner's account, which they set themselves in
+GLPI's preferences: this repository is public, so the role does not hold it.
+Without one GLPI mails them nothing. Every ticket event also had GLPI's
+"Administrator" as a recipient, which is `admin_email`, the helpdesk mailbox the
+collector reads: a copy of every new ticket, followup and solution landed there,
+and GLPI's own mail came back through the collector (it refuses it, but only
+after fetching it). The role deletes that recipient from the events in
+`glpi_admin_mail_events`; requesters and observers (the people who write in) are
+still told. The helpdesk mailbox therefore no longer sees notifications, only
+the mail people send it.
+
+**The API cannot link an asset to a ticket** (GLPI 11.0.13, API 2.3 has a schema
+for it, `Ticket_Item`, but no route), so a ticket names the host in its text and
+`external_id`, not in a link.
 
 ## The public side
 
