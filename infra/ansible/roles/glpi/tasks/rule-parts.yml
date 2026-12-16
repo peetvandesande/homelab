@@ -21,11 +21,15 @@
   vars:
     glpi_part_fields: "{{ ['criteria', 'condition', 'pattern'] if glpi_part == 'Criteria' else ['action_type', 'field', 'value'] }}"
     glpi_part_want_rows: "{{ glpi_ticket_rule['criteria' if glpi_part == 'Criteria' else 'actions'] }}"
-    glpi_part_want: "{{ glpi_part_want_rows | map('dict2items') | map('selectattr', 'key', 'in', glpi_part_fields) | map('items2dict') | map('to_json') | sort }}"
-    glpi_part_have: "{{ (glpi_part_found.json | default([])) | map('dict2items') | map('selectattr', 'key', 'in', glpi_part_fields) | map('items2dict') | map('to_json') | sort }}"
+    glpi_part_want: >-
+      {{ glpi_part_want_rows | map('dict2items') | map('selectattr', 'key', 'in', glpi_part_fields)
+         | map('items2dict') | map('to_json') | sort }}
+    glpi_part_have: >-
+      {{ (glpi_part_found.json | default([])) | map('dict2items') | map('selectattr', 'key', 'in', glpi_part_fields)
+         | map('items2dict') | map('to_json') | sort }}
   when: glpi_rule_id | int > 0
 
-- name: "Delete the rule's {{ glpi_part }} that differ"
+- name: "Delete what differs of the rule's {{ glpi_part }}"
   ansible.builtin.uri:
     url: "{{ glpi_api }}/Rule/Collection/Ticket/Rule/{{ glpi_rule_id }}/{{ glpi_part }}/{{ item.id }}"
     ca_path: /etc/homelab-tls/root_ca.crt
