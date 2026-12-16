@@ -1,4 +1,11 @@
 ---
+- name: Refuse to go on without the repository's secrets
+  ansible.builtin.assert:
+    that: offsite_secrets is search('(?m)^' ~ item ~ '=[^\s]')
+    fail_msg: "{{ item }} is empty in homelab-private/{{ offsite_secrets_dir }}/secrets.env - offsite/CLAUDE.md"
+    quiet: true
+  loop: [RESTIC_REPOSITORY, RESTIC_PASSWORD, AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY]
+
 - name: Install restic
   ansible.builtin.apt:
     name: "{{ ['restic'] + (['python3-boto3'] if offsite_maintainer else []) }}"
@@ -50,6 +57,36 @@
     - { path: etc/systemd/system/offsite-maintain.timer, mode: "0644" }
     - { path: etc/systemd/system/offsite-test.service, mode: "0644" }
     - { path: etc/systemd/system/offsite-test.timer, mode: "0644" }
+
+- name: Set this host's own time for the backup
+  when: offsite_backup_at | length > 0
+  block:
+    - name: Create the timer's drop-in directory
+      ansible.builtin.file:
+        path: /etc/systemd/system/offsite-backup.timer.d
+        state: directory
+        owner: root
+        group: root
+        mode: "0755"
+
+    # The empty line clears the timer's own time, which would otherwise stay.
+    - name: Install the time
+      ansible.builtin.copy:
+        content: |
+          [Timer]
+          OnCalendar=
+          OnCalendar={{ offsite_backup_at }}
+        dest: /etc/systemd/system/offsite-backup.timer.d/time.conf
+        owner: root
+        group: root
+        mode: "0644"
+
+# Refuses a bucket without Object Lock, so nothing is ever copied to one.
+- name: Make the bucket and the repository if they are missing
+  ansible.builtin.command: /usr/local/sbin/offsite prepare
+  when: offsite_prepare and not ansible_check_mode
+  register: offsite_prepared
+  changed_when: offsite_prepared.stdout is regex('(?m)^(created|set) ')
 
 - name: Run the nightly backup
   ansible.builtin.systemd_service:

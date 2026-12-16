@@ -6,6 +6,7 @@ and jennie, from /etc/homelab/security-reboot.env.
 
   homelab-security-reboot check    the nightly timer: reboot if every condition holds
   homelab-security-reboot verify   at boot: did everything come back?
+  homelab-security-reboot backups  every 6 hours on ruby and jennie: publish OVH's backups
 
 `check` reboots only when all of these hold, and records why in the action log
 before it acts (if it cannot, it does not reboot):
@@ -30,6 +31,7 @@ import os
 import re
 import subprocess
 import sys
+import tempfile
 import time
 import urllib.request
 import zoneinfo
@@ -41,6 +43,7 @@ PENDING = f"{STATE_DIR}/pending.json"
 REQUIRED = "/run/reboot-required"
 DPKG_LOGS = "/var/log/unattended-upgrades/unattended-upgrades-dpkg.log*"
 BACKUP_PROM = "/var/lib/node_exporter/textfile/backup.prom"
+OVH_PROM = "/var/lib/node_exporter/textfile/ovh_backup.prom"
 ACTION_LOG = "/usr/local/bin/action-log"
 ACTION = "reboot:security"
 PARIS = zoneinfo.ZoneInfo("Europe/Paris")
@@ -137,16 +140,41 @@ def ovh_get(path):
         return json.load(r)
 
 
+def ovh_backups():
+    """When each backup OVH can restore was taken."""
+    points = ovh_get(f"/vps/{CONF['OVH_SERVICE']}/automatedBackup/restorePoints?state=available")
+    return [datetime.datetime.fromisoformat(p).timestamp() for p in points]
+
+
 def check_ovh_backup(now, max_age=26 * 3600):
     try:
-        points = ovh_get(f"/vps/{CONF['OVH_SERVICE']}/automatedBackup/restorePoints?state=available")
+        points = ovh_backups()
     except Exception as e:
         raise Refused(f"could not ask OVH for its backups: {e}")
     if not points:
         raise Refused("OVH holds no automated backup")
-    newest = max(datetime.datetime.fromisoformat(p).timestamp() for p in points)
+    newest = max(points)
     if now - newest > max_age:
         raise Refused(f"OVH's newest backup is {(now - newest) / 3600:.0f} hours old")
+
+
+def publish_ovh_backups(prom=OVH_PROM):
+    """For the alert on a stale backup. If OVH cannot be asked, the last answer stays
+    and ages, so one failed request is not an alert and a lasting failure is."""
+    try:
+        points = ovh_backups()
+    except Exception as e:
+        log(f"could not ask OVH for its backups: {e}")
+        return 0 if os.path.exists(prom) else 1
+    metrics = {"homelab_ovh_backup_last_timestamp_seconds": int(max(points, default=0)),
+               "homelab_ovh_backup_oldest_timestamp_seconds": int(min(points, default=0)),
+               "homelab_ovh_backup_restore_points": len(points)}
+    fd, tmp = tempfile.mkstemp(dir=os.path.dirname(prom), prefix=".ovh_backup-")
+    with os.fdopen(fd, "w") as f:
+        f.writelines(f"# TYPE {k} gauge\n{k} {v}\n" for k, v in metrics.items())
+    os.chmod(tmp, 0o644)
+    os.replace(tmp, prom)
+    return 0
 
 
 # 4. The other server is up
@@ -260,4 +288,6 @@ if __name__ == "__main__":
         sys.exit(check())
     if cmd == "verify":
         sys.exit(verify())
+    if cmd == "backups":
+        sys.exit(publish_ovh_backups())
     sys.exit(__doc__)

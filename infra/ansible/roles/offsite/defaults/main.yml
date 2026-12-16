@@ -1,7 +1,17 @@
 ---
-# Set per host in offsite.yml.
+# Set per host in offsite.yml, and for ruby in outside.yml.
 offsite_paths: []
 offsite_excludes: []
 offsite_dumps: []
-# The one host that runs forget, prune, the lock renewal and the restore test.
+# The one host per repository that runs forget, prune, the lock renewal and the
+# restore test.
 offsite_maintainer: false
+# The hosts whose dumps the maintainer's restore test reads back; empty is itself.
+offsite_test_hosts: []
+# The directory of homelab-private that holds the repository's address, password
+# and bucket key. Hosts that share one can read each other's backups.
+offsite_secrets_dir: offsite
+# Make the bucket and the repository if they do not exist yet.
+offsite_prepare: false
+# When the nightly backup runs, in place of the timer's own 03:30 UTC.
+offsite_backup_at: ""

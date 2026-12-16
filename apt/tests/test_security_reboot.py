@@ -121,6 +121,27 @@ class OvhBackup(unittest.TestCase):
                 sr.check_ovh_backup(now)
 
 
+    def test_publish(self):
+        now = paris(4, 30)
+        points = [datetime.datetime.fromtimestamp(now - d * 86400, datetime.timezone.utc).isoformat()
+                  for d in (2, 1, 3)]
+        with tempfile.TemporaryDirectory() as d, mock.patch.dict(sr.CONF, {"OVH_SERVICE": "vps-x"}):
+            prom = pathlib.Path(d) / "ovh_backup.prom"
+            with mock.patch.object(sr, "ovh_get", side_effect=OSError("down")):
+                self.assertEqual(sr.publish_ovh_backups(str(prom)), 1)  # never yet answered
+            with mock.patch.object(sr, "ovh_get", return_value=points):
+                self.assertEqual(sr.publish_ovh_backups(str(prom)), 0)
+            text = prom.read_text()
+            self.assertIn(f"homelab_ovh_backup_last_timestamp_seconds {int(now - 86400)}\n", text)
+            self.assertIn("homelab_ovh_backup_restore_points 3\n", text)
+            with mock.patch.object(sr, "ovh_get", side_effect=OSError("down")):
+                self.assertEqual(sr.publish_ovh_backups(str(prom)), 0)
+            self.assertEqual(prom.read_text(), text)
+            with mock.patch.object(sr, "ovh_get", return_value=[]):
+                sr.publish_ovh_backups(str(prom))
+            self.assertIn("last_timestamp_seconds 0\n", prom.read_text())
+
+
 class Check(Case):
     def run_check(self, mode, **conf):
         calls = []

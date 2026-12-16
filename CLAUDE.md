@@ -334,6 +334,9 @@ The **off-site copy** of what cannot be rebuilt – lexie's photos and videos,
 Nextcloud and Forgejo – goes nightly by restic to an Object Lock bucket at
 Hetzner, so malware in the lab cannot delete it – `offsite/CLAUDE.md`.
 
+ruby and jennie are backed up by OVH's nightly snapshots. ruby's mail, sites and
+databases also go off-site, to a bucket of its own that shares no key with the lab's.
+
 ## Docker
 
 Container workloads that are not worth an LXC run on `moby` (CT 108,

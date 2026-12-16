@@ -32,7 +32,7 @@ Success means all four of these:
 | Restarts | Staggered service restarts by runbook, DNS hosts one at a time |
 | Reboots | lenora, ruby and jennie may reboot unattended only for security updates, after a successful backup, before 06:00, with the reason recorded and service restoration verified afterwards (decided 10 November 2026) |
 | Order | Full migration to OpenTofu and Ansible first, then autonomy |
-| Backups | Proxmox Backup Server on sally, a dedicated Dell, out of the agent's reach; ruby and jennie rely on OVH's daily snapshots |
+| Backups | Proxmox Backup Server on sally, a dedicated Dell, out of the agent's reach; ruby and jennie rely on OVH's daily snapshots, and ruby also has an off-site copy of its own (16 December 2026), because its mail and databases existed nowhere else |
 | Secrets | Bitwarden Secrets Manager is the source of truth; `~/projects/homelab-private` is a cache of it. No encrypted copy in Git, and no separate break-glass export for now, by choice |
 | Weekly email | A new section of `estate-report`, sent only to the owner |
 
@@ -226,6 +226,9 @@ after the table was numbered.
 - **The visitor count**, outside the task list: daily totals from ruby's access logs,
   kept for good (16 December 2026). On lexie, so a person runs `ci.yml --limit
   lexie` – `web-visits/CLAUDE.md`.
+- **ruby's off-site copy**, outside the task list: restic to a Hetzner project of its
+  own, and an alert on the age of OVH's backups of ruby and jennie (December 2026) –
+  `offsite/CLAUDE.md`, "ruby has its own", has the person-run steps.
 
 - **13 November:** read the first live night, `{identifier="homelab-action"} |=
   "reboot:security"`: ruby and jennie should each reach `succeeded` after their
@@ -625,6 +628,7 @@ access the automation does not have.
 | `cal/MS_GRAPH_*` | The app registration in Entra; its secret expires – *person* | `infra/ansible/outside.yml --limit ruby` |
 | `jobsearch/*` | n8n, Forgejo or Anthropic console, or the mailbox on ruby – *person* | `infra/ansible/ci.yml` |
 | `esp32/kitchen-api-key` | ESPHome config | Reflash the device |
+| `offsite-ruby/AWS_*` | An S3 key in ruby's own Hetzner project – *person* | `infra/ansible/outside.yml --limit ruby` |
 | `ca/*` | `ca/README.md` – *person* | `infra/ansible/ca.yml` |
 | `wireguard/*` | `wireguard/README.md` – *person* | Install on the router, ruby and jennie |
 | `router/ORANGE_*` | Orange – *person* | `router/ORANGE.md` |

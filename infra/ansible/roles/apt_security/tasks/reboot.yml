@@ -74,3 +74,31 @@
   loop:
     - homelab-security-reboot.timer
     - homelab-security-reboot-verify.timer
+
+# ruby and jennie: the same key tells Prometheus how old OVH's backups are.
+- name: Watch OVH's backups
+  when: apt_security_reboot.backup == 'ovh'
+  block:
+    - name: Install the units that ask OVH
+      ansible.builtin.copy:
+        src: "{{ apt_security_source }}/etc/systemd/system/{{ item }}"
+        dest: "/etc/systemd/system/{{ item }}"
+        owner: root
+        group: root
+        mode: "0644"
+      loop: [homelab-ovh-backups.service, homelab-ovh-backups.timer]
+
+    - name: Keep asking
+      ansible.builtin.systemd_service:
+        name: homelab-ovh-backups.timer
+        enabled: true
+        state: started
+        daemon_reload: true
+
+    # So the first figures are there at once, and a bad key shows in this run.
+    - name: Ask once now
+      ansible.builtin.systemd_service:
+        name: homelab-ovh-backups.service
+        state: started
+      when: not ansible_check_mode
+      changed_when: false
