@@ -1,9 +1,11 @@
 # Responder
 
 An AI agent that investigates alerts. Runs on **lexie** (CT 100, 192.168.8.24)
-as its own `responder` user; Grafana's webhook calls it, Claude (`claude -p`)
-looks into the alert **read-only**, and the finding goes to the phone through
-the existing Home Assistant webhook as a warning titled `Responder: <alert>`.
+as its own `responder` user. It is second line support: the service desk
+(`servicedesk/CLAUDE.md`) hands it a ticket, Claude (`claude -p`) looks into it
+**read-only**, and the finding goes back on the ticket. `POST /alert`, which Grafana
+called until December 2026 and which pushes to the phone instead, still works but
+nothing uses it.
 
 `root/` mirrors lexie's filesystem. `infra/ansible/ci.yml` pushes it,
 `scripts/hosts.sh` creates the matching unprivileged account on the fleet, and

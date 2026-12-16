@@ -462,7 +462,8 @@ the alert rules in groups `dns`, `fleet` and one per concern beside them. The
 router and the ONT in it cannot run node-exporter, so lenora collects both into
 its textfile collector – `router-metrics/`. Alerts are delivered to
 **Home Assistant**, which pushes them to the phone (critical alerts break
-through Do Not Disturb) — `grafana/CLAUDE.md`, "Delivery". That path runs over
+through Do Not Disturb) — `grafana/CLAUDE.md`, "Delivery" — and to the **service desk**,
+which makes each a GLPI ticket and leaves only what needs a person for the phone. That path runs over
 the home connection, so it cannot report a home outage; a heartbeat rule pings
 **Healthchecks.io** every 5 minutes instead, and that alerts from outside when
 the pings stop – `grafana/CLAUDE.md`, "Heartbeat". ruby and jennie probe
