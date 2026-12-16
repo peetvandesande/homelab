@@ -38,3 +38,9 @@
     - apt_security
     # The GLPI agent, as on the fleet: inventory to glpi.home over the tunnels.
     - glpi_agent
+    # The public keys of the owner's computers, from shared/sshkeys.pub. Login is
+    # as peet here, not root, and still asks for the second factor.
+    - role: admin_keys
+      tags: admin_keys
+      vars:
+        admin_keys_path: /home/peet/.ssh/authorized_keys
