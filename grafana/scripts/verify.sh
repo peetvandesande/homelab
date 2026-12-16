@@ -130,6 +130,8 @@ RULE_UIDS=(
   lab-tls-failing tunnel-down
   # responder.yaml
   responder-failing
+  # service-desk.yaml
+  service-desk-ai-failing service-desk-down
   # router.yaml
   ipv6-prefix-missing ont-downstream-sync-lost ont-hot ont-not-operational
   ont-rx-power-low ont-unreachable router-metrics-stale wan-receiving-nothing

@@ -224,6 +224,19 @@
       "docs": "responder/CLAUDE.md"
     },
     {
+      "key": "service-desk",
+      "name": "Service desk",
+      "type": "Automation",
+      "criticality": "medium",
+      "summary": "Turns every Grafana alert into a GLPI ticket and works it through a runbook, an AI investigation and the owner.",
+      "hosts": ["lexie"],
+      "depends_on": ["glpi", "responder", "runbooks", "home-assistant"],
+      "jobs": [],
+      "probes": [],
+      "units": ["service-desk.service"],
+      "docs": "servicedesk/CLAUDE.md"
+    },
+    {
       "key": "runbooks",
       "name": "Runbook engine",
       "type": "Automation",
