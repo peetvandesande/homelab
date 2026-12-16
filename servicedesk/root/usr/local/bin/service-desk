@@ -361,12 +361,30 @@ class Desk:
         """Store a webhook's alerts. Returns how many were taken. The caller answers 202."""
         taken = 0
         for alert in payload.get("alerts", []) if isinstance(payload, dict) else []:
+            if self.is_heartbeat(alert):
+                self.set_kv("check_in", True)
             parsed = self.parse_alert(alert)
             if parsed is None:
                 continue
             self.q("insert into events (payload, received) values (?, ?)", json.dumps(parsed), self.clock())
             taken += 1
         return taken
+
+    def is_heartbeat(self, alert):
+        labels = alert.get("labels") if isinstance(alert, dict) else None
+        return isinstance(labels, dict) and str(labels.get("heartbeat", "")).lower() == "true" and alert.get("status") == "firing"
+
+    def check_in(self):
+        """Tell Home Assistant that alerts are reaching the desk. Sent only for a heartbeat Grafana
+        delivered here, so it proves the whole way round; while it is fresh, Home Assistant leaves
+        warnings to the desk, and when it goes stale it pushes them itself again."""
+        if not self.kv("check_in"):
+            return
+        self.set_kv("check_in", False)
+        try:
+            http_json("POST", self.cfg["ha_url"], body={"service_desk": "alive"}, timeout=15)
+        except (Unreachable, HttpError) as error:
+            log(f"could not check in with Home Assistant: {one_line(error)}")
 
     def parse_alert(self, alert):
         if not isinstance(alert, dict):
@@ -603,7 +621,7 @@ class Desk:
     def tick(self):
         """Everything that happens because time has passed. Safe to call as often as you like."""
         for step in (self.process_events, self.settle, self.expire_stale, self.expire_waits, self.drain,
-                     self.poll_when_due, self.write_metrics):
+                     self.check_in, self.poll_when_due, self.write_metrics):
             try:
                 step()
             except Exception as error:  # one failing step must not starve the others
@@ -873,6 +891,8 @@ class Desk:
         body = {"commonLabels": {"alertname": arg["title"]},
                 "alerts": [{"status": "firing", "labels": {"alertname": arg["title"], "severity": "warning"},
                             "annotations": {"summary": text[:900]}}]}
+        if t is not None and t["glpi_id"] is not None:   # where a tap on the push goes
+            body["alerts"][0]["annotations"]["ticket_url"] = self.cfg["ticket_url"].format(id=t["glpi_id"])
         try:
             http_json("POST", url, body=body, timeout=15)
             self.q("delete from outbox where id = ?", row["id"])

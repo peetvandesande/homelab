@@ -129,6 +129,29 @@ class Grouping(Base):
         self.w.run(200)
         self.assertEqual(self.g.tickets, {})
 
+    def check_ins(self):
+        return [c for c in self.w.home.to("/hook") if c[3] == {"service_desk": "alive"}]
+
+    def test_each_heartbeat_is_one_check_in_with_home_assistant(self):
+        self.w.run(600)
+        self.assertEqual(self.check_ins(), [])   # never of its own accord: Grafana must have reached the desk
+        self.w.send(alert("Heartbeat", fp="hb", heartbeat="true"))
+        self.w.run(200)
+        self.assertEqual(len(self.check_ins()), 1)
+        self.w.send(alert("Heartbeat", fp="hb", heartbeat="true"))
+        self.assertEqual(len(self.check_ins()), 2)
+
+    def test_a_resolved_heartbeat_is_no_check_in(self):
+        self.w.send(alert("Heartbeat", fp="hb", heartbeat="true", status="resolved"))
+        self.w.run(60)
+        self.assertEqual(self.check_ins(), [])
+
+    def test_home_assistant_down_does_not_stop_the_desk(self):
+        self.w.home.down = True
+        self.w.send(alert("Heartbeat", fp="hb", heartbeat="true"), alert())
+        self.w.run(130)
+        self.assertEqual(len(self.g.tickets), 1)
+
 
 class Settle(Base):
     def test_an_alert_that_clears_in_the_settle_is_solved_without_ai(self):
@@ -365,6 +388,7 @@ class Line2AndThree(Base):
         pushes = self.w.home.to("/hook")
         self.assertEqual(len(pushes), 1)
         alert_ = pushes[0][3]["alerts"][0]
+        self.assertTrue(alert_["annotations"]["ticket_url"].endswith("ticket.form.php?id=1"))
         self.assertEqual(alert_["labels"]["alertname"], "🔧 systemd unit failed – moby")
         self.assertTrue(alert_["annotations"]["summary"].endswith("https://itsm.example/front/ticket.form.php?id=1"))
         body = self.w.notes(private=False)

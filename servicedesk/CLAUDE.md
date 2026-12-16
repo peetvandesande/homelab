@@ -18,8 +18,8 @@ TLS off the lab certificate and `Authorization: Bearer <DESK_TOKEN>` for both:
 
 - `POST /alert` – Grafana's webhook payload, firing and resolved, plus the weekly
   report's `Weekly report` alerts. Answers 202 with `{"queued": n}` after writing the
-  alerts to the spool; nothing is decided on the request. Alerts labelled
-  `heartbeat=true` are dropped.
+  alerts to the spool; nothing is decided on the request. An alert labelled
+  `heartbeat=true` becomes no ticket: the desk answers it with a check-in (below).
 - `GET /health` – 200 while the three worker threads (intake, line 1, line 2) are alive.
 
 ## From alert to ticket
@@ -125,9 +125,19 @@ AI cost by line, `service_desk_l1_consecutive_failures`, the spool size, the las
 success and the file's own timestamp. `grafana/` alerts on the desk not working (critical)
 and the model failing (warning); neither goes through the desk.
 
+## The check-in
+
+Grafana's heartbeat rule fires every 5 minutes for as long as home is healthy. A copy of it
+reaches the desk, and for each one the desk posts `{"service_desk": "alive"}` to Home
+Assistant's Grafana webhook. Home Assistant keeps ordinary warnings off the phone only while
+the last check-in is under 15 minutes old, because only then is it proved that alerts travel
+from Grafana through the desk and out again. If Grafana is not routed here, the desk is
+stopped or its intake hangs, the check-ins stop and warnings reach the phone directly.
+Criticals always do.
+
 ## Switching it off
 
-Stop `service-desk` on lexie: Grafana (once switched over) then falls back to its own routes,
+Stop `service-desk` on lexie: within 15 minutes Home Assistant pushes warnings itself again,
 and GLPI keeps what was made. To stop only the AI, empty `L1_API_KEY` in the env file – line 1
 then escalates every ticket without a rule – and to stop only line 2 set
 `DESK_INVESTIGATIONS_PER_DAY=0`. Both need `ci.yml` or an edit and a restart by a person.
