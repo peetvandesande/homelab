@@ -239,7 +239,12 @@ Three things to be aware of:
   `forgejo-runner/CLAUDE.md`. Neither runs as `peet`, whose key the lab
   accepts everywhere.
 
-  **Lexie also runs the runbook engine**, as a `runbook` account that matches
+  **Lexie also runs the service desk** (`servicedesk/CLAUDE.md`), as a `service-desk`
+account on :9097: it turns Grafana alerts into GLPI tickets and works each through the
+runbook engine, a small model, the responder and then the owner. Built but not yet
+receiving Grafana's alerts.
+
+**Lexie also runs the runbook engine**, as a `runbook` account that matches
   alerts against exact rules and, in shadow mode, only records what it would do.
   `runbooks/CLAUDE.md`.
 - **`homeassistant` (VM 302) is at 192.168.8.90**, pooled into Production
