@@ -140,7 +140,9 @@ Every container is unprivileged, nesting-enabled and starts at boot:
 
 - **No root password.** Import `~/Documents/sshkey.pub` (path on the
   workstation) via `--ssh-public-keys` at create time; root SSH is key-only
-  thereafter.
+  thereafter. `shared/sshkeys.pub` is the repo's copy of that file, and
+  `fleet.yml` adds every key in it to each enrolled host, so a new computer goes
+  there – `fleet/CLAUDE.md`, "SSH keys".
 - **IPv4 by DHCP reservation, not static** — pass `ip=dhcp` in `--net0` and
   no `gw=`. The router holds a reservation per MAC, so the address is stable
   and services may still bind to it. **lenora is the one exception**: its

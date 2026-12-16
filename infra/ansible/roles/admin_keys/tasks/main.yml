@@ -1,0 +1,11 @@
+---
+# Adds and never removes: the same file holds the forced-command keys of the
+# runner, the CA and Proxmox. No owner or mode either, because on lenora it is a
+# link into /etc/pve, which does not allow changing them.
+- name: Authorise the owner's computers
+  ansible.builtin.lineinfile:
+    path: "{{ admin_keys_path }}"
+    line: "{{ item }}"
+  loop: "{{ admin_keys_lines }}"
+  loop_control:
+    label: "{{ item.split() | last }}"

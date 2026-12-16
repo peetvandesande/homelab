@@ -32,6 +32,25 @@ that no host has a failed unit.
 Independent of every other stack's deploy order — it touches nothing another
 directory owns, so run it whenever.
 
+## SSH keys
+
+`shared/sshkeys.pub` lists the owner's computers. The `admin_keys` role, part of
+`fleet.yml`, adds each key to root's `authorized_keys` on every enrolled host. To
+add a computer, add its line there and merge. The runner applies it where it can
+reach; a person, from a computer that already has access, covers the rest. From
+`infra/ansible`:
+
+```sh
+ansible-playbook fleet.yml --tags admin_keys --limit pistis,lenora,talos,lexie
+```
+
+hermes is normally off, so run the same with `--limit hermes` when it is up.
+
+**It adds and never removes**, because the same file holds the runner's, the CA's
+and Proxmox's own keys. Revoking a computer means deleting its line from the file
+*and* from every host. `sally` is out of reach on purpose: it accepts only the key
+in the owner's vault.
+
 ## Invariants
 
 1. **The fleet list is read out of `ca/scripts/enrol.sh`, not copied here.**

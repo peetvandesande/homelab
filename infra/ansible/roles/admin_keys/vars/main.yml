@@ -1,0 +1,4 @@
+---
+admin_keys_lines: >-
+  {{ lookup('ansible.builtin.file', role_path ~ '/../../../../shared/sshkeys.pub').splitlines()
+     | reject('match', '^\s*(#|$)') | list }}

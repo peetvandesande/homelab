@@ -13,6 +13,9 @@
   roles:
     - node_exporter
     - hygiene
+    # The public keys of the owner's computers, from shared/sshkeys.pub.
+    - role: admin_keys
+      tags: admin_keys
     - apt_security
     - alloy
     # Inventory to GLPI; its metric goes through node_exporter's textfile directory.
