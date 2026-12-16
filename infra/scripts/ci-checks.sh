@@ -44,6 +44,7 @@ report_tests() { python3 -m unittest discover -s estate-report/tests -q; }
 responder_tests() { python3 -m unittest discover -s responder/tests -q; }
 reboot_tests() { python3 -m unittest discover -s apt/tests -q; }
 glpi_agent_tests() { python3 -m unittest discover -s glpi-agent/tests -q; }
+glpi_services_tests() { python3 -m unittest discover -s glpi/tests -q; }
 github_alerts_tests() { python3 -m unittest discover -s github-alerts/tests -q; }
 web_visits_tests() { python3 -m unittest discover -s web-visits/tests -q; }
 
@@ -62,6 +63,7 @@ step "the security reboot's tests pass" reboot_tests
 step "the GitHub alerts poller's tests pass" github_alerts_tests
 step "the visitor count's tests pass" web_visits_tests
 step "the GLPI agent wrapper's tests pass" glpi_agent_tests
+step "the service list agrees with the fleet and Prometheus" glpi_services_tests
 
 echo
 if ((failed)); then echo "$failed check(s) failed"; exit 1; fi
