@@ -9,6 +9,9 @@ Group=responder
 # Reads the host key, which is root:tlscert 0640.
 SupplementaryGroups=tlscert
 EnvironmentFile=/etc/responder/responder.env
+# The Anthropic API key, root-only: systemd reads it before dropping to the
+# account, so nothing the account runs can open the file.
+EnvironmentFile=/etc/responder/api.env
 Environment=HOME=/var/lib/responder
 # In an LXC with ifupdown network-online.target comes before eth0 has its
 # address, and this binds to it. "+" runs outside the sandbox below, which
@@ -21,8 +24,10 @@ NoNewPrivileges=yes
 ProtectSystem=strict
 ProtectHome=yes
 PrivateTmp=yes
-# The inbox is where an action-needed report with a diff goes to responder-pr.
-ReadWritePaths=/var/lib/responder /var/spool/responder-pr
+# The inbox is where an action-needed report with a diff goes to responder-pr;
+# the metrics directory is what node-exporter's textfile collector reads, through
+# a symlink, since this account cannot write to the collector's own directory.
+ReadWritePaths=/var/lib/responder /var/spool/responder-pr /var/lib/responder-metrics
 
 [Install]
 WantedBy=multi-user.target

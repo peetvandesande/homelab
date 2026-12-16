@@ -1,5 +1,5 @@
 ---
-# The account gets its Claude login by hand: responder/CLAUDE.md.
+# Claude is reached with an API key, not a login: /etc/responder/api.env.
 - name: Create the account
   ansible.builtin.user:
     name: responder
@@ -56,6 +56,7 @@
     mode: "{{ item.mode }}"
   loop:
     - { path: usr/local/bin/responder, mode: "0755" }
+    - { path: usr/local/bin/lab, mode: "0755" }
     - { path: etc/systemd/system/responder.service, mode: "0644" }
     - { path: etc/homelab-tls/post-renew.d/30-responder, mode: "0755" }
     - { path: etc/responder/allowed-alerts, mode: "0644" }
@@ -74,6 +75,55 @@
     mode: "0640"
   no_log: true
   notify: Restart the responder
+
+- name: Check the API key is there
+  ansible.builtin.assert:
+    that: responder_api_key | length > 0
+    fail_msg: >-
+      servicedesk/L2_API_KEY is empty in homelab-private/servicedesk/secrets.env.
+      Create the key in the capped Console workspace, then vault.py import it.
+    quiet: true
+  no_log: true
+
+# Written by systemd's own root, never opened by the account: no one on lexie
+# can read it, and `lab` drops it from the environment before any child starts.
+- name: Install the Anthropic API key
+  ansible.builtin.copy:
+    content: |
+      ANTHROPIC_API_KEY={{ responder_api_key }}
+    dest: /etc/responder/api.env
+    owner: root
+    group: root
+    mode: "0600"
+  no_log: true
+  notify: Restart the responder
+
+# The hosts `lab ssh` may reach: the fleet without lexie, where the responder
+# is the service account itself.
+- name: List the hosts lab may reach
+  ansible.builtin.copy:
+    content: "{{ (groups['fleet'] | difference(['lexie']) | sort | join('\n')) ~ '\n' }}"
+    dest: /etc/responder/hosts
+    owner: root
+    group: root
+    mode: "0644"
+
+# /var/lib/responder is private to the account, so node-exporter reads the
+# metrics from here, through a link in its textfile directory.
+- name: Create the metrics directory
+  ansible.builtin.file:
+    path: /var/lib/responder-metrics
+    state: directory
+    owner: responder
+    group: responder
+    mode: "0755"
+
+- name: Link the metrics into the textfile collector
+  ansible.builtin.file:
+    src: /var/lib/responder-metrics/responder.prom
+    dest: /var/lib/node_exporter/textfile/responder.prom
+    state: link
+    force: true
 
 # responder-pr opens pull requests for proposed fixes. Its own account, so its
 # Forgejo token is out of reach of the investigation that wrote the fix.

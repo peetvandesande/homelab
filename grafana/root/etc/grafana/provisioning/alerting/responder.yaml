@@ -1,0 +1,62 @@
+# The AI responder on lexie (homelab/responder), whose investigations of alerts
+# can fail without anything else noticing. Managed from homelab/grafana.
+apiVersion: 1
+
+groups:
+  - orgId: 1
+    name: responder
+    folder: Homelab
+    interval: 5m
+    rules:
+      # A run that fails pushes "could not investigate" once; three in a row means
+      # the key, the budget or the model is wrong, not that one alert was odd.
+      - uid: responder-failing
+        title: "AI responder is failing"
+        condition: B
+        for: 0s
+        labels:
+          severity: warning
+        annotations:
+          summary: "The alert responder has failed {{ $values.A }} investigations in a row"
+          description: >-
+            Alerts are reaching the phone without an investigation. journalctl -u responder on lexie names Claude's own error text: a spent workspace cap, a revoked key or a model that has moved. responder/CLAUDE.md.
+        noDataState: OK
+        execErrState: Alerting
+        isPaused: false
+        data:
+          - refId: A
+            relativeTimeRange:
+              from: 600
+              to: 0
+            datasourceUid: "@@PROM_DS_UID@@"
+            model:
+              editorMode: code
+              expr: 'responder_consecutive_failures'
+              instant: true
+              intervalMs: 1000
+              maxDataPoints: 43200
+              refId: A
+          - refId: B
+            relativeTimeRange:
+              from: 600
+              to: 0
+            datasourceUid: __expr__
+            model:
+              type: threshold
+              expression: A
+              refId: B
+              datasource:
+                type: __expr__
+                uid: __expr__
+              conditions:
+                - type: query
+                  operator:
+                    type: and
+                  query:
+                    params: [B]
+                  reducer:
+                    type: last
+                    params: []
+                  evaluator:
+                    type: gt
+                    params: [2]

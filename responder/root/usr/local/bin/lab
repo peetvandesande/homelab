@@ -1,0 +1,235 @@
+#!/usr/bin/env python3
+"""The responder's only way out of its sandbox: fixed commands, validated arguments.
+
+Managed from homelab/responder. Standard library only.
+
+Claude's Bash tool is allowed `lab *` and nothing else. Text from logs and alert
+labels reaches the model, so it can be talked into running any command it is
+allowed; a raw `ssh`, `curl` or `dig` would then take `-o ProxyCommand=...`,
+`-d @file`, `file:///proc/self/environ` or `-f file`. Here the program, the
+destination and the options are fixed, and only the query text varies.
+
+  lab ssh <host> <command...>      run a command on a fleet host as `responder`
+  lab prom <promql> [--range 6h]   query Prometheus (instant, or over a range)
+  lab loki <logql> [--since 1h] [--limit 200]
+  lab dig <name> [type]
+
+The environment is scrubbed of the API key and the responder's own settings
+before anything is started, so no child can hand them on.
+"""
+import ipaddress
+import json
+import os
+import re
+import subprocess
+import sys
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+
+HOSTS_FILE = "/etc/responder/hosts"
+PROM_URL = "https://prometheus.home:9090"
+LOKI_URL = "https://loki.home:3100"
+HOST = re.compile(r"[a-z0-9-]+")
+DNS_NAME = re.compile(r"[A-Za-z0-9_]([A-Za-z0-9_.-]{0,251}[A-Za-z0-9_])?\.?")
+DURATION = re.compile(r"([0-9]{1,3})([smhdw])")
+UNITS = {"s": 1, "m": 60, "h": 3600, "d": 86400, "w": 604800}
+MAX_WINDOW = 14 * 86400
+RECORD_TYPES = {"A", "AAAA", "CNAME", "MX", "NS", "PTR", "SOA", "SRV", "TXT", "CAA", "DS", "DNSKEY"}
+MAX_OUTPUT = 12000
+TIMEOUT = 60
+
+
+class Refused(Exception):
+    """Bad arguments; the message is for Claude, so say what is allowed."""
+
+
+def clean_env(env=None):
+    """The environment without the API key or any of the responder's settings."""
+    return {k: v for k, v in (os.environ if env is None else env).items()
+            if k != "ANTHROPIC_API_KEY" and not k.startswith("RESPONDER_")}
+
+
+def cap(text):
+    if len(text) <= MAX_OUTPUT:
+        return text
+    return text[:MAX_OUTPUT] + f"\n[output cut at {MAX_OUTPUT} characters; narrow the query]"
+
+
+def fleet_hosts():
+    try:
+        with open(HOSTS_FILE) as f:
+            return {l.strip() for l in f if l.strip() and not l.startswith("#")}
+    except OSError:
+        return set()
+
+
+def duration(text, option):
+    m = DURATION.fullmatch(text)
+    if not m:
+        raise Refused(f"{option} takes a number and a unit, such as 30m, 6h or 2d")
+    seconds = int(m[1]) * UNITS[m[2]]
+    if not 0 < seconds <= MAX_WINDOW:
+        raise Refused(f"{option} must be between 1s and 14d")
+    return seconds
+
+
+def options(args, allowed):
+    """(positional arguments, {option: value}); only the listed --options exist."""
+    pos, opts, i = [], {}, 0
+    while i < len(args):
+        a = args[i]
+        if a.startswith("--"):
+            if a not in allowed:
+                raise Refused(f"unknown option {a!r}; allowed here: {', '.join(sorted(allowed))}")
+            if i + 1 >= len(args):
+                raise Refused(f"{a} needs a value")
+            opts[a] = args[i + 1]
+            i += 2
+        else:
+            pos.append(a)
+            i += 1
+    return pos, opts
+
+
+def ssh_argv(args):
+    if len(args) < 2:
+        raise Refused("usage: lab ssh <host> <command...>")
+    host, command = args[0], args[1:]
+    if not HOST.fullmatch(host):
+        raise Refused("the host must be a bare name such as prometheus, not an address or option")
+    if host == "lexie":
+        raise Refused("lab ssh does not reach lexie: the responder runs there, and its process "
+                      "environment holds a secret. Use Loki (`lab loki '{host=\"lexie\"}'`) and Prometheus (`lab prom`) for it.")
+    if host not in fleet_hosts():
+        raise Refused(f"{host!r} is not a fleet host; known: {' '.join(sorted(fleet_hosts()))}")
+    # `--` ends options; everything after the host is the remote command, which a
+    # shell on the far side parses as the unprivileged `responder` account.
+    return ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=8", "--",
+            f"responder@{host}.home", *command]
+
+
+def dig_argv(args):
+    if not 1 <= len(args) <= 2:
+        raise Refused("usage: lab dig <name> [type]")
+    name = args[0]
+    rtype = (args[1] if len(args) == 2 else "A").upper()
+    if rtype not in RECORD_TYPES:
+        raise Refused(f"type must be one of {' '.join(sorted(RECORD_TYPES))}")
+    try:   # an address with PTR means its reverse name
+        if rtype == "PTR":
+            name = ipaddress.ip_address(name).reverse_pointer
+    except ValueError:
+        pass
+    if not DNS_NAME.fullmatch(name):
+        raise Refused("the name may hold only letters, digits, '.', '-' and '_', and not start with '-'")
+    return ["dig", "+time=3", "+tries=1", "+noall", "+answer", "+comments", name, rtype]
+
+
+def get_json(url, params):
+    full = f"{url}?{urllib.parse.urlencode(params)}"
+    try:
+        with urllib.request.urlopen(full, timeout=30) as r:
+            return json.load(r)
+    except urllib.error.HTTPError as e:
+        body = e.read(500).decode("utf-8", "replace")
+        raise Refused(f"HTTP {e.code}: {' '.join(body.split())}")
+    except (urllib.error.URLError, OSError, ValueError) as e:
+        raise Refused(f"could not query {url}: {e}")
+
+
+def labels(metric):
+    name = metric.get("__name__", "")
+    rest = ",".join(f'{k}="{v}"' for k, v in sorted(metric.items()) if k != "__name__")
+    return f"{name}{{{rest}}}" if rest else name or "{}"
+
+
+def prom(args):
+    pos, opts = options(args, {"--range"})
+    if len(pos) != 1:
+        raise Refused("usage: lab prom <promql> [--range 6h]")
+    now = time.time()
+    if "--range" in opts:
+        span = duration(opts["--range"], "--range")
+        step = max(15, span // 60)
+        d = get_json(f"{PROM_URL}/api/v1/query_range",
+                     {"query": pos[0], "start": now - span, "end": now, "step": step})
+    else:
+        d = get_json(f"{PROM_URL}/api/v1/query", {"query": pos[0], "time": now})
+    if d.get("status") != "success":
+        raise Refused(f"Prometheus said: {d.get('error', d)}")
+    result = d["data"]["result"]
+    lines = []
+    for s in result[:100]:
+        if "values" in s:
+            vals = [float(v) for _, v in s["values"]]
+            if vals:
+                lines.append(f"{labels(s['metric'])}  min {min(vals):g} max {max(vals):g} "
+                             f"last {vals[-1]:g} ({len(vals)} points, {step}s apart)")
+        else:
+            lines.append(f"{labels(s['metric'])}  {s['value'][1]}")
+    if len(result) > 100:
+        lines.append(f"[{len(result) - 100} more series not shown]")
+    return cap("\n".join(lines) or "no data")
+
+
+def loki(args):
+    pos, opts = options(args, {"--since", "--limit"})
+    if len(pos) != 1:
+        raise Refused("usage: lab loki <logql> [--since 1h] [--limit 200]")
+    span = duration(opts.get("--since", "1h"), "--since")
+    try:
+        limit = int(opts.get("--limit", "200"))
+    except ValueError:
+        limit = 0
+    if not 1 <= limit <= 1000:
+        raise Refused("--limit must be a number from 1 to 1000")
+    now = time.time_ns()
+    d = get_json(f"{LOKI_URL}/loki/api/v1/query_range",
+                 {"query": pos[0], "start": now - span * 10**9, "end": now,
+                  "limit": limit, "direction": "backward"})
+    if d.get("status") != "success":
+        raise Refused(f"Loki said: {d}")
+    rows = sorted((int(ts), s["stream"].get("host", ""), line)
+                  for s in d["data"]["result"] for ts, line in s["values"])
+    out = [f"{time.strftime('%m-%d %H:%M:%S', time.gmtime(ts / 1e9))} {host} {' '.join(line.split())[:400]}"
+           for ts, host, line in rows]
+    return cap("\n".join(out) or "no lines")
+
+
+def run(argv, timeout=TIMEOUT):
+    try:
+        r = subprocess.run(argv, capture_output=True, text=True, timeout=timeout,
+                           stdin=subprocess.DEVNULL, env=clean_env())
+    except subprocess.TimeoutExpired:
+        raise Refused(f"timed out after {timeout}s")
+    out = r.stdout + (f"\n[stderr] {r.stderr.strip()}" if r.stderr.strip() else "")
+    return cap(out.strip()) + (f"\n[exit status {r.returncode}]" if r.returncode else "")
+
+
+def main(argv):
+    # Gone before anything else starts, whatever the subcommand.
+    for k in list(os.environ):
+        if k == "ANTHROPIC_API_KEY" or k.startswith("RESPONDER_"):
+            del os.environ[k]
+    if not argv:
+        raise Refused("usage: lab ssh|prom|loki|dig ...")
+    cmd, args = argv[0], argv[1:]
+    if cmd == "ssh":
+        return run(ssh_argv(args))
+    if cmd == "dig":
+        return run(dig_argv(args))
+    if cmd == "prom":
+        return prom(args)
+    if cmd == "loki":
+        return loki(args)
+    raise Refused(f"unknown command {cmd!r}; use ssh, prom, loki or dig")
+
+
+if __name__ == "__main__":
+    try:
+        print(main(sys.argv[1:]))
+    except Refused as e:
+        print(f"lab: {e}", file=sys.stderr)
+        sys.exit(2)
