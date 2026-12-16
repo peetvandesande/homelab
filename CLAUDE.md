@@ -445,8 +445,9 @@ See `metis/CLAUDE.md`.
 ## Monitoring
 
 Prometheus (`prometheus.home`) is used for **all** monitoring; Grafana
-(`grafana.home`) for dashboards and alerting. Four dashboards are provisioned
-from `grafana/` — `homelab-dns`, `homelab-fleet`, `homelab-router` and `homelab-actions` — with
+(`grafana.home`) for dashboards and alerting. Five dashboards are provisioned
+from `grafana/` — `homelab-dns`, `homelab-fleet`, `homelab-router`, `homelab-actions` and
+`homelab-visits` — with
 the alert rules in groups `dns`, `fleet` and one per concern beside them. The
 router and the ONT in it cannot run node-exporter, so lenora collects both into
 its textfile collector – `router-metrics/`. Alerts are delivered to
@@ -475,6 +476,10 @@ A **weekly report** goes out from lexie every Monday morning, covering the
 whole estate – incidents, automated actions, backups, every host, mail and web
 on ruby – with Claude's interpretation at the top: smooth sailing, or what needs
 attention and why – `estate-report/`.
+
+**Visitors to sogode.com and cal.sogode.com** are counted every night on lexie from
+ruby's access logs, and only the totals are kept, for good, so years can be compared
+in the `homelab-visits` dashboard – `web-visits/`.
 
 **Prometheus config now lives in `prometheus/`, not on the host.** Editing
 `/etc/prometheus/prometheus.yml` on prometheus directly will be overwritten by the

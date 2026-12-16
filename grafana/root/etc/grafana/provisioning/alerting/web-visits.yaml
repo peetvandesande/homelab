@@ -1,0 +1,62 @@
+# The nightly visitor count (homelab/web-visits), run on lexie. Managed from
+# homelab/grafana.
+apiVersion: 1
+
+groups:
+  - orgId: 1
+    name: web-visits
+    folder: Homelab
+    interval: 5m
+    rules:
+      # A day is counted at 04:10 the night after, so the figure is at most 28
+      # hours old when all is well. 50 hours is two nights missed.
+      - uid: web-visits-stale
+        title: "Visitors are not being counted"
+        condition: B
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $labels.site }}: no visitors counted for over two days"
+          description: >-
+            Loki drops ruby's access logs after 30 days, and days not counted by then are lost. journalctl -u web-visits on lexie says why; a run that works but counts nothing means the site's log did not reach Loki. web-visits/CLAUDE.md.
+        noDataState: OK
+        execErrState: Alerting
+        isPaused: false
+        data:
+          - refId: A
+            relativeTimeRange:
+              from: 600
+              to: 0
+            datasourceUid: "@@PROM_DS_UID@@"
+            model:
+              editorMode: code
+              expr: 'time() - web_visits_counted_until_timestamp_seconds'
+              instant: true
+              intervalMs: 1000
+              maxDataPoints: 43200
+              refId: A
+          - refId: B
+            relativeTimeRange:
+              from: 600
+              to: 0
+            datasourceUid: __expr__
+            model:
+              type: threshold
+              expression: A
+              refId: B
+              datasource:
+                type: __expr__
+                uid: __expr__
+              conditions:
+                - type: query
+                  operator:
+                    type: and
+                  query:
+                    params: [B]
+                  reducer:
+                    type: last
+                    params: []
+                  evaluator:
+                    type: gt
+                    params: [180000]

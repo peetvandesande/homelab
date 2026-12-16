@@ -1,0 +1,31 @@
+---
+- name: Install the counter and its timer
+  ansible.builtin.copy:
+    src: "{{ web_visits_source }}/{{ item.path }}"
+    dest: "/{{ item.path }}"
+    owner: root
+    group: root
+    mode: "{{ item.mode }}"
+  loop:
+    - { path: usr/local/bin/web-visits, mode: "0755" }
+    - { path: etc/systemd/system/web-visits.service, mode: "0644" }
+    - { path: etc/systemd/system/web-visits.timer, mode: "0644" }
+
+- name: Keep the timer on
+  ansible.builtin.systemd_service:
+    name: web-visits.timer
+    enabled: true
+    state: started
+    daemon_reload: true
+
+# The first figures do not wait for the night.
+- name: See whether it has ever counted
+  ansible.builtin.stat:
+    path: /var/lib/web-visits/days.json
+  register: web_visits_state
+
+- name: Count what Loki still holds
+  ansible.builtin.systemd_service:
+    name: web-visits.service
+    state: started
+  when: not web_visits_state.stat.exists

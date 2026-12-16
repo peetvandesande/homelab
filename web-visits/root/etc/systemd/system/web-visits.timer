@@ -1,0 +1,9 @@
+[Unit]
+Description=Count visitors to the public sites every night
+
+[Timer]
+OnCalendar=*-*-* 04:10 Europe/Paris
+Persistent=true
+
+[Install]
+WantedBy=timers.target
