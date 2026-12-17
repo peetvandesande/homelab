@@ -50,13 +50,16 @@
 
 - name: Keep the reboot check and the after-boot check on
   ansible.builtin.systemd_service:
-    name: "{{ item }}"
-    enabled: true
-    state: started
+    name: "{{ item.name }}"
+    enabled: "{{ item.on }}"
+    state: "{{ 'started' if item.on else 'stopped' }}"
     daemon_reload: true
   loop:
-    - homelab-security-reboot.timer
-    - homelab-security-reboot-verify.timer
+    # A live patch window reboots the host itself; both at once would reboot it twice.
+    - { name: homelab-security-reboot.timer, on: "{{ apt_security_patch.mode != 'live' }}" }
+    - { name: homelab-security-reboot-verify.timer, on: true }
+  loop_control:
+    label: "{{ item.name }}"
 
 # ruby and jennie: the same key tells Prometheus how old OVH's backups are.
 - name: Watch OVH's backups

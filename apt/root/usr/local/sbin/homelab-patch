@@ -40,6 +40,7 @@ import urllib.request
 import zoneinfo
 
 CONF = os.environ
+SETTINGS = "/etc/homelab/patch.env"
 STATE_DIR = "/var/lib/homelab-patch"
 PENDING = f"{STATE_DIR}/pending.json"
 LOCK = "/run/homelab-patch.lock"
@@ -76,6 +77,16 @@ class DeskUnreachable(Exception):
 
 def log(*a):
     print(*a, file=sys.stderr, flush=True)
+
+
+def load_settings(path=SETTINGS):
+    """systemd passes the settings in; a person running this by hand has none, and must
+    not fall back to shadow without knowing. What is already set wins."""
+    with open(path) as f:
+        for line in f:
+            key, sep, value = line.strip().partition("=")
+            if sep and not key.startswith("#"):
+                CONF.setdefault(key, value.strip("\"'"))
 
 
 def host():
@@ -246,9 +257,9 @@ def check_ovh_backup(now, max_age=26 * 3600):
         raise Refused(f"OVH's newest backup is {(now - newest) / 3600:.0f} hours old")
 
 
-def check_prometheus_backup(now):
+def check_prometheus_backup(now, max_age=None):
     """Every other host: the backup age Prometheus has from lenora's vzdump run."""
-    max_age = float(CONF.get("BACKUP_MAX_AGE_HOURS") or 6) * 3600
+    max_age = max_age or float(CONF.get("BACKUP_MAX_AGE_HOURS") or 6) * 3600
     name = host()
     query = urllib.parse.urlencode(
         {"query": f'homelab_backup_last_success_timestamp_seconds{{guest="{name}"}}'})
@@ -276,14 +287,15 @@ def check_prometheus_backup(now):
         raise Refused(f"the last backup of {name} is {age / 3600:.1f} hours old")
 
 
-def check_backup(now):
-    kind = CONF.get("BACKUP", "")
+def check_backup(now, manual=False):
+    """A person works in the day, when last night's backup is already hours old."""
+    kind, age = CONF.get("BACKUP", ""), {"max_age": 26 * 3600} if manual else {}
     if kind == "pve":
-        check_pve_backup(now)
+        check_pve_backup(now, **age)
     elif kind == "ovh":
         check_ovh_backup(now)
     elif kind == "prometheus":
-        check_prometheus_backup(now)
+        check_prometheus_backup(now, **age)
     else:
         raise Refused("no backup check is configured")
 
@@ -326,7 +338,7 @@ def desk(path, body):
         headers={"Authorization": f"Bearer {CONF.get('PATCH_TOKEN', '')}",
                  "Content-Type": "application/json"})
     try:
-        with urllib.request.urlopen(req, timeout=30, context=ctx) as r:
+        with urllib.request.urlopen(req, timeout=120, context=ctx) as r:
             answer = json.load(r)
             return r.status, answer if isinstance(answer, dict) else {}
     except urllib.error.HTTPError as e:
@@ -378,6 +390,9 @@ def close_change(change, outcome, detail, clock, sleep):
                                                "outcome": outcome, "detail": detail[:1000]})
             if status == 200:
                 return True
+            if status == 404:   # the desk lost its database: no window is left to close
+                log(f"the desk does not know change {change}; close it in GLPI by hand")
+                return True
             last = f"HTTP {status}"
         except DeskUnreachable as e:
             last = str(e)
@@ -426,8 +441,17 @@ def failed_units():
 def running_services():
     out = subprocess.run(["systemctl", "list-units", "--type=service", "--state=running",
                           "--no-legend", "--plain"], capture_output=True, text=True).stdout
-    names = {l.split()[0] for l in out.splitlines() if l.strip()}
-    return {n for n in names if not IGNORED_SERVICES.match(n)}
+    names = sorted({l.split()[0] for l in out.splitlines() if l.strip()})
+    names = [n for n in names if not IGNORED_SERVICES.match(n)]
+    return {n for n in names if starts_at_boot(n)}
+
+
+def starts_at_boot(unit):
+    """Only these are expected back. Services started on demand, such as
+    systemd-hostnamed, exit by themselves and would read as a failed window."""
+    state = subprocess.run(["systemctl", "show", "-p", "UnitFileState", "--value", unit],
+                           capture_output=True, text=True).stdout.strip()
+    return state in ("enabled", "enabled-runtime", "generated")
 
 
 def system_state(clock, sleep):
@@ -500,6 +524,18 @@ def check_after(pending, clock, sleep):
     return problems
 
 
+def installed_text(packages):
+    """What was installed, not what was meant to be: a held package or a conffile
+    question leaves one behind without unattended-upgrade failing."""
+    try:
+        left = set(pending_names(security_only=True))
+    except RuntimeError as e:
+        return f"updates offered: {' '.join(packages)}; what was installed is unknown: {e}"
+    done, held = [p for p in packages if p not in left], [p for p in packages if p in left]
+    text = f"installed {len(done)} security update(s)" + (f": {' '.join(done)}" if done else "")
+    return text + (f"; NOT installed: {' '.join(held)}" if held else "")
+
+
 def verify_pending(pending, clock, sleep):
     """Check, close the change, and only then forget the pending file."""
     who = (pending.get("actor", "homelab-patch"), pending.get("trigger", "timer: after reboot"))
@@ -508,7 +544,7 @@ def verify_pending(pending, clock, sleep):
     if pending.get("manual"):
         good = "owner's upgrade recorded"
     elif packages:
-        good = f"installed {len(packages)} security update(s): {' '.join(packages)}"
+        good = installed_text(packages)
     else:
         good = "no security update to install"
     if pending.get("reboot_note"):
@@ -571,8 +607,11 @@ def nothing_to_do(live):
 
 def run(manual, clock=time.time, sleep=time.sleep):
     if os.path.exists(PENDING):
-        log("a change from an earlier run is still open: homelab-patch verify must close it first")
-        return 1
+        # An earlier close never reached the desk. Deliver it now, or patch nothing.
+        verify(clock, sleep)
+        if os.path.exists(PENDING):
+            log("a change from an earlier run is still open and could not be closed")
+            return 1
     if manual is None:
         who = ("homelab-patch", "timer: security patch window")
     else:
@@ -581,9 +620,14 @@ def run(manual, clock=time.time, sleep=time.sleep):
     now = clock()
     try:
         if manual is None:
-            apt_update()
+            try:
+                apt_update()
+            except RuntimeError as e:   # a mirror being away is no fault of this host
+                return refuse(who, str(e))
             packages = pending_names(security_only=True)
             reboot_pkgs, refusal = reboot_cause()
+            if CONF.get("REBOOT") != "true":
+                reboot_pkgs = None   # not this host's to do, so no reason for a change every night
             if not packages and reboot_pkgs is None:
                 return nothing_to_do(live)
         else:
@@ -595,7 +639,7 @@ def run(manual, clock=time.time, sleep=time.sleep):
     try:
         if manual is None:
             check_window(now)
-        check_backup(now)
+        check_backup(now, manual=manual is not None)
         check_peer()
         wait_units(clock, sleep)
         if manual is None:
@@ -689,6 +733,8 @@ def main(argv):
     args = parser.parse_args(argv)
     if args.command == "run" and args.manual is not None and not args.manual.strip():
         parser.error("--manual needs a reason")
+    if "HOST_NAME" not in CONF:
+        load_settings()
     fd = lock()
     if fd is None:
         log("another homelab-patch is running")

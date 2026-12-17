@@ -179,8 +179,8 @@ install, no reboot. The times, modes and units are in the role's
 `apt-daily-upgrade.timer` disabled, because it installs only inside its window.
 
 `homelab-security-reboot` is still in force on lenora, ruby and jennie until the
-live cut-over. Two programs must not both reboot a host, so the new one reboots
-nothing in shadow and the old one stays as it is.
+live cut-over. Two programs must not both reboot a host, so the role turns
+`homelab-security-reboot.timer` off on a host whose patch window is live.
 
 - **Settings** are `/etc/homelab/patch.env`, root only. `PATCH_TOKEN` is
   `sha256(PATCH_KEY:host)`, so a host can open a change only for itself. The key
@@ -188,12 +188,16 @@ nothing in shadow and the old one stays as it is.
   OVH key.
 - **Failure:** `verify` closes the change as failed and exits 1, and the desk
   refuses the other hosts for the rest of the night. A close that cannot be
-  delivered keeps the pending file (`/var/lib/homelab-patch/pending.json`), which
-  `homelab-patch verify` resumes. A pending file blocks `run`, so a stale one
-  cannot cause a second reboot.
+  delivered keeps the pending file (`/var/lib/homelab-patch/pending.json`). The next
+  `run` delivers it first, and does nothing else if it cannot. A change the desk no
+  longer knows is let go, to be closed in GLPI by hand.
+- **What must come back:** the `UNITS` list, and every service that was running
+  before and is enabled at boot. Services started on demand exit by themselves and
+  are not expected.
 - **Manual:** `homelab-patch run --manual "<reason>"` runs an owner's own upgrade
   through the same change, skipping the window, the reboot-cause check and
-  `unattended-upgrade`. It is recorded as the person who ran it.
+  `unattended-upgrade`, and accepts a backup up to 26 hours old. It is recorded as
+  the person who ran it.
 - **Tests:** `apt/tests/test_patch.py` covers every refusal, shadow having no side
   effect, the desk's 409 retry and stop, reboot and no-reboot paths, a service that
   does not return, close retries, resume, and manual mode.

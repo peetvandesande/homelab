@@ -228,6 +228,6 @@ apt_security_prometheus_url: "https://192.168.8.53:9090"
 # empty: fine while the host is in shadow, refused by the assert in tasks/patch.yml
 # once it is live.
 apt_security_patch_file: "{{ lookup('ansible.builtin.file', apt_security_private ~ '/servicedesk-patch/secrets.env', errors='warn') | default('', true) }}"
-apt_security_patch_key: "{{ apt_security_patch_file | regex_findall('^PATCH_KEY=(.+)$', multiline=True) | first | default('', true) }}"
+apt_security_patch_key: "{{ apt_security_patch_file | regex_findall(\"^PATCH_KEY='?(.+?)'?$\", multiline=True) | first | default('', true) }}"
 # One token per host, so a host can open a change only for itself (apt/CLAUDE.md).
 apt_security_token: "{{ (apt_security_patch_key ~ ':' ~ inventory_hostname) | hash('sha256') if apt_security_patch_key else '' }}"

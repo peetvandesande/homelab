@@ -280,6 +280,12 @@ class Conditions(Base):
                 self.assertEqual(self.calls_of("reboot"), [])
                 self.assertEqual(self.ends()[-1][0], "refused")
 
+    def test_a_mirror_being_away_is_a_refusal(self):
+        with mock.patch.object(hp, "apt_update", side_effect=RuntimeError("apt-get update failed")):
+            self.assertEqual(self.run_patch(), 0)
+        self.assertEqual(self.ends()[-1][0], "refused")
+        self.assertEqual(self.desk_paths(), [])
+
     def test_refusal_not_written_means_nothing_happens(self):
         self.action_fail = True
         self.clock.t = paris(5, 30)
@@ -302,6 +308,13 @@ class Nothing(Base):
         self.assertEqual(self.run_patch(), 0)
         self.assertEqual(self.calls_of("unattended"), [])
         self.assertEqual(self.calls_of("action"), [])
+
+    def test_a_reboot_this_host_may_not_do_opens_no_change(self):
+        self.security = []
+        self.patch_dict(hp.CONF, {"REBOOT": "false"})
+        self.require_reboot("libc6")
+        self.assertEqual(self.run_patch(), 0)
+        self.assertEqual(self.desk_paths(), [])
 
     def test_a_manual_reboot_is_not_ours(self):
         self.security = []
@@ -526,14 +539,63 @@ class Verify(Base):
         self.assertEqual(hp.verify(clock=self.clock, sleep=self.clock.sleep), 0)
         self.assertEqual(self.calls, [])
 
-    def test_stale_pending_blocks_a_second_run_and_never_reboots(self):
+    def stale_pending(self):
         pathlib.Path(hp.STATE_DIR).mkdir(parents=True, exist_ok=True)
-        pathlib.Path(hp.PENDING).write_text(json.dumps({"id": "x", "change": 3, "rebooted": True}))
+        pathlib.Path(hp.PENDING).write_text(json.dumps({"id": "x", "change": 3, "rebooted": False}))
+
+    def test_a_stale_pending_is_closed_before_a_new_change_is_opened(self):
+        self.stale_pending()
+        self.run_patch()
+        self.assertEqual(self.desk_paths()[:2], ["/change/close", "/change/open"])
+        self.assertEqual(self.calls_of("desk")[0][2]["change"], 3)
+
+    def test_a_stale_pending_that_cannot_be_closed_blocks_the_run(self):
+        self.stale_pending()
         self.require_reboot("libc6")
+        self.close_failures = 10_000
         self.assertEqual(self.run_patch(), 1)
-        self.assertEqual(self.calls, [])
-        hp.verify(clock=self.clock, sleep=self.clock.sleep)
+        self.assertNotIn("/change/open", self.desk_paths())
+        self.assertEqual(self.calls_of("unattended"), [])
         self.assertEqual(self.calls_of("reboot"), [])
+
+    def test_a_change_the_desk_does_not_know_is_let_go(self):
+        self.stale_pending()
+        self.answers["/change/close"] = [(404, {"reason": "unknown"})]
+        self.assertEqual(hp.verify(clock=self.clock, sleep=self.clock.sleep), 0)
+        self.assertFalse(os.path.exists(hp.PENDING))
+
+    def test_a_held_package_is_not_reported_as_installed(self):
+        self.security = ["openssl", "curl"]
+        with mock.patch.object(hp, "pending_names", side_effect=[["openssl", "curl"], ["curl"]]):
+            self.run_patch()
+        close = [c for c in self.calls_of("desk") if c[1] == "/change/close"][0][2]
+        self.assertIn("installed 1 security update(s): openssl; NOT installed: curl", close["detail"])
+
+
+class Settings(unittest.TestCase):
+    def test_a_run_by_hand_reads_the_same_settings_as_systemd(self):
+        with tempfile.TemporaryDirectory() as d, mock.patch.dict(hp.CONF, {"LATEST": "01:00"}, clear=True):
+            f = pathlib.Path(d) / "patch.env"
+            f.write_text("# note\nMODE=live\nUNITS=\"nginx ssh\"\nLATEST=05:00\nKEY='a=b'\n")
+            hp.load_settings(str(f))
+            self.assertEqual((hp.CONF["MODE"], hp.CONF["UNITS"], hp.CONF["LATEST"], hp.CONF["KEY"]),
+                             ("live", "nginx ssh", "01:00", "a=b"))
+
+    def test_only_services_that_start_at_boot_are_expected_back(self):
+        listing = "nginx.service loaded active running x\nsystemd-hostnamed.service loaded active running x\n"
+        def run(cmd, **kw):
+            if cmd[1] == "list-units":
+                return mock.Mock(stdout=listing)
+            return mock.Mock(stdout="enabled\n" if cmd[-1] == "nginx.service" else "static\n")
+        with mock.patch.object(hp.subprocess, "run", side_effect=run):
+            self.assertEqual(hp.running_services(), {"nginx.service"})
+
+    def test_a_manual_run_accepts_last_nights_backup(self):
+        with mock.patch.dict(hp.CONF, {"BACKUP": "prometheus"}), \
+             mock.patch.object(hp, "check_prometheus_backup") as check:
+            hp.check_backup(1, manual=True)
+            hp.check_backup(1)
+        self.assertEqual(check.call_args_list, [mock.call(1, max_age=26 * 3600), mock.call(1)])
 
 
 class Manual(Base):
