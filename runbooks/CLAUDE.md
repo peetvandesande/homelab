@@ -2,7 +2,7 @@
 
 Exact-match rules that decide what an alert runs, with no LLM involved, so they work
 with the internet down. The engine runs on **lexie** as its own `runbook` account and
-listens on `:9096`. Grafana sends it a copy of every alert, and the service desk
+listens on `:9096`. Grafana called it directly until December 2026; now the service desk
 (`servicedesk/CLAUDE.md`) asks it for one rule: line 1 by the rule matching the alert, or
 by a runbook its model picked from `GET /runbooks`, and line 2 by one the responder named.
 The desk sends `/run` with line `rule`, `1` or `2`, and runs a given runbook once per ticket. `root/` mirrors lexie's filesystem and

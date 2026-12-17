@@ -138,6 +138,11 @@ investigations in a row (`responder/CLAUDE.md`). Its alert is the only sign: a
 failed run otherwise pushes a single "could not investigate" and the next
 alert tries again.
 
+`service-desk.yaml` has two rules for the service desk on lexie (`servicedesk/CLAUDE.md`):
+`service-desk-down`, critical, when its metrics file is more than five minutes old or its
+unit is not active (NoData alerts too), and `service-desk-ai-failing`, a warning at three
+failed first-line model calls in a row. Neither is sent to the desk.
+
 `backup.yaml` covers the backups to sally (`sally/CLAUDE.md`): its two staleness
 rules treat NoData as alerting, so it must follow the first backup job.
 `sally-on-too-long` fires when sally has been on for 7 hours on end, two past
@@ -149,7 +154,7 @@ stale backup, overdue lock renewal or restore test, a lock running short,
 storage near the included 1 TB, and a night that changed over a tenth of a
 host's data, which is what mass encryption looks like.
 
-Seventy rules in all, and **a new one goes in `verify.sh`'s `RULE_UIDS`** — the
+Seventy-two rules in all, and **a new one goes in `verify.sh`'s `RULE_UIDS`** — the
 same requirement as `DASHBOARD_UIDS`, and for the same reason: a rule absent
 from the list is not asserted, so a provisioning error would drop it silently.
 `verify.sh` cross-checks the list against the uids in the provisioned files, so
@@ -249,11 +254,18 @@ The policy groups by folder and alert name, sends after 30 s (criticals 10 s)
 and repeats every 12 h (criticals 4 h). Provisioning it replaces the policy
 tree set in the UI.
 
+**Every alert also goes to the service desk** on lexie, with its resolve, repeating
+every 4 h: it becomes a GLPI ticket, worked by exact rules, then AI, then the owner
+(`servicedesk/CLAUDE.md`). Grafana no longer calls the responder or the runbook
+engine; the desk does. A copy of the heartbeat goes to the desk too, which answers
+each one by checking in with Home Assistant. While the last check-in is under 15
+minutes old, Home Assistant leaves warnings to the desk, so the phone hears of one
+only when a ticket needs a person. Criticals always go straight to the phone.
+
 The last route is a catch-all to `home-assistant`, and it has to stay last. The
-responder's route matches every alert and continues, so the policy's own
-receiver is never used, and without the catch-all a warning the responder does
-not investigate reaches nobody – which is what happened from 26 October to
-9 November 2026.
+desk's route matches every alert and continues, so the policy's own receiver is
+never used, and without the catch-all a warning reaches nobody once the desk stops
+checking in. The same gap hid warnings from 26 October to 9 November 2026.
 
 12. **The webhook id is a secret, substituted at deploy time.** It is the only
     credential an HA webhook has, so the file carries `@@HA_WEBHOOK_ID@@` and
