@@ -1,0 +1,708 @@
+#!/usr/bin/env python3
+"""Security patching as a standard change, one host at a time.
+
+Managed from homelab/apt. Standard library only. Runs as root on every enrolled
+host, from /etc/homelab/patch.env.
+
+  homelab-patch run [--manual REASON]   the nightly window, or an owner's own upgrade
+  homelab-patch verify                  after a reboot, or by hand: check, then close
+
+`run` asks the service desk to open a change for this host. The desk pauses this
+host's alerts, and answers 409 while another host's window is open. Then the host
+installs Debian security updates, reboots if one asked and REBOOT allows it, and
+verifies the result. `verify` closes the change with what it found. Every refusal
+is recorded in the action log with its reason, and nothing is installed or
+rebooted without an open change.
+
+MODE=shadow runs every read-only check and records what it would do. It calls
+neither the desk nor apt's install, and does not reboot. apt/CLAUDE.md, "Patch
+windows".
+"""
+import argparse
+import datetime
+import fcntl
+import getpass
+import glob
+import gzip
+import hashlib
+import json
+import math
+import os
+import re
+import ssl
+import subprocess
+import sys
+import tempfile
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+import zoneinfo
+
+CONF = os.environ
+STATE_DIR = "/var/lib/homelab-patch"
+PENDING = f"{STATE_DIR}/pending.json"
+LOCK = "/run/homelab-patch.lock"
+REQUIRED = "/run/reboot-required"
+DPKG_LOGS = "/var/log/unattended-upgrades/unattended-upgrades-dpkg.log*"
+BACKUP_PROM = "/var/lib/node_exporter/textfile/backup.prom"
+ACTION_LOG = "/usr/local/bin/action-log"
+ACTION = "patch:security"
+PARIS = zoneinfo.ZoneInfo("Europe/Paris")
+OVH = "https://eu.api.ovh.com/1.0"
+INSTALLED = re.compile(r"^(?:Unpacking|Setting up) ([^\s:]+)(?::\S+)? \(")
+# `Inst name [old] (new Label:suite [arch])`, the label being what names the archive.
+INST = re.compile(r"^Inst (\S+)(?: \[[^\]]*\])? \(([^)]*)\)")
+SECURITY_LABEL = re.compile(r"\bDebian-Security:")
+# Transient, per-login and templated units come and go by design, so they are not
+# expected back after a reboot.
+IGNORED_SERVICES = re.compile(r"^(run-|user@|user-runtime-dir@|session-|getty@|serial-getty@)")
+BUSY = ("activating", "active", "deactivating", "reloading")
+DESK_RETRY = 60         # seconds between 409 retries
+DESK_NO_LATEST = 30 * 60
+CLOSE_FOR = 20 * 60     # a close is retried this long: lexie and the desk restart with lenora
+WAIT_FOR = 20 * 60      # WAIT_UNITS, e.g. the off-site copy, before a window gives up
+SERVICES_FOR = 120      # services running before the install must be back within this
+SYSTEM_FOR = 600        # boot must finish within this
+
+
+class Refused(Exception):
+    """A condition failed, or the desk would not open a change. The text is the reason."""
+
+
+class DeskUnreachable(Exception):
+    pass
+
+
+def log(*a):
+    print(*a, file=sys.stderr, flush=True)
+
+
+def host():
+    return CONF.get("HOST_NAME") or os.uname().nodename
+
+
+# The action log. Who acted and why comes from the caller, so a manual run is
+# recorded as the person who ran it.
+
+def action(who, *args):
+    env = dict(os.environ, ACTION_ACTOR=who[0], ACTION_TRIGGER=who[1])
+    r = subprocess.run([ACTION_LOG, *args], capture_output=True, text=True, env=env)
+    if r.returncode:
+        raise RuntimeError(f"action log: {r.stderr.strip()}")
+    return r.stdout.strip()
+
+
+def start(who):
+    return action(who, "start", "--action", ACTION, "--targets", host())
+
+
+def finish(who, aid, outcome, detail):
+    action(who, "end", aid, "--action", ACTION, outcome, "--detail", detail[:400])
+
+
+def refuse(who, text):
+    """Record a refusal with its reason. If that cannot be written, do nothing."""
+    try:
+        aid = start(who)
+        finish(who, aid, "refused", text)
+    except RuntimeError as e:
+        log(f"{e}; doing nothing")
+        return 1
+    log(f"not patching: {text}")
+    return 0
+
+
+# 1. Is there anything to do?
+
+def apt_update():
+    r = subprocess.run(["apt-get", "-q", "update"], capture_output=True, text=True)
+    if r.returncode:
+        raise RuntimeError(f"apt-get update failed: {r.stderr.strip()[-300:]}")
+
+
+def parse_inst(text, security_only=True):
+    names = []
+    for line in text.splitlines():
+        m = INST.match(line)
+        if m and (not security_only or SECURITY_LABEL.search(m.group(2))):
+            names.append(m.group(1))
+    return names
+
+
+def pending_names(security_only):
+    """Packages apt would install. -s takes no lock, so it cannot race the daily timer."""
+    r = subprocess.run(["apt-get", "-s", "-q", "-o", "Debug::NoLocking=true",
+                        "--with-new-pkgs", "upgrade"], capture_output=True, text=True)
+    if r.returncode:
+        raise RuntimeError("apt-get could not simulate the upgrade")
+    return parse_inst(r.stdout, security_only)
+
+
+def unattended_packages():
+    """Every package unattended-upgrades has installed, from its own dpkg log."""
+    found = set()
+    for path in glob.glob(DPKG_LOGS):
+        opener = gzip.open if path.endswith(".gz") else open
+        with opener(path, "rt", errors="replace") as f:
+            for line in f:
+                m = INSTALLED.match(line)
+                if m:
+                    found.add(m.group(1))
+    return found
+
+
+def reboot_reason():
+    """The packages asking for a reboot, or None if none is needed."""
+    if not os.path.exists(REQUIRED):
+        return None
+    try:
+        with open(REQUIRED + ".pkgs") as f:
+            pkgs = sorted({l.strip() for l in f if l.strip()})
+    except OSError:
+        pkgs = []
+    if not pkgs:
+        raise Refused("a reboot is required, but nothing says which package asked")
+    other = [p for p in pkgs if p not in unattended_packages()]
+    if other:
+        raise Refused(f"not from a security update: {' '.join(other)}")
+    return pkgs
+
+
+def reboot_cause():
+    """(packages, refusal): what a reboot is needed for, or why it may not be done."""
+    try:
+        return reboot_reason(), None
+    except Refused as e:
+        return None, str(e)
+
+
+def unattended_upgrade():
+    """Installs what the origin policy allows. Output goes to the journal."""
+    return subprocess.run(["unattended-upgrade", "-v"]).returncode
+
+
+# 2. Conditions. Each is a Refused with a reason.
+
+def check_window(now):
+    latest = CONF.get("LATEST", "")
+    if not latest:
+        return
+    local = datetime.datetime.fromtimestamp(now, PARIS)
+    if local.time() > datetime.time.fromisoformat(latest):
+        raise Refused(f"{local:%H:%M} Paris time is after LATEST {latest}")
+
+
+def latest_epoch(now):
+    """The last moment a change may be opened: LATEST today, or 30 minutes on, with none."""
+    latest = CONF.get("LATEST", "")
+    if not latest:
+        return now + DESK_NO_LATEST
+    local = datetime.datetime.fromtimestamp(now, PARIS)
+    return datetime.datetime.combine(local.date(), datetime.time.fromisoformat(latest),
+                                     tzinfo=PARIS).timestamp()
+
+
+def check_pve_backup(now, prom=BACKUP_PROM, max_age=6 * 3600):
+    """lenora: every guest backed up within max_age, and no backup still running."""
+    if subprocess.run(["pgrep", "-x", "vzdump"], capture_output=True).returncode == 0:
+        raise Refused("a backup is still running")
+    stale = []
+    with open(prom) as f:
+        for line in f:
+            if line.startswith("homelab_backup_last_success_timestamp_seconds{"):
+                guest = re.search(r'guest="([^"]*)"', line).group(1)
+                if now - float(line.split()[-1]) > max_age:
+                    stale.append(guest)
+    if stale:
+        raise Refused(f"no backup tonight for {' '.join(sorted(stale))}")
+
+
+def ovh_get(path):
+    """A signed GET against the OVH API, with the read-only key."""
+    url = f"{OVH}{path}"
+    with urllib.request.urlopen(f"{OVH}/auth/time", timeout=20) as r:
+        ts = r.read().decode().strip()
+    secret, consumer = CONF["OVH_APPLICATION_SECRET"], CONF["OVH_CONSUMER_KEY"]
+    sig = "$1$" + hashlib.sha1(f"{secret}+{consumer}+GET+{url}++{ts}".encode()).hexdigest()
+    req = urllib.request.Request(url, headers={
+        "X-Ovh-Application": CONF["OVH_APPLICATION_KEY"], "X-Ovh-Consumer": consumer,
+        "X-Ovh-Timestamp": ts, "X-Ovh-Signature": sig})
+    with urllib.request.urlopen(req, timeout=20) as r:
+        return json.load(r)
+
+
+def check_ovh_backup(now, max_age=26 * 3600):
+    """ruby and jennie: OVH holds an automated backup under max_age old."""
+    try:
+        points = ovh_get(f"/vps/{CONF['OVH_SERVICE']}/automatedBackup/restorePoints?state=available")
+        points = [datetime.datetime.fromisoformat(p).timestamp() for p in points]
+    except Exception as e:
+        raise Refused(f"could not ask OVH for its backups: {e}")
+    if not points:
+        raise Refused("OVH holds no automated backup")
+    newest = max(points)
+    if now - newest > max_age:
+        raise Refused(f"OVH's newest backup is {(now - newest) / 3600:.0f} hours old")
+
+
+def check_prometheus_backup(now):
+    """Every other host: the backup age Prometheus has from lenora's vzdump run."""
+    max_age = float(CONF.get("BACKUP_MAX_AGE_HOURS") or 6) * 3600
+    name = host()
+    query = urllib.parse.urlencode(
+        {"query": f'homelab_backup_last_success_timestamp_seconds{{guest="{name}"}}'})
+    try:
+        ctx = ssl.create_default_context(cafile=CONF.get("PROMETHEUS_CA") or None)
+        with urllib.request.urlopen(f"{CONF['PROMETHEUS_URL']}/api/v1/query?{query}",
+                                    timeout=20, context=ctx) as r:
+            body = json.load(r)
+    except Exception as e:
+        raise Refused(f"could not ask Prometheus for the backup: {e}")
+    if body.get("status") != "success":
+        raise Refused("Prometheus did not answer the backup query")
+    stamps = []
+    for series in body["data"]["result"]:
+        try:
+            value = float(series["value"][1])
+        except (KeyError, IndexError, TypeError, ValueError):
+            continue
+        if math.isfinite(value):
+            stamps.append(value)
+    if not stamps:
+        raise Refused(f"Prometheus has no backup of {name}")
+    age = now - max(stamps)
+    if age > max_age:
+        raise Refused(f"the last backup of {name} is {age / 3600:.1f} hours old")
+
+
+def check_backup(now):
+    kind = CONF.get("BACKUP", "")
+    if kind == "pve":
+        check_pve_backup(now)
+    elif kind == "ovh":
+        check_ovh_backup(now)
+    elif kind == "prometheus":
+        check_prometheus_backup(now)
+    else:
+        raise Refused("no backup check is configured")
+
+
+def check_peer():
+    for url in CONF.get("PEER_PROBES", "").split():
+        try:
+            with urllib.request.urlopen(url, timeout=30) as r:
+                ok = re.search(r"^probe_success 1$", r.read().decode(), re.M)
+        except Exception:
+            ok = None
+        if not ok:
+            raise Refused(f"the other server is not answering: {url}")
+
+
+def unit_state(unit):
+    return subprocess.run(["systemctl", "is-active", unit], capture_output=True, text=True).stdout.strip()
+
+
+def wait_units(clock, sleep):
+    """Holds the window while WAIT_UNITS run, e.g. the off-site copy, for up to 20 minutes."""
+    units = CONF.get("WAIT_UNITS", "").split()
+    end = clock() + WAIT_FOR
+    while True:
+        busy = [u for u in units if unit_state(u) in BUSY]
+        if not busy:
+            return
+        if clock() + 30 > end:
+            raise Refused(f"{' '.join(busy)} still running after 20 minutes")
+        sleep(30)
+
+
+# The service desk. One helper for the HTTP, so tests stand in for the desk in one place.
+
+def desk(path, body):
+    """(status, answer) from the desk. Raises DeskUnreachable if no answer comes."""
+    ctx = ssl.create_default_context(cafile=CONF.get("DESK_CA") or None)
+    req = urllib.request.Request(
+        CONF.get("DESK_URL", "") + path, data=json.dumps(body).encode(), method="POST",
+        headers={"Authorization": f"Bearer {CONF.get('PATCH_TOKEN', '')}",
+                 "Content-Type": "application/json"})
+    try:
+        with urllib.request.urlopen(req, timeout=30, context=ctx) as r:
+            answer = json.load(r)
+            return r.status, answer if isinstance(answer, dict) else {}
+    except urllib.error.HTTPError as e:
+        try:
+            answer = json.loads(e.read().decode() or "{}")
+        except ValueError:
+            answer = {}
+        return e.code, answer if isinstance(answer, dict) else {}
+    except (OSError, ValueError) as e:
+        raise DeskUnreachable(str(e))
+
+
+def open_change(packages, reason, now, clock, sleep):
+    """The change's number. A 409 that says retry is repeated every minute until LATEST."""
+    end = latest_epoch(now)
+    while True:
+        try:
+            status, answer = desk("/change/open", {
+                "host": host(), "packages": packages,
+                "reboot_allowed": CONF.get("REBOOT") == "true", "reason": reason})
+        except DeskUnreachable as e:
+            raise Refused(f"the service desk is unreachable: {e}")
+        if status == 200 and isinstance(answer.get("change"), int):
+            return answer["change"]
+        retry = status == 409 and answer.get("retry") is True
+        if retry and clock() + DESK_RETRY <= end:
+            sleep(DESK_RETRY)
+            continue
+        text = answer.get("reason") or f"HTTP {status}"
+        if retry:
+            text = f"another window stayed open until the latest time: {text}"
+        raise Refused(f"the service desk did not open a change: {text}")
+
+
+def note_change(change, text):
+    try:
+        status, _ = desk("/change/note", {"host": host(), "change": change, "text": text[:1000]})
+    except DeskUnreachable:
+        return False
+    return status == 200
+
+
+def close_change(change, outcome, detail, clock, sleep):
+    """True once the desk has the close. Safe to repeat, so it is retried for 20 minutes."""
+    end = clock() + CLOSE_FOR
+    while True:
+        try:
+            status, _ = desk("/change/close", {"host": host(), "change": change,
+                                               "outcome": outcome, "detail": detail[:1000]})
+            if status == 200:
+                return True
+            last = f"HTTP {status}"
+        except DeskUnreachable as e:
+            last = str(e)
+        if clock() + 60 > end:
+            log(f"change {change} could not be closed: {last}")
+            return False
+        sleep(60)
+
+
+# The pending file: what a reboot or a crash must not lose.
+
+def write_pending(data):
+    os.makedirs(STATE_DIR, mode=0o700, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(dir=STATE_DIR, prefix=".pending-")
+    try:
+        os.fchmod(fd, 0o600)
+        with os.fdopen(fd, "w") as f:
+            json.dump(data, f, sort_keys=True)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, PENDING)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+
+
+def load_pending():
+    try:
+        with open(PENDING) as f:
+            return json.load(f)
+    except FileNotFoundError:
+        return None
+
+
+# System state, read through helpers so tests can stand in for systemd.
+
+def failed_units():
+    out = subprocess.run(["systemctl", "--failed", "--no-legend", "--plain"],
+                         capture_output=True, text=True).stdout
+    return {l.split()[0] for l in out.splitlines() if l.strip()}
+
+
+def running_services():
+    out = subprocess.run(["systemctl", "list-units", "--type=service", "--state=running",
+                          "--no-legend", "--plain"], capture_output=True, text=True).stdout
+    names = {l.split()[0] for l in out.splitlines() if l.strip()}
+    return {n for n in names if not IGNORED_SERVICES.match(n)}
+
+
+def system_state(clock, sleep):
+    end = clock() + SYSTEM_FOR
+    while True:
+        state = subprocess.run(["systemctl", "is-system-running"],
+                               capture_output=True, text=True).stdout.strip() or "unknown"
+        if state not in ("starting", "initializing") or clock() >= end:
+            return state
+        sleep(5)
+
+
+def interface_up(iface):
+    out = subprocess.run(["ip", "-br", "link", "show", iface], capture_output=True, text=True).stdout
+    return bool(re.search(r"\bUP\b", out))
+
+
+def guests_down():
+    """lenora's guests that should have started at boot and are not running."""
+    down = []
+    for tool in ("pct", "qm"):
+        r = subprocess.run([tool, "list"], capture_output=True, text=True)
+        for line in r.stdout.splitlines()[1:]:
+            fields = line.split()
+            vmid = fields[0]
+            status = fields[1] if tool == "pct" else fields[2]
+            cfg = subprocess.run([tool, "config", vmid], capture_output=True, text=True).stdout
+            if re.search(r"^onboot: 1$", cfg, re.M) and status != "running":
+                down.append(vmid)
+    return down
+
+
+def reboot_now():
+    return subprocess.run(["systemctl", "reboot"]).returncode
+
+
+def check_after(pending, clock, sleep):
+    """What is wrong with the host now, against the state recorded before the install."""
+    problems = []
+    if pending.get("blocked"):
+        problems.append(pending["blocked"])
+    state = system_state(clock, sleep)
+    # Degraded is accepted: a unit failed before the window is not this window's fault.
+    # A new failure is caught below.
+    if state not in ("running", "degraded"):
+        problems.append(f"system {state}")
+    new_failed = failed_units() - set(pending.get("failed_before", []))
+    if new_failed:
+        problems.append(f"failed: {' '.join(sorted(new_failed)[:8])}")
+    before = set(pending.get("running_before", []))
+    start_at = clock()
+    missing = before - running_services()
+    while missing and clock() - start_at < SERVICES_FOR:
+        sleep(10)
+        missing = before - running_services()
+    if missing:
+        problems.append(f"not running again: {' '.join(sorted(missing)[:8])}")
+    for unit in CONF.get("UNITS", "").split():
+        if unit_state(unit) != "active":
+            problems.append(f"{unit} not active")
+    for iface in CONF.get("INTERFACES", "").split():
+        if not interface_up(iface):
+            problems.append(f"{iface} not up")
+    if CONF.get("BACKUP") == "pve":
+        down = guests_down()
+        if down:
+            problems.append(f"guests not running: {' '.join(down)}")
+    if pending.get("rebooted") and os.path.exists(REQUIRED):
+        problems.append("a reboot is still required")
+    return problems
+
+
+def verify_pending(pending, clock, sleep):
+    """Check, close the change, and only then forget the pending file."""
+    who = (pending.get("actor", "homelab-patch"), pending.get("trigger", "timer: after reboot"))
+    problems = check_after(pending, clock, sleep)
+    packages = pending.get("packages", [])
+    if pending.get("manual"):
+        good = "owner's upgrade recorded"
+    elif packages:
+        good = f"installed {len(packages)} security update(s): {' '.join(packages)}"
+    else:
+        good = "no security update to install"
+    if pending.get("reboot_note"):
+        good += f"; {pending['reboot_note']}"
+    detail = "; ".join(problems) or good
+    outcome = "failed" if problems else "succeeded"
+    if not close_change(pending["change"], outcome, detail, clock, sleep):
+        finish(who, pending.get("id", ""), "failed", f"change {pending['change']} not closed: {detail}")
+        return 1
+    try:
+        os.unlink(PENDING)
+    except FileNotFoundError:
+        pass
+    finish(who, pending.get("id", ""), outcome, detail)
+    return 1 if problems else 0
+
+
+def reboot_decision(manual, now):
+    """(reboot, why). Why says what the host needs, or why it will not reboot."""
+    if not os.path.exists(REQUIRED):
+        return False, ""
+    if CONF.get("REBOOT") != "true":
+        return False, "reboot needed, not allowed on this host"
+    if manual:
+        return True, "the owner's upgrade"
+    pkgs, refusal = reboot_cause()
+    if refusal:
+        return False, f"reboot needed, not done: {refusal}"
+    try:
+        check_window(now)
+    except Refused as e:
+        return False, f"reboot needed, not done: {e}"
+    return True, f"security updates ({' '.join(pkgs or [])})"
+
+
+def shadow_text(packages, manual, reboot_pkgs, refusal):
+    if manual:
+        what = f"would record the owner's upgrade, listing {len(packages)} package(s)"
+        reboot = ("would reboot if one is required" if CONF.get("REBOOT") == "true"
+                  else "would not reboot, REBOOT is off")
+    else:
+        what = (f"would install {len(packages)} security update(s): {' '.join(packages)}"
+                if packages else "no security update to install")
+        if reboot_pkgs:
+            reboot = (f"would reboot for {' '.join(reboot_pkgs)}" if CONF.get("REBOOT") == "true"
+                      else "would need a reboot for security updates, which REBOOT does not allow")
+        elif refusal:
+            reboot = f"would not reboot: {refusal}"
+        else:
+            reboot = "no reboot needed before the install"
+    return f"{what}; {reboot}"
+
+
+def nothing_to_do(live):
+    log("nothing to install and no reboot waiting")
+    # Run anyway, as before: unattended-upgrades stamps its last run, and that stamp
+    # is what the "stopped patching" alert reads. Not in shadow, where the timer does it.
+    return unattended_upgrade() if live else 0
+
+
+def run(manual, clock=time.time, sleep=time.sleep):
+    if os.path.exists(PENDING):
+        log("a change from an earlier run is still open: homelab-patch verify must close it first")
+        return 1
+    if manual is None:
+        who = ("homelab-patch", "timer: security patch window")
+    else:
+        who = (os.environ.get("SUDO_USER") or getpass.getuser(), f"manual: {manual}")
+    live = CONF.get("MODE") == "live"
+    now = clock()
+    try:
+        if manual is None:
+            apt_update()
+            packages = pending_names(security_only=True)
+            reboot_pkgs, refusal = reboot_cause()
+            if not packages and reboot_pkgs is None:
+                return nothing_to_do(live)
+        else:
+            packages = pending_names(security_only=False)
+            reboot_pkgs, refusal = None, None
+    except RuntimeError as e:
+        log(str(e))
+        return 1
+    try:
+        if manual is None:
+            check_window(now)
+        check_backup(now)
+        check_peer()
+        wait_units(clock, sleep)
+        if manual is None:
+            check_window(clock())  # the wait may have run past LATEST
+    except Refused as e:
+        return refuse(who, str(e))
+    try:
+        aid = start(who)
+    except RuntimeError as e:
+        log(f"{e}; doing nothing")
+        return 1
+    if not live:
+        finish(who, aid, "shadow", shadow_text(packages, manual is not None, reboot_pkgs, refusal))
+        return 0
+    reason = (f"owner's upgrade: {manual}" if manual is not None
+              else "unattended Debian security updates")
+    try:
+        change = open_change(packages, reason, clock(), clock, sleep)
+    except Refused as e:
+        finish(who, aid, "refused", str(e))
+        return 0
+    pending = {"id": aid, "change": change, "host": host(), "packages": packages,
+               "actor": who[0], "trigger": who[1], "manual": manual is not None,
+               "time": now, "failed_before": sorted(failed_units()),
+               "running_before": sorted(running_services()),
+               "rebooted": False, "reboot_note": "", "blocked": ""}
+    try:
+        write_pending(pending)
+    except OSError as e:
+        text = f"could not write the pending file: {e}"
+        close_change(change, "failed", text, clock, sleep)
+        finish(who, aid, "failed", text)
+        return 1
+    if manual is None:
+        rc = unattended_upgrade()
+        if rc:
+            pending["blocked"] = f"unattended-upgrade exited {rc}"
+            try:
+                write_pending(pending)
+            except OSError:
+                pass  # the in-memory copy still closes the change as failed
+    if not pending["blocked"]:
+        reboot, why = reboot_decision(manual is not None, clock())
+        if reboot:
+            if not note_change(change, f"rebooting for {why}"):
+                pending["blocked"] = "reboot needed, but the service desk could not be told, so not rebooting"
+            else:
+                pending["rebooted"] = True
+                pending["reboot_note"] = f"rebooted for {why}"
+                try:
+                    write_pending(pending)
+                except OSError as e:
+                    pending["rebooted"] = False
+                    pending["reboot_note"] = ""
+                    pending["blocked"] = f"could not write the pending file before rebooting: {e}"
+                else:
+                    if reboot_now() == 0:
+                        log(f"rebooting for {why}")
+                        return 0  # verify runs from its timer once the host is back
+                    pending["rebooted"] = False
+                    pending["reboot_note"] = ""
+                    pending["blocked"] = "systemctl reboot failed"
+        else:
+            pending["reboot_note"] = why
+    return verify_pending(pending, clock, sleep)
+
+
+def verify(clock=time.time, sleep=time.sleep):
+    pending = load_pending()
+    if pending is None:
+        return 0
+    return verify_pending(pending, clock, sleep)
+
+
+def lock():
+    fd = os.open(LOCK, os.O_CREAT | os.O_RDWR, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        os.close(fd)
+        return None
+    return fd
+
+
+def main(argv):
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    commands = parser.add_subparsers(dest="command", required=True)
+    r = commands.add_parser("run")
+    r.add_argument("--manual", metavar="REASON", help="an owner's own upgrade, with its reason")
+    commands.add_parser("verify")
+    args = parser.parse_args(argv)
+    if args.command == "run" and args.manual is not None and not args.manual.strip():
+        parser.error("--manual needs a reason")
+    fd = lock()
+    if fd is None:
+        log("another homelab-patch is running")
+        return 1
+    try:
+        if args.command == "run":
+            return run(args.manual)
+        return verify()
+    except RuntimeError as e:
+        log(str(e))
+        return 1
+    finally:
+        os.close(fd)
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

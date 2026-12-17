@@ -160,6 +160,44 @@ back to `shadow`, or anything else about this policy, is a pull request for the
 owner. Settings, OVH key included, are in
 `/etc/homelab/security-reboot.env`, root only. `tests/` covers each condition.
 
+## Patch windows (homelab-patch)
+
+Every enrolled host, plus ruby and jennie, installs its security updates inside a
+nightly window as one standard change in GLPI, through the service desk
+(`servicedesk/`). `homelab-patch run` checks the window, backup, peers and
+`WAIT_UNITS`, then asks the desk to open a change. The desk pauses that host's
+alerts and answers 409 while another host's window is open. The host installs with
+the same origin policy as above, reboots only if a security update asked and
+`REBOOT` allows, and `verify` checks the host came back before closing the change.
+Each refusal is recorded in the action log with its reason, and nothing is
+installed or rebooted without an open change.
+
+**Every host is in `shadow` today.** In shadow, `run` does the read-only checks,
+records what it would do under `patch:security` and stops: no desk call, no
+install, no reboot. The times, modes and units are in the role's
+`apt_security_patch_hosts` table, not here. A live host has
+`apt-daily-upgrade.timer` disabled, because it installs only inside its window.
+
+`homelab-security-reboot` is still in force on lenora, ruby and jennie until the
+live cut-over. Two programs must not both reboot a host, so the new one reboots
+nothing in shadow and the old one stays as it is.
+
+- **Settings** are `/etc/homelab/patch.env`, root only. `PATCH_TOKEN` is
+  `sha256(PATCH_KEY:host)`, so a host can open a change only for itself. The key
+  is read from `homelab-private/servicedesk-patch/secrets.env`, the same way as the
+  OVH key.
+- **Failure:** `verify` closes the change as failed and exits 1, and the desk
+  refuses the other hosts for the rest of the night. A close that cannot be
+  delivered keeps the pending file (`/var/lib/homelab-patch/pending.json`), which
+  `homelab-patch verify` resumes. A pending file blocks `run`, so a stale one
+  cannot cause a second reboot.
+- **Manual:** `homelab-patch run --manual "<reason>"` runs an owner's own upgrade
+  through the same change, skipping the window, the reboot-cause check and
+  `unattended-upgrade`. It is recorded as the person who ran it.
+- **Tests:** `apt/tests/test_patch.py` covers every refusal, shadow having no side
+  effect, the desk's 409 retry and stop, reboot and no-reboot paths, a service that
+  does not return, close retries, resume, and manual mode.
+
 ## Metrics
 
 `homelab-apt-textfile` runs hourly and writes `apt.prom` into

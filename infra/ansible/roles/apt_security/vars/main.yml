@@ -49,3 +49,185 @@ apt_security_ovh: "{{ lookup('ansible.builtin.file', apt_security_private ~ '/ov
 apt_security_commit: >-
   {{ lookup('ansible.builtin.pipe', 'git -C ' ~ role_path
      ~ ' log -1 --format=%H -- :/apt :/infra/ansible/roles/apt_security :/infra/scripts/action-log') }}
+
+# Patch windows (homelab/apt, "Patch windows"): every host, as one standard change
+# in GLPI through the service desk. Times are Paris. mode is shadow everywhere until
+# each host has closed a real change: shadow records what it would do and installs
+# and reboots nothing. latest is the last minute a change may open or a reboot start;
+# empty means no limit (hermes). reboot says whether this host may reboot for a
+# security update. units are the essential units checked after a reboot; wait_units
+# are held for before the window starts.
+apt_security_patch_hosts:
+  lenora:
+    mode: shadow
+    at: "04:00"
+    latest: "04:20"
+    backup: pve
+    reboot: true
+    units: >-
+      pve-cluster pvedaemon pveproxy pvestatd pve-guests zfs-zed nfs-server
+      prometheus-node-exporter alloy
+  ruby:
+    mode: shadow
+    at: "04:30"
+    latest: "05:00"
+    backup: ovh
+    ovh_service: vps-5ca50660.vps.ovh.net
+    reboot: true
+    units: >-
+      nginx postfix dovecot rspamd named mariadb redis-server docker fail2ban ssh
+      alloy prometheus-node-exporter prometheus-blackbox-exporter
+    interfaces: wg0 wg1 wg2
+  themis:
+    mode: shadow
+    at: "04:35"
+    latest: "05:55"
+    backup: prometheus
+    reboot: false
+    units: dnsdist prometheus-node-exporter alloy
+  delphi:
+    mode: shadow
+    at: "04:40"
+    latest: "05:55"
+    backup: prometheus
+    reboot: false
+    units: pdns-recursor prometheus-node-exporter alloy
+  pythia:
+    mode: shadow
+    at: "04:45"
+    latest: "05:55"
+    backup: prometheus
+    reboot: false
+    units: pdns prometheus-node-exporter alloy
+  prometheus:
+    mode: shadow
+    at: "04:50"
+    latest: "05:55"
+    backup: prometheus
+    reboot: false
+    units: prometheus prometheus-blackbox-exporter prometheus-node-exporter alloy
+  grafana:
+    mode: shadow
+    at: "04:55"
+    latest: "05:55"
+    backup: prometheus
+    reboot: false
+    units: grafana-server prometheus-node-exporter alloy
+  loki:
+    mode: shadow
+    at: "05:00"
+    latest: "05:55"
+    backup: prometheus
+    reboot: false
+    units: loki prometheus-node-exporter alloy
+  pistis:
+    mode: shadow
+    at: "05:05"
+    latest: "05:55"
+    backup: prometheus
+    reboot: false
+    units: step-ca nginx prometheus-node-exporter alloy
+  jellyfin:
+    mode: shadow
+    at: "05:10"
+    latest: "05:55"
+    backup: prometheus
+    reboot: false
+    units: jellyfin prometheus-node-exporter alloy
+  navidrome:
+    mode: shadow
+    at: "05:15"
+    latest: "05:55"
+    backup: prometheus
+    reboot: false
+    units: navidrome prometheus-node-exporter alloy
+  talos:
+    mode: shadow
+    at: "05:20"
+    latest: "05:55"
+    backup: prometheus
+    reboot: false
+    units: forgejo-runner prometheus-node-exporter alloy
+  metis:
+    mode: shadow
+    at: "05:25"
+    latest: "05:55"
+    backup: prometheus
+    reboot: true
+    units: >-
+      qemu-guest-agent nftables ollama nvidia-gpu-exporter
+      prometheus-node-exporter alloy
+  jennie:
+    mode: shadow
+    at: "05:10"
+    latest: "05:50"
+    backup: ovh
+    ovh_service: vps-25b6f22d.vps.ovh.net
+    reboot: true
+    units: named ssh alloy prometheus-node-exporter prometheus-blackbox-exporter
+    interfaces: wg2 wg3
+    # jennie waits until ruby answers mail and HTTPS, asking its own blackbox
+    # exporter, which probes ruby's public addresses anyway.
+    peer_probes: >-
+      http://192.168.254.2:9115/probe?module=smtp_mail&target=145.239.73.18:25
+      http://192.168.254.2:9115/probe?module=https_ruby&target=https://145.239.73.18/
+  forgejo:
+    mode: shadow
+    at: "05:30"
+    latest: "06:00"
+    backup: prometheus
+    reboot: false
+    wait_units: offsite-backup.service
+    units: forgejo prometheus-node-exporter alloy
+  moby:
+    mode: shadow
+    at: "05:35"
+    latest: "06:00"
+    backup: prometheus
+    reboot: false
+    wait_units: offsite-backup.service
+    units: docker nginx homelab-extra-addresses prometheus-node-exporter alloy
+  glpi:
+    mode: shadow
+    at: "05:40"
+    latest: "06:00"
+    backup: prometheus
+    reboot: false
+    wait_units: offsite-backup.service
+    units: mariadb php8.4-fpm nginx prometheus-node-exporter alloy
+  lexie:
+    mode: shadow
+    at: "05:50"
+    latest: "06:00"
+    backup: prometheus
+    reboot: false
+    wait_units: offsite-backup.service
+    units: >-
+      responder runbook-engine service-desk forgejo-runner
+      prometheus-node-exporter alloy
+  hermes:
+    # A VM that is usually off: its timer is persistent, and it also runs ten minutes
+    # after each boot. No latest, and a backup up to 26 hours old, as it is not nightly.
+    mode: shadow
+    at: "05:45"
+    latest: ""
+    boot_run: true
+    backup: prometheus
+    backup_max_age_hours: 26
+    reboot: false
+    units: docker prometheus-node-exporter alloy
+apt_security_patch: "{{ apt_security_patch_hosts[inventory_hostname] }}"
+# Ruby and jennie are not in FLEET, so they have no /etc/homelab-tls; they get the
+# public root from the repo instead. The desk and Prometheus are both on the lab CA.
+apt_security_outside: "{{ inventory_hostname in ['ruby', 'jennie'] }}"
+apt_security_ca: "{{ '/etc/homelab/lab-root.crt' if apt_security_outside else '/etc/homelab-tls/root_ca.crt' }}"
+apt_security_repo: "{{ role_path }}/../../../.."
+apt_security_desk_url: "https://192.168.8.24:9097"
+apt_security_prometheus_url: "https://192.168.8.53:9090"
+# The desk's key, from the same private checkout as the OVH key. Missing, it is
+# empty: fine while the host is in shadow, refused by the assert in tasks/patch.yml
+# once it is live.
+apt_security_patch_file: "{{ lookup('ansible.builtin.file', apt_security_private ~ '/servicedesk-patch/secrets.env', errors='warn') | default('', true) }}"
+apt_security_patch_key: "{{ apt_security_patch_file | regex_findall('^PATCH_KEY=(.+)$', multiline=True) | first | default('', true) }}"
+# One token per host, so a host can open a change only for itself (apt/CLAUDE.md).
+apt_security_token: "{{ (apt_security_patch_key ~ ':' ~ inventory_hostname) | hash('sha256') if apt_security_patch_key else '' }}"
