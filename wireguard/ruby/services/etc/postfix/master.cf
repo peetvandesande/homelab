@@ -28,6 +28,7 @@ smtp      inet  n       -       y       -       -       smtpd
   -o smtpd_tls_security_level=may
   -o smtpd_sasl_auth_enable=no
   -o smtpd_client_connection_count_limit=10
+  -o smtpd_client_restrictions=check_client_access,cidr:/etc/postfix/helpdesk_clients.cidr,check_recipient_access,texthash:/etc/postfix/helpdesk_recipients
 
 # Optional, once the migration is stable: front port 25 with postscreen.
 #smtp      inet  n       -       y       -       1       postscreen
