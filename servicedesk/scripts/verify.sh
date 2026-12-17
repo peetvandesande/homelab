@@ -87,7 +87,7 @@ if ((full)); then
   l3_before=$(metric 'service_desk_tickets_open{line="3"}')
   send firing "full$fp" "Service desk verify unmatched" lexie warning "Nothing is wrong: this is a synthetic alert."
   at3() { [[ $(metric 'service_desk_tickets_open{line="3"}') -gt $l3_before ]]; }
-  wait_for 900 at3 && pass "it reached line 3 (the owner was pushed once)" || bad "it reached line 3" "not within 15 minutes"
+  wait_for 900 at3 && pass "it reached line 3 (look at the phone: one push, linking to the ticket)" || bad "it reached line 3" "not within 15 minutes"
   send resolved "full$fp" "Service desk verify unmatched" lexie warning
   gone() { [[ $(metric 'service_desk_tickets_open{line="3"}') -le $l3_before ]]; }
   wait_for 120 gone && pass "its resolve solved the ticket on line 3" || warn "its resolve solved the ticket" "still open; solve it in GLPI"
