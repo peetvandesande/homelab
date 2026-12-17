@@ -214,10 +214,8 @@ line in the ticket's content and runs `assign_appliance` with `regex_result`, so
 the appliance of that exact name (case-insensitive) is linked to the ticket. The
 **change rule** (a `RuleChange`, on creation) does the same for a change. The role
 keeps both in `glpi_service_rules`, one rule per collection, and `tasks/service-rule.yml`
-makes each. Its API path, `/Rule/Collection/Change/Rule`, is inferred from the ticket
-one and has not been checked against GLPI: the first apply on glpi will show whether it
-is right. The owner has confirmed that `RuleChange` has `assign_appliance`; its
-`content` criterion has not been checked.
+makes each. GLPI 11.0.13's source has both collections, the `content` criterion and
+`assign_appliance` for changes as for tickets.
 
 The line works as plain text, as HTML (`<p>Service: DNS</p>`) and as GLPI's escaped
 HTML (`&lt;p&gt;Service: DNS&lt;/p&gt;`): the name ends at a newline, `<` or `&`,
