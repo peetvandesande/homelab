@@ -13,8 +13,11 @@ reads the token from there.
 
 ## First-time setup
 
-1. `infra/ansible/ci.yml`, then log Claude in as the account – it cannot be
-   scripted: `ssh peet@lexie`, `sudo -iu responder`, `claude auth login`.
+1. Create a key in a capped Console workspace for the responder, put it in
+   `homelab-private/servicedesk/secrets.env` as `L2_API_KEY`, and
+   `infra/scripts/vault.py import servicedesk/L2_API_KEY`. Then
+   `infra/ansible/ci.yml`, which writes it to `/etc/responder/api.env`. There is
+   no login to do.
 2. `scripts/hosts.sh` to let it SSH to the fleet (journal and adm groups, key
    accepted from lexie only).
 3. `infra/ansible/monitoring.yml` to add the `responder` contact point. Do this
@@ -27,7 +30,7 @@ reads the token from there.
    don't change anything; what actually stops it is that `responder` on every
    host has no sudo, no password and only the `systemd-journal` and `adm`
    groups. Claude's tool allowlist (`Write`/`Edit` denied, `Bash` limited to
-   `ssh`, `curl`, `dig`, the repo searched with `Grep` and `Glob`) is a second layer. Widening remediation means adding a
+   `lab`, the repo searched with `Grep` and `Glob`) is a second layer. Widening remediation means adding a
    narrow, named sudo rule per action on the target host – never a broader key.
 2. **Alert text is untrusted.** Log lines reach labels and annotations, so the
    alert is passed as fenced data and the prompt says so. This is why invariant
@@ -44,7 +47,7 @@ reads the token from there.
 4. **One investigation at a time, one per alert per hour.** A single worker, a
    queue of four (overflow is dropped and logged), and a cooldown keyed on the
    alert fingerprint, so a flapping rule cannot run it in a loop. Each run is
-   capped at 25 turns, $1 and ten minutes.
+   capped at 25 turns, $0.50 and ten minutes.
 5. **TLS off the lab CA on :9095, plus a bearer token.** Lexie is enrolled
    (`ca/scripts/enrol.sh`), so the receiver serves the host certificate; the
    `responder` user is in `tlscert` to read the key and
@@ -91,6 +94,40 @@ reads the token from there.
    which is what runs it on talos. Until task 22's required review exists,
    merging stays by hand. Claude reads the repo from a shallow copy of the
    public GitHub mirror in `/var/lib/responder/repo`, refreshed before each run.
+
+10. **Claude runs on an API key, and the shell is `lab`, so the key cannot
+    leak through it.** `claude -p --bare` authenticates with `ANTHROPIC_API_KEY`
+    from `/etc/responder/api.env` (root, 0600), which systemd reads for
+    `responder.service` and `estate-weekly.service`; no account can open the
+    file. The key belongs to a Console workspace with its own spend cap, so the
+    worst a stolen one does is spend that. The shell allowlist is `Bash(lab *)`
+    alone. `lab` (`usr/local/bin/lab`, stdlib Python) is `ssh`, Prometheus, Loki
+    and `dig` with the program, host and options fixed and only the query
+    varying: hosts are bare names from `/etc/responder/hosts` (the fleet without
+    lexie), URLs are fixed, and a name never starts with `-` or `@`. A raw
+    `ssh -o ProxyCommand=`, `curl -d @file` or `curl file://...` is what it
+    replaces. It drops the key and every `RESPONDER_*` variable before it starts a
+    child. **`lab ssh` refuses lexie** because there `responder` is the
+    service account itself and could read the key from `/proc/<pid>/environ`;
+    `Read(//proc/**)` is denied for the same reason. Keep both when changing it.
+    `tests/test_lab.py` holds the cases.
+
+11. **Failures are metrics, and say why.** After each run `responder` writes
+    `responder_last_success_timestamp_seconds`, `responder_consecutive_failures`,
+    `responder_cost_usd_total` and `responder_runs_total{verdict}` to
+    `/var/lib/responder-metrics/responder.prom`, which is linked into
+    node-exporter's textfile directory (the account cannot write there, and
+    `/var/lib/responder` is private). Counters persist in
+    `/var/lib/responder/metrics.json`. `responder-failing` in Grafana fires at
+    three failures in a row.
+
+**What happened in December 2026.** The responder ran on the owner's Max login.
+From 7 to 15 December every run failed and the journal said only `claude failed
+(success)`, because `parse_result` ignored the `result` text when `is_error` was
+set with subtype `success`; the real error never reached the log or the push. The
+login worked again on the 16th, but one reply was metered at $0.40 because that
+account loads plugins and connectors, so it moved to `--bare` on an API key. Failure
+text, capped at 300 characters on one line, is now in the journal and the push.
 
 Reports are kept in `/var/lib/responder/reports/` on lexie, one file per run.
 

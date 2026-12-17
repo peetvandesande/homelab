@@ -1,5 +1,5 @@
 ---
-# No SSH key and no sudo: in shadow mode this account can change nothing.
+# No sudo, and no host accepts its key: in shadow mode this account can change nothing.
 - name: Create the account
   ansible.builtin.user:
     name: runbook
@@ -19,6 +19,21 @@
     owner: runbook
     group: runbook
     mode: "0700"
+
+# For reaching the hosts once runbooks go live. Nothing accepts the public half
+# until it is committed as runbooks/runbook.pub and fleet.yml has run.
+- name: Create its SSH directory
+  ansible.builtin.file:
+    path: /var/lib/runbook/.ssh
+    state: directory
+    owner: runbook
+    group: runbook
+    mode: "0700"
+
+- name: Generate its key once
+  ansible.builtin.command:
+    cmd: runuser -u runbook -- ssh-keygen -q -t ed25519 -N "" -C runbook@lexie -f /var/lib/runbook/.ssh/id_ed25519
+    creates: /var/lib/runbook/.ssh/id_ed25519
 
 - name: Create the settings directory
   ansible.builtin.file:

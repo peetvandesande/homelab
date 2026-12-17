@@ -25,10 +25,21 @@ $R 'runuser -u responder -- sudo -n true' >/dev/null 2>&1 \
   && bad "responder has no sudo" "it has" || pass "responder has no sudo"
 $R 'runuser -u responder -- curl -fsS --max-time 8 -o /dev/null https://prometheus.home:9090/-/healthy' \
   && pass "responder reaches Prometheus over verified TLS" || bad "responder reaches Prometheus" "failed"
-if $R 'runuser -u responder -- env HOME=/var/lib/responder claude auth status' 2>&1 | grep -q '"loggedIn": true'; then
-  pass "claude is logged in as responder"
-else
-  warn "claude is not logged in as responder" "sudo -iu responder, then: claude auth login"
-fi
+[[ $($R 'stat -c "%U:%G %a" /etc/responder/api.env') == "root:root 600" ]] \
+  && pass "the API key file is root-only (root:root 600)" || bad "the API key file is root-only" "check /etc/responder/api.env"
+$R 'runuser -u responder -- cat /etc/responder/api.env' >/dev/null 2>&1 \
+  && bad "responder cannot read the API key file" "it can" || pass "responder cannot read the API key file"
+$R 'systemctl show responder -p EnvironmentFiles' | grep -q api.env \
+  && pass "responder.service loads the key" || bad "responder.service loads the key" "no EnvironmentFile"
+$R 'grep -qx lexie /etc/responder/hosts' \
+  && bad "lab's host list leaves out lexie" "lexie is listed" || pass "lab's host list leaves out lexie"
+$R 'runuser -u responder -- lab ssh lexie uptime' 2>&1 | grep -q "does not reach lexie" \
+  && pass "lab refuses lexie" || bad "lab refuses lexie" "not refused"
+$R 'runuser -u responder -- lab ssh -oProxyCommand=id prometheus uptime' >/dev/null 2>&1 \
+  && bad "lab refuses an option as a host" "it ran" || pass "lab refuses an option as a host"
+$R 'runuser -u responder -- lab prom up' 2>&1 | grep -q '^up{' \
+  && pass "lab reaches Prometheus over verified TLS" || bad "lab reaches Prometheus" "no result"
+$R 'grep -q "^responder_consecutive_failures " /var/lib/node_exporter/textfile/responder.prom' \
+  && pass "responder metrics are published" || bad "responder metrics are published" "no responder.prom"
 
 (( fail )) && { echo "== $fail failure(s)"; exit 1; } || echo "== ok"

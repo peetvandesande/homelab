@@ -621,6 +621,8 @@ access the automation does not have.
 | `grafana/HA_WEBHOOK_ID`, `responder/HA_WEBHOOK_ID` | Home Assistant automation | `infra/ansible/monitoring.yml`, `infra/ansible/ci.yml` |
 | `grafana/HEALTHCHECKS_PING_URL` | Healthchecks.io – *person* | `infra/ansible/monitoring.yml` |
 | `responder/RESPONDER_TOKEN` | Generate new | `infra/ansible/ci.yml` |
+| `servicedesk/L2_API_KEY` | New key in the responder's capped Console workspace, then revoke the old – *person* | `infra/ansible/ci.yml` (lexie) |
+| `servicedesk/L1_API_KEY` | New key in the first-level desk's capped Console workspace – *person*; nothing uses it yet | Nothing yet; its consumer arrives in a later change |
 | `n8n/SMTP_PASSWD`, `n8n-sogode/SMTP_PASSWD` | Mailbox on ruby – *person* | `infra/ansible/apps.yml` |
 | `glpi/MAIL_PASSWORD` | Mailbox `helpdesk@itsm.sogode.com` on ruby – *person* | `infra/ansible/deploy-access.yml`, then a merge touching `glpi/` or `apps.yml` |
 | `glpi/ADMIN_PASSWORD` | Generate new; used only when `peet` is created in GLPI | Nothing afterwards: GLPI holds it (`glpi/CLAUDE.md` invariant 2) |

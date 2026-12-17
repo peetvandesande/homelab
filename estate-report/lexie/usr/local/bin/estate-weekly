@@ -806,11 +806,14 @@ def interpret(period):
     task = f"{brief}\n\n<report-data>\n{facts}\n</report-data>\n"
     with tempfile.TemporaryDirectory() as cwd:   # nothing to read, no project settings
         r = subprocess.run(
-            ["claude", "-p", "--tools", "", "--strict-mcp-config", "--no-session-persistence",
+            ["claude", "-p", "--bare", "--model", "claude-haiku-5-5",
+             "--tools", "", "--strict-mcp-config", "--no-session-persistence",
              "--max-turns", "2", "--max-budget-usd", "0.50", "--output-format", "text"],
             input=task, capture_output=True, text=True, timeout=600, cwd=cwd)
     if r.returncode != 0:
-        raise RuntimeError(f"claude exited {r.returncode}: {r.stderr.strip()[-300:]}")
+        # Text mode prints an API error on either stream, so show both, on one line.
+        said = " ".join(f"{r.stderr} {r.stdout}".split())[:300]
+        raise RuntimeError(f"claude exited {r.returncode}: {said}")
     text = r.stdout.strip()
     first, _, rest = text.partition("\n")
     m = re.match(r"VERDICT:\s*(smooth sailing|needs attention)\s*$", first.strip(), re.I)

@@ -133,6 +133,11 @@ called patched — so this group must not be provisioned until every host in
 `web-visits.yaml` alerts when visitors have not been counted for two nights
 (`web-visits/CLAUDE.md`).
 
+`responder.yaml` alerts, as a warning, when the AI responder has failed three
+investigations in a row (`responder/CLAUDE.md`). Its alert is the only sign: a
+failed run otherwise pushes a single "could not investigate" and the next
+alert tries again.
+
 `backup.yaml` covers the backups to sally (`sally/CLAUDE.md`): its two staleness
 rules treat NoData as alerting, so it must follow the first backup job.
 `sally-on-too-long` fires when sally has been on for 7 hours on end, two past
@@ -144,7 +149,7 @@ stale backup, overdue lock renewal or restore test, a lock running short,
 storage near the included 1 TB, and a night that changed over a tenth of a
 host's data, which is what mass encryption looks like.
 
-Sixty-five rules in all, and **a new one goes in `verify.sh`'s `RULE_UIDS`** — the
+Seventy rules in all, and **a new one goes in `verify.sh`'s `RULE_UIDS`** — the
 same requirement as `DASHBOARD_UIDS`, and for the same reason: a rule absent
 from the list is not asserted, so a provisioning error would drop it silently.
 `verify.sh` cross-checks the list against the uids in the provisioned files, so

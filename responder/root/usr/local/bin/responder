@@ -27,6 +27,7 @@ import subprocess
 import sys
 import threading
 import time
+from typing import NamedTuple
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 BIND = os.environ["RESPONDER_BIND"]
@@ -46,6 +47,12 @@ MAX_BODY = 256 * 1024
 MIRROR = "https://github.com/peetvandesande/homelab.git"
 CHECKOUT = f"{HOME}/repo"
 PROPOSALS = "/var/spool/responder-pr"
+# Counters survive restarts in STATE_METRICS; node-exporter reads the .prom file
+# through a symlink the role makes, because /var/lib/responder is private to this
+# account and the textfile directory is root's.
+STATE_METRICS = f"{HOME}/metrics.json"
+PROM = os.environ.get("RESPONDER_PROM", "/var/lib/responder-metrics/responder.prom")
+VERDICTS = ("action-needed", "no-action", "unsure", "failed")
 DIFF = re.compile(r"^```diff[ \t]*\n.*?^```[ \t]*$", re.S | re.M)
 
 VERDICT = re.compile(r"^\s*VERDICT:\s*(action-needed|no-action|unsure)\s*$", re.I | re.M)
@@ -124,40 +131,71 @@ def investigate(alert):
     )
     cmd = [
         "claude", "-p", task,
+        # --bare: no plugins, connectors, hooks or memory, so a run is billed for
+        # the prompt and nothing else. Auth is ANTHROPIC_API_KEY, from the unit.
+        "--bare", "--model", "claude-sonnet-5-5",
         "--append-system-prompt", system,
         "--permission-mode", "dontAsk",
-        # Grep and Glob search the repository; Bash is for reaching hosts and
-        # APIs, so `grep` in the shell is refused. The Read denies cover them too.
-        "--allowedTools", "Bash(ssh *)", "Bash(curl *)", "Bash(dig *)", "Read", "Grep", "Glob",
+        # Grep and Glob search the repository; Bash is only for `lab`, which
+        # validates what it is given. A raw ssh, curl or dig would let injected
+        # text pick options such as ProxyCommand or file:// URLs.
+        "--allowedTools", "Bash(lab *)", "Read", "Grep", "Glob",
         "--disallowedTools", "Write", "Edit", "NotebookEdit",
         "Read(//etc/responder/**)", "Read(//etc/estate-report/**)",
+        # /proc/<pid>/environ of this service holds the API key.
+        "Read(//proc/**)", "Read(//var/lib/responder/.ssh/**)",
         "--max-turns", "25",
-        "--max-budget-usd", "1",
+        "--max-budget-usd", "0.50",
         "--no-session-persistence",
         "--output-format", "json",
     ]
-    # Its own token and the webhook stay out of Claude's environment.
+    # Its own token and the webhook stay out of Claude's environment. The API key
+    # stays: Claude needs it, and `lab` drops it before starting anything.
     env = {k: v for k, v in os.environ.items() if not k.startswith("RESPONDER_")}
     r = subprocess.run(cmd, capture_output=True, text=True, timeout=TIMEOUT,
                        cwd=f"{HOME}/work", stdin=subprocess.DEVNULL, env=env)
     return parse_result(r.returncode, r.stdout, r.stderr)
 
 
+class Result(NamedTuple):
+    report: str
+    denied: list
+    cost: float
+
+
+class ClaudeError(RuntimeError):
+    """A failed run; `cost` is what it spent before failing, which still counts."""
+    def __init__(self, message, cost=0.0):
+        super().__init__(message)
+        self.cost = cost
+
+
+def one_line(text, limit=300):
+    return " ".join(str(text).split())[:limit]
+
+
 def parse_result(code, stdout, stderr):
-    """(report, refused tool calls) from `claude -p --output-format json`.
+    """Result(report, refused tool calls, cost in USD) from `claude -p --output-format json`.
 
     Sessions are not kept, so the refusals are the only record of what Claude
     was stopped from doing – the difference between "no shell" and "concluded
-    it had no shell". A failed run raises, naming them."""
+    it had no shell". A failed run raises ClaudeError, naming Claude's own error
+    text and the refusals: from 7 to 15 December 2026 every run said only
+    "claude failed (success)" because the text was dropped."""
     try:
         d = json.loads(stdout)
     except ValueError:
-        raise RuntimeError(f"claude exited {code}: {(stderr or stdout).strip()[-500:]}")
+        raise ClaudeError(f"claude exited {code}: {one_line((stderr or stdout).strip()[-500:])}")
     denied = [describe(x) for x in d.get("permission_denials") or []]
+    cost = float(d.get("total_cost_usd") or 0)
     if code != 0 or d.get("is_error") or "result" not in d:
         why = f"claude failed ({d.get('subtype') or f'exit {code}'})"
-        raise RuntimeError(why + "".join(f"; refused {x}" for x in denied[:3]))
-    return d["result"].strip(), denied
+        detail = " ".join(f"{k}: {d[k]}" for k in ("result", "api_error_status")
+                          if d.get(k) not in (None, ""))
+        if detail:
+            why += f": {one_line(detail)}"
+        raise ClaudeError(why + "".join(f"; refused {x}" for x in denied[:3]), cost)
+    return Result(d["result"].strip(), denied, cost)
 
 
 def describe(denial):
@@ -195,6 +233,55 @@ def push(title, text, status="firing"):
                    check=True, capture_output=True)
 
 
+def record(verdict, cost):
+    """Count a finished run and republish the metrics. `failed` is the only verdict
+    that is not a success; any other resets the failure streak."""
+    with lock:
+        try:
+            with open(STATE_METRICS) as f:
+                m = json.load(f)
+        except (OSError, ValueError):
+            m = {}
+        if verdict is not None:
+            runs = m.setdefault("runs", {})
+            runs[verdict] = runs.get(verdict, 0) + 1
+            m["cost_usd_total"] = m.get("cost_usd_total", 0) + cost
+            if verdict == "failed":
+                m["consecutive_failures"] = m.get("consecutive_failures", 0) + 1
+            else:
+                m["consecutive_failures"] = 0
+                m["last_success"] = int(time.time())
+            with open(STATE_METRICS + ".tmp", "w") as f:
+                json.dump(m, f)
+            os.replace(STATE_METRICS + ".tmp", STATE_METRICS)
+        write_prom(m)
+
+
+def write_prom(m, path=None):
+    path = path or PROM
+    runs = m.get("runs", {})
+    lines = [
+        "# HELP responder_last_success_timestamp_seconds When an investigation last completed.",
+        "# TYPE responder_last_success_timestamp_seconds gauge",
+        f"responder_last_success_timestamp_seconds {m.get('last_success', 0)}",
+        "# HELP responder_consecutive_failures Investigations failed since the last success.",
+        "# TYPE responder_consecutive_failures gauge",
+        f"responder_consecutive_failures {m.get('consecutive_failures', 0)}",
+        "# HELP responder_cost_usd_total What Claude reported spending on investigations.",
+        "# TYPE responder_cost_usd_total counter",
+        f"responder_cost_usd_total {m.get('cost_usd_total', 0):.4f}",
+        "# HELP responder_runs_total Investigations by verdict; failed is one that gave none.",
+        "# TYPE responder_runs_total counter",
+    ] + [f'responder_runs_total{{verdict="{v}"}} {runs.get(v, 0)}' for v in VERDICTS]
+    try:
+        with open(path + ".tmp", "w") as f:
+            f.write("\n".join(lines) + "\n")
+        os.chmod(path + ".tmp", 0o644)
+        os.replace(path + ".tmp", path)
+    except OSError as e:   # metrics must never stop an investigation
+        log(f"could not publish {path}: {e}")
+
+
 def worker():
     while True:
         alert = work.get()
@@ -202,10 +289,13 @@ def worker():
         name = labels.get("alertname", "unknown")
         if labels.get("key"):   # the weekly report's items share one alert name
             name = f"{name}: {labels['key']}"[:90]
+        counted = False
         try:
             refresh_checkout()
-            report, denied = investigate(alert)
+            report, denied, cost = investigate(alert)
             verdict, text = split_verdict(report)
+            record(verdict, cost)
+            counted = True
             os.makedirs(REPORTS, exist_ok=True)
             safe = re.sub(r"[^A-Za-z0-9_.-]+", "_", name)[:80]   # label text is untrusted
             base = f"{time.strftime('%Y%m%dT%H%M%S')}-{safe}-{verdict}.md"
@@ -234,9 +324,11 @@ def worker():
             else:
                 push(f"Responder: {name} (unsure)", text)
         except Exception as e:  # one bad alert must not stop the worker
+            if not counted:
+                record("failed", getattr(e, "cost", 0.0))
             # TimeoutExpired's own message is the whole command line, prompt included.
             why = (f"timed out after {e.timeout:.0f}s" if isinstance(e, subprocess.TimeoutExpired)
-                   else str(e)[:300])
+                   else one_line(e))
             log(f"investigating {name!r} failed: {why}")
             try:  # silence would look like "nothing to do"
                 push(f"Responder could not investigate: {name}", why)
@@ -288,6 +380,7 @@ class Handler(BaseHTTPRequestHandler):
 
 if __name__ == "__main__":
     os.makedirs(f"{HOME}/work", exist_ok=True)
+    record(None, 0)   # the file exists from the first start, with the counts so far
     threading.Thread(target=worker, daemon=True).start()
     httpd = ThreadingHTTPServer((BIND, PORT), Handler)
     # Read once at start; the post-renew hook restarts the service on renewal.

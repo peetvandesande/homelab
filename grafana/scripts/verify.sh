@@ -128,6 +128,8 @@ RULE_UIDS=(
   # probes.yaml
   dns-resolution-failing internet-unreachable lab-cert-expiring lab-service-unhealthy
   lab-tls-failing tunnel-down
+  # responder.yaml
+  responder-failing
   # router.yaml
   ipv6-prefix-missing ont-downstream-sync-lost ont-hot ont-not-operational
   ont-rx-power-low ont-unreachable router-metrics-stale wan-receiving-nothing
