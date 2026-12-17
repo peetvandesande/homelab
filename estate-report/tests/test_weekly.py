@@ -346,7 +346,7 @@ class PlannedDowntime(unittest.TestCase):
         f = self.figures(prom, 'up{instance=~"moby[.]home:.*"}', weekly.planned_down(prom, []), W=300)
         self.assertEqual(f["moby.home:9100"].up, sum(values) / len(values))
         self.assertEqual(f["moby.home:9100"].planned, 0)
-        self.assertEqual(weekly.patch_line([], ""), "Patch windows: none; 0 min excused as planned.")
+        self.assertEqual(weekly.patch_line([]), "Patch windows: none; 0 min excused as planned.")
 
     def test_old_names_map_to_the_ovh_hosts(self):
         weekly.loki_lines = lambda *a, **k: [
@@ -368,14 +368,14 @@ class PlannedDowntime(unittest.TestCase):
         self.assertEqual([(w["host"], w["outcome"]) for w in ws],
                          [("ruby", "succeeded"), ("jennie", "unfinished"),
                           ("moby", "failed")])
-        self.assertEqual(weekly.patch_line(ws, ""),
+        self.assertEqual(weekly.patch_line(ws),
                          "Patch windows: 1 succeeded (ruby); 1 failed (moby); 1 unfinished (jennie); "
                          "1 min excused as planned.")
 
     def test_a_loki_failure_says_so_and_the_report_goes_unadjusted(self):
-        line = weekly.patch_line([], "URLError: no route")
-        self.assertIn("could not be read", line)
-        self.assertIn("not adjusted", line)
+        line = weekly.patch_line([], readable=False)
+        self.assertIn("could not be counted", line)
+        self.assertIn("as downtime", line)
         self.assertEqual(weekly.planned_down(FakeProm([], at=0), []), {})
 
 

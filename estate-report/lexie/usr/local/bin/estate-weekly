@@ -465,11 +465,11 @@ def planned_down(prom, windows):
     return collections.Counter(key for key, _ in seen)
 
 
-def patch_line(windows, error):
+def patch_line(windows, readable=True):
     """The line on planned patching in the hosts section, repeated as the summary note."""
-    if error:
-        return (f"Patch windows: the action log could not be read ({error}), so the figures "
-                "below are not adjusted for planned patching.")
+    if not readable:   # no error text: this line also goes to Claude (invariant 2)
+        return ("Patch windows: could not be counted, so planned patching is in these "
+                "figures as downtime.")
     outcomes = list(OUTCOMES) + sorted({w["outcome"] for w in windows} - set(OUTCOMES))
     parts = []
     for o in outcomes:
@@ -1112,13 +1112,14 @@ def main():
 
     # Planned patching is read from the action log. If that cannot be read, the
     # figures are not adjusted and the report says so; it still goes.
-    windows, planned, patch_error = [], collections.Counter(), ""
+    windows, planned, readable = [], collections.Counter(), True
     try:
         windows = patch_windows(since, until)
         planned = planned_down(prom, windows)
     except Exception as e:
-        patch_error = f"{type(e).__name__}: {str(e)[:200]}"
-    patch_text = patch_line(windows, patch_error)
+        readable = False
+        print(f"patch windows not counted: {type(e).__name__}: {e}", file=sys.stderr)
+    patch_text = patch_line(windows, readable)
 
     body = []
     for name, fn in (
