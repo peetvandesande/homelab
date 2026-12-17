@@ -1,0 +1,94 @@
+---
+# Patch windows (apt/CLAUDE.md, "Patch windows"), on every host. Shadow until a host
+# has closed a real change: then it records what it would do and changes nothing.
+- name: Install the patch window program, its timers and the action log it records to
+  ansible.builtin.include_role:
+    name: install_files
+  vars:
+    install_files_items:
+      - { dest: /etc/homelab, state: directory }
+      - { dest: /etc/systemd/system/homelab-patch.timer.d, state: directory }
+      - { dest: /var/lib/homelab-patch, state: directory, mode: "0700" }
+      - { src: "{{ apt_security_source }}/usr/local/sbin/homelab-patch", dest: /usr/local/sbin/homelab-patch, mode: "0755" }
+      - { src: "{{ apt_security_source }}/etc/systemd/system/homelab-patch.service", dest: /etc/systemd/system/homelab-patch.service }
+      - { src: "{{ apt_security_source }}/etc/systemd/system/homelab-patch.timer", dest: /etc/systemd/system/homelab-patch.timer }
+      - { src: "{{ apt_security_source }}/etc/systemd/system/homelab-patch-verify.service", dest: /etc/systemd/system/homelab-patch-verify.service }
+      - { src: "{{ apt_security_source }}/etc/systemd/system/homelab-patch-verify.timer", dest: /etc/systemd/system/homelab-patch-verify.timer }
+      - { src: "{{ role_path }}/../../../scripts/action-log", dest: /usr/local/bin/action-log, mode: "0755" }
+
+- name: Set this host's patch window time
+  ansible.builtin.copy:
+    content: |
+      [Timer]
+      OnCalendar=*-*-* {{ apt_security_patch.at }}:00 Europe/Paris
+      {% if apt_security_patch.boot_run | default(false) %}
+      # A host that is usually off runs once when it comes up, as well as on its timer.
+      Persistent=true
+      OnBootSec=10min
+      {% endif %}
+    dest: /etc/systemd/system/homelab-patch.timer.d/time.conf
+    owner: root
+    group: root
+    mode: "0644"
+
+# A live host must have the desk's key: without it the change cannot be opened, and
+# every window would be refused with a reason that hides the real fault.
+- name: Refuse to go live without the desk's key
+  ansible.builtin.assert:
+    that:
+      - apt_security_patch_key | length > 0
+    fail_msg: "PATCH_KEY is not in homelab-private/servicedesk-patch/secrets.env"
+    quiet: true
+  when: apt_security_patch.mode == 'live'
+
+# Root only: the desk token and, on ruby and jennie, the OVH key. Lists are quoted, so
+# the file is safe to source in a shell as well as read by the program.
+- name: Install this host's patch window settings
+  ansible.builtin.copy:
+    content: |
+      MODE={{ apt_security_patch.mode }}
+      HOST_NAME={{ inventory_hostname }}
+      LATEST={{ apt_security_patch.latest | default('') }}
+      REBOOT={{ 'true' if apt_security_patch.reboot else 'false' }}
+      BACKUP={{ apt_security_patch.backup }}
+      BACKUP_MAX_AGE_HOURS={{ apt_security_patch.backup_max_age_hours | default(6) }}
+      PROMETHEUS_URL={{ apt_security_prometheus_url }}
+      PROMETHEUS_CA={{ apt_security_ca }}
+      DESK_URL={{ apt_security_desk_url }}
+      DESK_CA={{ apt_security_ca }}
+      PATCH_TOKEN={{ apt_security_token }}
+      UNITS="{{ apt_security_patch.units }}"
+      INTERFACES="{{ apt_security_patch.interfaces | default('') }}"
+      PEER_PROBES="{{ apt_security_patch.peer_probes | default('') }}"
+      WAIT_UNITS="{{ apt_security_patch.wait_units | default('') }}"
+      ACTION_COMMIT={{ apt_security_commit }}
+      {% if apt_security_patch.backup == 'ovh' %}
+      OVH_SERVICE={{ apt_security_patch.ovh_service }}
+      {{ apt_security_ovh }}
+      {% endif %}
+    dest: /etc/homelab/patch.env
+    owner: root
+    group: root
+    mode: "0600"
+  no_log: true
+
+# ruby and jennie have no lab CA file of their own, so the desk and Prometheus are
+# checked against the public root from the repo.
+- name: Install the lab root for hosts outside FLEET
+  ansible.builtin.copy:
+    src: "{{ apt_security_repo }}/ca/rootca/certs/root.crt"
+    dest: /etc/homelab/lab-root.crt
+    owner: root
+    group: root
+    mode: "0644"
+  when: apt_security_outside
+
+- name: Keep the patch window and its check on
+  ansible.builtin.systemd_service:
+    name: "{{ item }}"
+    enabled: true
+    state: started
+    daemon_reload: true
+  loop:
+    - homelab-patch.timer
+    - homelab-patch-verify.timer

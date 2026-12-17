@@ -1,0 +1,13 @@
+[Unit]
+Description=Security patch window as a standard change (homelab-patch run)
+Documentation=file:///usr/local/sbin/homelab-patch
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+EnvironmentFile=/etc/homelab/patch.env
+ExecStart=/usr/local/sbin/homelab-patch run
+# Long on purpose: waiting for another host's window, WAIT_UNITS, the install,
+# the post-reboot verify and a 20-minute close retry can all be in one run.
+TimeoutStartSec=2h

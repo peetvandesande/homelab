@@ -1,5 +1,6 @@
 ---
-# Security reboots: lenora, ruby and jennie only (apt_security_reboot_hosts).
+# Security reboots: lenora, ruby and jennie only (apt_security_reboot_hosts). The action
+# log is installed by patch.yml, on every host.
 - name: Install the reboot check, its timers and the action log it records to
   ansible.builtin.include_role:
     name: install_files
@@ -14,7 +15,6 @@
         dest: /etc/systemd/system/homelab-security-reboot-verify.service
       - src: "{{ apt_security_source }}/etc/systemd/system/homelab-security-reboot-verify.timer"
         dest: /etc/systemd/system/homelab-security-reboot-verify.timer
-      - { src: "{{ role_path }}/../../../scripts/action-log", dest: /usr/local/bin/action-log, mode: "0755" }
 
 - name: Set this host's time
   ansible.builtin.copy:
@@ -50,13 +50,16 @@
 
 - name: Keep the reboot check and the after-boot check on
   ansible.builtin.systemd_service:
-    name: "{{ item }}"
-    enabled: true
-    state: started
+    name: "{{ item.name }}"
+    enabled: "{{ item.wanted }}"
+    state: "{{ 'started' if item.wanted else 'stopped' }}"
     daemon_reload: true
   loop:
-    - homelab-security-reboot.timer
-    - homelab-security-reboot-verify.timer
+    # A live patch window reboots the host itself; both at once would reboot it twice.
+    - { name: homelab-security-reboot.timer, wanted: "{{ apt_security_patch.mode != 'live' }}" }
+    - { name: homelab-security-reboot-verify.timer, wanted: true }
+  loop_control:
+    label: "{{ item.name }}"
 
 # ruby and jennie: the same key tells Prometheus how old OVH's backups are.
 - name: Watch OVH's backups

@@ -1,0 +1,11 @@
+[Unit]
+Description=Nightly security patch window, per host
+
+[Timer]
+# The time is per host, in a drop-in written by the apt_security role. Not
+# persistent by default: a window missed because the host was off is refused
+# by LATEST anyway, except on hosts whose drop-in asks for it.
+Persistent=false
+
+[Install]
+WantedBy=timers.target

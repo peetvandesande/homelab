@@ -54,11 +54,30 @@ done
 echo "== timers"
 for entry in "${HOSTS[@]}"; do
   read -r ip name <<<"$entry"
-  for t in apt-daily-upgrade.timer homelab-apt-textfile.timer; do
+  if $SSH "root@$ip" "systemctl is-enabled --quiet homelab-apt-textfile.timer" 2>/dev/null; then
+    pass "$name: homelab-apt-textfile.timer enabled"
+  else bad "$name: homelab-apt-textfile.timer enabled" "not enabled - run infra/ansible/fleet.yml $ip"; fi
+
+  # The patch window (apt/CLAUDE.md, "Patch windows") runs in every mode.
+  for t in homelab-patch.timer homelab-patch-verify.timer; do
     if $SSH "root@$ip" "systemctl is-enabled --quiet $t" 2>/dev/null; then
       pass "$name: $t enabled"
     else bad "$name: $t enabled" "not enabled - run infra/ansible/fleet.yml $ip"; fi
   done
+
+  # The daily timer is on in shadow, and off on a live host, which installs only
+  # inside its window. Compared with the mode the host was given, not assumed.
+  mode=$($SSH "root@$ip" 'sed -n "s/^MODE=//p" /etc/homelab/patch.env' 2>/dev/null)
+  daily=$($SSH "root@$ip" "systemctl is-enabled apt-daily-upgrade.timer" 2>/dev/null)
+  case "$mode" in
+    shadow) want=enabled ;;
+    live) want=disabled ;;
+    *) want="" ;;
+  esac
+  if [[ -n $want && "$daily" == "$want" ]]; then
+    pass "$name: apt-daily-upgrade.timer $want for mode $mode"
+  else bad "$name: apt-daily-upgrade.timer matches its mode" \
+      "mode '${mode:-unset}', timer '${daily:-unknown}' - run infra/ansible/fleet.yml $ip"; fi
 done
 
 echo "== metrics"

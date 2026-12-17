@@ -47,8 +47,19 @@
     daemon_reload: true
   loop:
     - apt-daily.timer
-    - apt-daily-upgrade.timer
     - homelab-apt-textfile.timer
+
+# A live host installs only inside its patch window (apt/CLAUDE.md, "Patch windows"),
+# so the daily upgrade timer is off there. In shadow it stays on, as it always was.
+- name: Daily unattended upgrades, on shadow hosts only
+  ansible.builtin.systemd_service:
+    name: apt-daily-upgrade.timer
+    enabled: "{{ apt_security_patch.mode != 'live' }}"
+    state: "{{ 'started' if apt_security_patch.mode != 'live' else 'stopped' }}"
+    daemon_reload: true
+
+- name: Patch windows, on every host
+  ansible.builtin.import_tasks: patch.yml
 
 - name: Security reboots, on the hosts that have them
   ansible.builtin.import_tasks: reboot.yml

@@ -1,0 +1,12 @@
+[Unit]
+Description=Check a patch window came back and close its change
+Documentation=file:///usr/local/sbin/homelab-patch
+# Only when a change is open. A run that did not reboot removes the file itself.
+ConditionPathExists=/var/lib/homelab-patch/pending.json
+
+[Service]
+Type=oneshot
+EnvironmentFile=/etc/homelab/patch.env
+ExecStart=/usr/local/sbin/homelab-patch verify
+# Allows the boot wait (10 min), the services wait and a 20-minute close retry.
+TimeoutStartSec=60min
