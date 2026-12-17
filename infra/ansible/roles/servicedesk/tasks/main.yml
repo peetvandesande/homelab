@@ -9,11 +9,17 @@
       - servicedesk_runbook_token | length > 0
       - servicedesk_ha_webhook | length > 0
       - servicedesk_l1_key | length > 0
+      - servicedesk_patch_key | length > 0
+      - servicedesk_grafana_url | length > 0
+      - servicedesk_grafana_user | length > 0
+      - servicedesk_grafana_password | length > 0
     fail_msg: >-
       A service desk secret is empty. DESK_TOKEN, RESPONDER_TOKEN, RUNBOOK_TOKEN and HA_WEBHOOK_ID are in
       homelab-private/responder/secrets.env (vault.py import responder/DESK_TOKEN makes the first), and
       L1_API_KEY is in homelab-private/servicedesk/secrets.env (a key from the first line's capped Console
-      workspace, then vault.py import servicedesk/L1_API_KEY).
+      workspace, then vault.py import servicedesk/L1_API_KEY). PATCH_KEY is in
+      homelab-private/servicedesk-patch/secrets.env (vault.py import servicedesk-patch/PATCH_KEY), and the
+      Grafana admin login in homelab-private/grafana-admin.env.
     quiet: true
 
 - name: Create the account
@@ -58,6 +64,75 @@
     - { path: etc/service-desk/alerts.json, mode: "0644" }
   notify: Restart the service desk
 
+- name: Look for the Grafana token the desk already has
+  ansible.builtin.stat:
+    path: /etc/service-desk/grafana-token
+  register: servicedesk_grafana_token_file
+
+# The desk's own Grafana service account, Editor, with one token. Grafana shows a token once, so it is
+# made only when the root-only file is missing; the admin login is used here and nowhere else.
+- name: Make the desk's Grafana service account and token, if it has no token yet
+  when: not servicedesk_grafana_token_file.stat.exists
+  no_log: true
+  block:
+    - name: Look for the service account
+      ansible.builtin.uri:
+        url: "{{ servicedesk_grafana_url }}/api/serviceaccounts/search?query=service-desk"
+        method: GET
+        url_username: "{{ servicedesk_grafana_user }}"
+        url_password: "{{ servicedesk_grafana_password }}"
+        force_basic_auth: true
+        status_code: 200
+      register: servicedesk_sa_search
+
+    - name: Create it with the Editor role, if it is not there
+      ansible.builtin.uri:
+        url: "{{ servicedesk_grafana_url }}/api/serviceaccounts"
+        method: POST
+        url_username: "{{ servicedesk_grafana_user }}"
+        url_password: "{{ servicedesk_grafana_password }}"
+        force_basic_auth: true
+        body_format: json
+        body: {name: service-desk, role: Editor, isDisabled: false}
+        status_code: [200, 201]
+      register: servicedesk_sa_created
+      when: servicedesk_sa_search.json.serviceAccounts | selectattr('name', 'equalto', 'service-desk') | list | length == 0
+
+    - name: Take the account's id
+      ansible.builtin.set_fact:
+        servicedesk_sa_id: >-
+          {{ (servicedesk_sa_search.json.serviceAccounts | selectattr('name', 'equalto', 'service-desk') | map(attribute='id') | first)
+             if (servicedesk_sa_search.json.serviceAccounts | selectattr('name', 'equalto', 'service-desk') | list | length > 0)
+             else servicedesk_sa_created.json.id }}
+
+    - name: Make one token for it, shown once by Grafana
+      ansible.builtin.uri:
+        url: "{{ servicedesk_grafana_url }}/api/serviceaccounts/{{ servicedesk_sa_id }}/tokens"
+        method: POST
+        url_username: "{{ servicedesk_grafana_user }}"
+        url_password: "{{ servicedesk_grafana_password }}"
+        force_basic_auth: true
+        body_format: json
+        body: {name: "service-desk-{{ now(utc=true, fmt='%Y%m%d%H%M%S') }}"}
+        status_code: [200, 201]
+      register: servicedesk_token_made
+
+    - name: Keep the token where only root can read it
+      ansible.builtin.copy:
+        content: "{{ servicedesk_token_made.json.key }}\n"
+        dest: /etc/service-desk/grafana-token
+        owner: root
+        group: root
+        mode: "0600"
+
+- name: Read the Grafana token for the environment file
+  ansible.builtin.slurp:
+    src: /etc/service-desk/grafana-token
+  register: servicedesk_grafana_token
+  no_log: true
+  check_mode: false
+  failed_when: servicedesk_grafana_token is failed and not ansible_check_mode   # a first dry run has none yet
+
 # The one list of hosts and services, which the desk reads to find a ticket's service and what depends on what.
 - name: Install the service list
   ansible.builtin.copy:
@@ -77,6 +152,9 @@
       RESPONDER_TOKEN={{ servicedesk_responder_token }}
       RUNBOOK_TOKEN={{ servicedesk_runbook_token }}
       DESK_HA_URL=https://192.168.8.90/api/webhook/{{ servicedesk_ha_webhook }}
+      PATCH_KEY={{ servicedesk_patch_key }}
+      GRAFANA_URL={{ servicedesk_grafana_url }}
+      GRAFANA_SILENCE_TOKEN={{ servicedesk_grafana_token.content | default('') | b64decode | trim }}
     dest: /etc/service-desk/service-desk.env
     owner: root
     group: root

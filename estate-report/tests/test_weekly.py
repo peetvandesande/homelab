@@ -1,8 +1,10 @@
 """Tests for the weekly report. Run: python3 -m unittest discover -s estate-report/tests"""
 import importlib.machinery
 import importlib.util
+import json
 import os
 import pathlib
+import re
 import tempfile
 import unittest
 
@@ -182,6 +184,199 @@ class LokiPaging(unittest.TestCase):
         finally:
             weekly.get_json = real
         self.assertEqual(got, ["a", "b", "c", "d", "e"])
+
+
+MATCHER = re.compile(r'(\w+)\s*(=~|!~|!=|=)\s*"([^"]*)"')
+
+
+def series(name, labels, values, start=0, step=30):
+    """A Prometheus series: 1 is up, 0 is down, one sample every `step` seconds."""
+    return {"name": name, "labels": labels,
+            "samples": [(start + i * step, v) for i, v in enumerate(values)]}
+
+
+class FakeProm:
+    """Answers the queries the report builds: a selector with matchers, the averages and
+    counts over a span, and raw samples ending at a time."""
+    def __init__(self, serieses, at):
+        self.serieses, self.at = serieses, at
+
+    def select(self, expr):
+        m = re.match(r"(\w+)(?:\{(.*)\})?$", expr)
+        name, body = m.group(1), m.group(2) or ""
+        out = []
+        for s in self.serieses:
+            if s["name"] != name:
+                continue
+            labels = dict(s["labels"], __name__=name)
+            ok = True
+            for k, op, v in MATCHER.findall(body):
+                value = labels.get(k, "")
+                hit = re.fullmatch(v, value) is not None
+                ok = ok and {"=": value == v, "!=": value != v, "=~": hit, "!~": not hit}[op]
+            if ok:
+                out.append(s)
+        return out
+
+    def q(self, expr, now=False, at=None):
+        m = re.match(r"(count|avg)_over_time\((.*)\[(\d+)s\]\)", expr)
+        out = []
+        for s in self.select(m.group(2)):
+            values = [v for _, v in s["samples"]]
+            value = len(values) if m.group(1) == "count" else sum(values) / len(values)
+            out.append((dict(s["labels"], __name__=s["name"]), value))
+        return out
+
+    def samples(self, expr, at):
+        m = re.match(r"(.*)\[(\d+)s\]$", expr)
+        span = int(m.group(2))
+        return [(dict(s["labels"], __name__=s["name"]),
+                 [(t, v) for t, v in s["samples"] if at - span < t <= at])
+                for s in self.select(m.group(1))]
+
+
+def window(host, start, end, outcome="succeeded"):
+    return {"host": host, "start": start, "end": end, "outcome": outcome}
+
+
+def up_of(host, values, **labels):
+    return series("up", dict(instance=f"{host}.home:9100", job="node", **labels), values)
+
+
+def probe(values, **labels):
+    return series("probe_success", dict({"job": "blackbox", "role": "prometheus"}, **labels), values)
+
+
+class PlannedDowntime(unittest.TestCase):
+    def setUp(self):
+        self.real_loki = weekly.loki_lines
+
+    def tearDown(self):
+        weekly.loki_lines = self.real_loki
+
+    def figures(self, prom, selector, planned, W=600, mins=10):
+        return {m["instance"]: f for m, f in weekly.week_figures(prom, selector, f"{W}s", mins, planned)}
+
+    def test_planned_down_is_excused_and_the_rest_stays_unplanned(self):
+        # 20 samples over the week, 6 down; 5 of them inside the window.
+        values = [1] * 20
+        for i in (5, 6, 7, 8, 9, 15):
+            values[i] = 0
+        prom = FakeProm([up_of("ruby", values)], at=600)
+        planned = weekly.planned_down(prom, [window("ruby", 140, 300)])
+        f = self.figures(prom, 'up{instance=~"ruby[.]home:.*"}', planned)["ruby.home:9100"]
+        self.assertAlmostEqual(f.up, 1 - 1 / 15)     # 1 unplanned down of 15 counted samples
+        self.assertAlmostEqual(f.unplanned, 0.5)
+        self.assertAlmostEqual(f.planned, 2.5)
+
+    def test_a_failed_window_excuses_nothing(self):
+        values = [1] * 20
+        values[5] = 0
+        prom = FakeProm([up_of("ruby", values)], at=600)
+        for outcome in ("failed", "refused", "shadow"):
+            planned = weekly.planned_down(prom, [window("ruby", 140, 300, outcome)])
+            self.assertEqual(planned, {})
+
+    def test_an_unfinished_window_is_ignored(self):
+        prom = FakeProm([up_of("ruby", [0] * 20)], at=600)
+        planned = weekly.planned_down(prom, [window("ruby", 0, None, "unfinished")])
+        self.assertEqual(planned, {})
+
+    def test_the_window_is_capped_at_thirty_minutes(self):
+        weekly.loki_lines = lambda *a, **k: [
+            (0, {}, json.dumps({"id": "a", "phase": "started", "action": "patch:security",
+                                "targets": "ruby"})),
+            (7200, {}, json.dumps({"id": "a", "phase": "finished", "action": "patch:security",
+                                   "outcome": "succeeded"}))]
+        (w,) = weekly.patch_windows(0, 10000)
+        self.assertEqual((w["start"], w["end"], w["outcome"]), (0, 1800, "succeeded"))
+        # Down samples after the cap are not excused: 0 ... 1800 excused, 1830 not.
+        prom = FakeProm([up_of("ruby", [0] * 100)], at=3000)
+        planned = weekly.planned_down(prom, [w])
+        self.assertEqual(sum(planned.values()), 60)   # samples at 30, 60, ..., 1800
+
+    def test_overlapping_windows_count_a_sample_once(self):
+        # lenora covers 100-1900 on every series, ruby's own window 1000-2800.
+        prom = FakeProm([up_of("ruby", [0] * 100)], at=3000)
+        planned = weekly.planned_down(prom, [window("lenora", 100, 1900),
+                                             window("ruby", 1000, 2800)])
+        self.assertEqual(sum(planned.values()), 90)   # the union, 120 ... 2790 seconds
+
+    def test_lenora_excuses_every_series(self):
+        prom = FakeProm([up_of("moby", [0] * 10), up_of("ruby", [0] * 10),
+                         probe([0] * 10, subject="jennie", vantage="ruby", check="x")], at=300)
+        planned = weekly.planned_down(prom, [window("lenora", -1, 300)])
+        self.assertEqual(len(planned), 3)
+        self.assertEqual(sum(planned.values()), 30)
+
+    def test_ruby_excuses_its_probes_by_label_not_role(self):
+        names = {
+            "subject": probe([0] * 10, subject="ruby", vantage="jennie", check="git"),
+            "vantage": probe([0] * 10, subject="jennie", vantage="ruby", check="x"),
+            "peer": probe([0] * 10, instance="192.168.254.254", peer="ruby"),
+            "instance": probe([0] * 10, instance="https://ruby.peetvandesande.com/", check="y"),
+            "roundcube": probe([0] * 10, instance="https://mail.peetvandesande.com/",
+                               service="roundcube"),
+            "role only": probe([0] * 10, instance="192.168.8.50", role="ruby", check="dns"),
+            "jennie's own": probe([0] * 10, subject="jennie", vantage="jennie", instance="145.1"),
+        }
+        prom = FakeProm(list(names.values()), at=300)
+        planned = weekly.planned_down(prom, [window("ruby", 0, 300)])
+        excused = {k for k, s in names.items()
+                   if any(key == weekly.series_key(dict(s["labels"], __name__="probe_success"))
+                          for key in planned)}
+        self.assertEqual(excused, {"subject", "vantage", "peer", "instance", "roundcube"})
+
+    def test_a_service_probe_follows_its_own_host(self):
+        glpi = probe([0] * 10, instance="https://itsm.sogode.com/status.php", service="glpi")
+        prom = FakeProm([glpi], at=300)
+        self.assertEqual(weekly.planned_down(prom, [window("ruby", 0, 300)]), {})
+        self.assertEqual(sum(weekly.planned_down(prom, [window("glpi", -1, 300)]).values()), 10)
+
+    def test_n8n_and_git_are_not_excused_by_moby_or_forgejo(self):
+        n8n = probe([0] * 10, subject="ruby", vantage="jennie", check="n8n-webhook",
+                    instance="https://145.239.73.18/webhook/outside-probe")
+        prom = FakeProm([n8n], at=300)
+        self.assertEqual(weekly.planned_down(prom, [window("moby", 0, 300),
+                                                    window("forgejo", 0, 300)]), {})
+
+    def test_a_week_with_no_windows_reads_exactly_as_before(self):
+        values = [1, 1, 0, 1, 1, 1, 0, 1, 1, 1]
+        prom = FakeProm([up_of("moby", values)], at=300)
+        f = self.figures(prom, 'up{instance=~"moby[.]home:.*"}', weekly.planned_down(prom, []), W=300)
+        self.assertEqual(f["moby.home:9100"].up, sum(values) / len(values))
+        self.assertEqual(f["moby.home:9100"].planned, 0)
+        self.assertEqual(weekly.patch_line([]), "Patch windows: none; 0 min excused as planned.")
+
+    def test_old_names_map_to_the_ovh_hosts(self):
+        weekly.loki_lines = lambda *a, **k: [
+            (0, {}, json.dumps({"id": "r", "phase": "started", "action": "reboot:security",
+                                "targets": "vps-5ca50660"})),
+            (60, {}, json.dumps({"id": "r", "phase": "finished", "action": "reboot:security",
+                                 "outcome": "succeeded"})),
+            (100, {}, json.dumps({"id": "j", "phase": "started", "action": "patch:security",
+                                  "targets": "vps-25b6f22d"})),
+            (200, {}, json.dumps({"id": "k", "phase": "started", "action": "patch:security",
+                                  "targets": "moby"})),
+            (300, {}, json.dumps({"id": "k", "phase": "finished", "action": "patch:security",
+                                  "outcome": "failed"})),
+            (400, {}, json.dumps({"id": "x", "phase": "finished", "action": "patch:security",
+                                  "outcome": "succeeded"})),
+            (500, {}, json.dumps({"id": "d", "phase": "started", "action": "playbook:dns",
+                                  "targets": "dns"}))]
+        ws = weekly.patch_windows(0, 1000)
+        self.assertEqual([(w["host"], w["outcome"]) for w in ws],
+                         [("ruby", "succeeded"), ("jennie", "unfinished"),
+                          ("moby", "failed")])
+        self.assertEqual(weekly.patch_line(ws),
+                         "Patch windows: 1 succeeded (ruby); 1 failed (moby); 1 unfinished (jennie); "
+                         "1 min excused as planned.")
+
+    def test_a_loki_failure_says_so_and_the_report_goes_unadjusted(self):
+        line = weekly.patch_line([], readable=False)
+        self.assertIn("could not be counted", line)
+        self.assertIn("as downtime", line)
+        self.assertEqual(weekly.planned_down(FakeProm([], at=0), []), {})
 
 
 if __name__ == "__main__":
