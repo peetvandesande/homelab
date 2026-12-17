@@ -1,51 +1,7 @@
 ---
 # Webmail on ruby: the Docker stack of the roundcube repository, behind ruby's
 # nginx. Files come from its main branch, fetched by stacks.yml.
-# The container submits to dummy0, because it cannot reach loopback.
-- name: Make Postfix wait for the addresses it binds
-  ansible.builtin.copy:
-    src: "{{ outside_host_repo }}/wireguard/ruby/services/etc/systemd/system/postfix.service.d/local-deps.conf"
-    dest: /etc/systemd/system/postfix.service.d/local-deps.conf
-    owner: root
-    group: root
-    mode: "0644"
-  notify: Restart Postfix
-
-# Before master.cf, which names them: mail to GLPI's helpdesk address is taken
-# from the lab and the VPN only (homelab/glpi).
-- name: Install who may mail the helpdesk
-  ansible.builtin.copy:
-    src: "{{ outside_host_repo }}/glpi/ruby/etc/postfix/{{ item }}"
-    dest: "/etc/postfix/{{ item }}"
-    owner: root
-    group: root
-    mode: "0644"
-  loop: [helpdesk_clients.cidr, helpdesk_recipients]
-  notify: Restart Postfix
-
-- name: Install Postfix's services
-  ansible.builtin.copy:
-    src: "{{ outside_host_repo }}/wireguard/ruby/services/etc/postfix/master.cf"
-    dest: /etc/postfix/master.cf
-    owner: root
-    group: root
-    mode: "0644"
-    backup: true
-  notify: Restart Postfix
-
-- name: Install fail2ban's jails
-  ansible.builtin.copy:
-    src: "{{ outside_host_repo }}/roundcube/ruby/etc/fail2ban/jail.d/roundcube.conf"
-    dest: /etc/fail2ban/jail.d/roundcube.conf
-    owner: root
-    group: root
-    mode: "0644"
-  notify: Reload fail2ban
-
-# Before anything logs in through the stack.
-- name: Flush the mail services' changes
-  ansible.builtin.meta: flush_handlers
-
+# mail.yml has already set up the submission port the container uses, and fail2ban.
 - name: Create the stack's directories
   ansible.builtin.file:
     path: "{{ outside_host_roundcube_dir }}/{{ item.path }}"
@@ -117,30 +73,6 @@
   when: not ansible_check_mode
   register: outside_host_roundcube_up
   changed_when: outside_host_roundcube_up.stderr is regex('(Created|Recreated|Started)')
-
-# Roundcube keeps an account per mail host. ruby's accounts from before August
-# 2026 are under "localhost", and the addresses collected there are moved to the
-# account in use. Moved, not copied, so an address deleted since stays deleted.
-- name: Move collected addresses to the accounts in use
-  ansible.builtin.shell:
-    cmd: |
-      set -euo pipefail
-      docker compose exec -T db sh -c 'MYSQL_PWD="$MARIADB_ROOT_PASSWORD" exec mariadb -uroot -N roundcube' <<'SQL'
-      start transaction;
-      create temporary table moves as
-        select old.user_id as from_id, new.user_id as to_id
-        from users old join users new using (username)
-        where old.mail_host = 'localhost' and new.mail_host = 'mail.peetvandesande.com';
-      update ignore collected_addresses join moves on user_id = from_id set user_id = to_id;
-      select concat('moved ', row_count());
-      delete collected_addresses from collected_addresses join moves on user_id = from_id;
-      commit;
-      SQL
-    chdir: "{{ outside_host_roundcube_dir }}"
-    executable: /bin/bash
-  when: not ansible_check_mode
-  register: outside_host_roundcube_moved
-  changed_when: "'moved 0' not in outside_host_roundcube_moved.stdout_lines"
 
 # Only now, so a stack that did not start leaves the site as it was.
 - name: Point the site at the stack

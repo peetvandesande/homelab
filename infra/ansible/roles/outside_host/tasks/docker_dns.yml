@@ -1,0 +1,10 @@
+---
+# Names the containers in BIND's docker.local zone. The unit is ruby's own.
+- name: Install the container name sync
+  ansible.builtin.copy:
+    src: "{{ outside_host_repo }}/outside/usr/local/bin/docker-dns-sync.sh"
+    dest: /usr/local/bin/docker-dns-sync.sh
+    owner: root
+    group: root
+    mode: "0755"
+  notify: Restart the container name sync

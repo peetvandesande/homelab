@@ -25,6 +25,10 @@
 #   ansible-playbook -i inventory/outside.yml outside.yml --ask-become-pass --limit jennie
 #
 # Start with jennie, then ruby.
+#
+# Each part has a tag, so a change to one need not run the rest: `--tags wordpress`,
+# say, and --list-tags names them all. Run it whole now and then, as only that
+# corrects drift everywhere.
 - name: The outside servers
   hosts: outside
   gather_facts: false
@@ -35,7 +39,8 @@
     - outside_host
     # Debian security updates, unattended, as on the fleet, and a reboot for one
     # only under homelab/apt's "Security reboots".
-    - apt_security
+    - role: apt_security
+      tags: apt_security
     # ruby's off-site copy (offsite/), in a bucket and Hetzner project of its own:
     # with the lab's key, whoever took ruby could read the lab's backups. The whole
     # disk but for what can be fetched again, so mail and sites are in wherever they
@@ -74,7 +79,7 @@
           # Postfix's, Dovecot's and PostfixAdmin's accounts and aliases.
           - name: mariadb.sql
             command: mariadb-dump --single-transaction --routines --triggers --events --all-databases
-          # By project, as the first move (wordpress/CLAUDE.md) renames its compose file.
+          # By project, so that renaming the compose file cannot break the dump.
           - name: wordpress.sql
             command: >-
               docker compose -p wordpress-sogode exec -T db
@@ -88,7 +93,8 @@
           - name: cal.sql
             command: docker compose -f /opt/cal/compose.yaml exec -T db pg_dump -U cal cal
     # The GLPI agent, as on the fleet: inventory to glpi.home over the tunnels.
-    - glpi_agent
+    - role: glpi_agent
+      tags: glpi_agent
     # The public keys of the owner's computers, from shared/sshkeys.pub. Login is
     # as peet here, not root, and still asks for the second factor.
     - role: admin_keys

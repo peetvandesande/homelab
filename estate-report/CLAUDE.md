@@ -111,4 +111,4 @@ merged by it (`responder/CLAUDE.md` invariant 9).
 
 `root/` is the previous report, which ran on ruby and read ruby's files
 directly. It keeps running for one week beside the new one, then
-`outside_host`'s `ruby.yml` stops installing it and its timer is disabled.
+`outside_host`'s `estate_report.yml` stops installing it and its timer is disabled.

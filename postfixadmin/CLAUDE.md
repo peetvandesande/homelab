@@ -25,8 +25,10 @@ that `main`.
 ```sh
 git -C ~/projects/homelab pull
 cd ~/projects/homelab/infra/ansible
-ansible-playbook -i inventory/outside.yml outside.yml --ask-become-pass --limit ruby
+ansible-playbook -i inventory/outside.yml outside.yml --ask-become-pass --limit ruby --tags postfixadmin
 ```
+
+`--tags postfixadmin` runs this part alone. Leave it off to converge all of ruby.
 
 ## Updating
 

@@ -62,8 +62,10 @@ The site may be framed by sogode.com only.
 ```sh
 git -C ~/projects/homelab pull
 cd ~/projects/homelab/infra/ansible
-ansible-playbook -i inventory/outside.yml outside.yml --ask-become-pass --limit ruby
+ansible-playbook -i inventory/outside.yml outside.yml --ask-become-pass --limit ruby --tags cal
 ```
+
+`--tags cal` runs this part alone, with the firewall it needs; its nginx site is under `sites`. Leave it off to converge all of ruby.
 
 ## Upgrading
 
