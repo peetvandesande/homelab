@@ -51,13 +51,13 @@
 - name: Keep the reboot check and the after-boot check on
   ansible.builtin.systemd_service:
     name: "{{ item.name }}"
-    enabled: "{{ item.on }}"
-    state: "{{ 'started' if item.on else 'stopped' }}"
+    enabled: "{{ item.wanted }}"
+    state: "{{ 'started' if item.wanted else 'stopped' }}"
     daemon_reload: true
   loop:
     # A live patch window reboots the host itself; both at once would reboot it twice.
-    - { name: homelab-security-reboot.timer, on: "{{ apt_security_patch.mode != 'live' }}" }
-    - { name: homelab-security-reboot-verify.timer, on: true }
+    - { name: homelab-security-reboot.timer, wanted: "{{ apt_security_patch.mode != 'live' }}" }
+    - { name: homelab-security-reboot-verify.timer, wanted: true }
   loop_control:
     label: "{{ item.name }}"
 
