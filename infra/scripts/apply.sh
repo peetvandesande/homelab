@@ -42,7 +42,8 @@ matches "^ca/scripts/enrol\.sh$|^(alloy/root|apt/|fleet/|glpi-agent/root/|node-e
 # asks for it, or Themis caches the NXDOMAIN for the zone's negative TTL, an hour.
 matches "^dns/(pythia|delphi|themis|ansible)/|$(roles 'dns_stack')|^infra/ansible/dns\.yml" && need+=(dns)
 matches "^(prometheus|loki|grafana)/root/|$(roles 'prometheus|loki|grafana')|^infra/ansible/monitoring\.yml" && need+=(monitoring)
-matches "^(jellyfin|navidrome|moby|glpi|forgejo)/root/|$(roles 'jellyfin|navidrome|moby|glpi|forgejo')|^infra/ansible/apps\.yml" && need+=(apps)
+# glpi/services.json is the list the glpi role turns into appliances, so a change to it needs the role.
+matches "^(jellyfin|navidrome|moby|glpi|forgejo)/root/|^glpi/services\.json$|$(roles 'jellyfin|navidrome|moby|glpi|forgejo')|^infra/ansible/apps\.yml" && need+=(apps)
 matches "^metis/root/|$(roles 'metis')" && need+=(metis)
 
 person=$(printf '%s\n' "${changed[@]}" | grep -E \
