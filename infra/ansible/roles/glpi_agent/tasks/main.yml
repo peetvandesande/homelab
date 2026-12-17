@@ -44,27 +44,18 @@
       when: not ansible_check_mode
       notify: Send an inventory
 
-- name: Install the lab root the agent trusts
-  ansible.builtin.copy:
-    src: "{{ glpi_agent_root_ca }}"
-    dest: /etc/glpi-agent/homelab-root-g2.crt
-    owner: root
-    group: root
-    mode: "0644"
-
-- name: Install the configuration and the daily run
-  ansible.builtin.copy:
-    src: "{{ glpi_agent_source }}/{{ item.path }}"
-    dest: "/{{ item.path }}"
-    owner: root
-    group: root
-    mode: "{{ item.mode }}"
-  loop:
-    - { path: etc/glpi-agent/conf.d/homelab.cfg, mode: "0644" }
-    - { path: etc/systemd/system/homelab-glpi-agent.service, mode: "0644" }
-    - { path: etc/systemd/system/homelab-glpi-agent.timer, mode: "0644" }
-    - { path: usr/local/sbin/homelab-glpi-agent, mode: "0755" }
-  notify: Send an inventory
+- name: Install the configuration, the daily run and the lab root the agent trusts
+  ansible.builtin.include_role:
+    name: install_files
+    apply:
+      notify: Send an inventory
+  vars:
+    install_files_items:
+      - { src: "{{ glpi_agent_root_ca }}", dest: /etc/glpi-agent/homelab-root-g2.crt }
+      - { src: "{{ glpi_agent_source }}/etc/glpi-agent/conf.d/homelab.cfg", dest: /etc/glpi-agent/conf.d/homelab.cfg }
+      - { src: "{{ glpi_agent_source }}/etc/systemd/system/homelab-glpi-agent.service", dest: /etc/systemd/system/homelab-glpi-agent.service }
+      - { src: "{{ glpi_agent_source }}/etc/systemd/system/homelab-glpi-agent.timer", dest: /etc/systemd/system/homelab-glpi-agent.timer }
+      - { src: "{{ glpi_agent_source }}/usr/local/sbin/homelab-glpi-agent", dest: /usr/local/sbin/homelab-glpi-agent, mode: "0755" }
 
 - name: Read whether this is a container
   ansible.builtin.command: systemd-detect-virt --container

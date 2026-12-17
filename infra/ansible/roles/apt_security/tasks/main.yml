@@ -9,19 +9,17 @@
     cache_valid_time: 3600
 
 - name: Install the update policy and its metrics
-  ansible.builtin.copy:
-    src: "{{ apt_security_source }}/{{ item.path }}"
-    dest: "/{{ item.path }}"
-    owner: root
-    group: root
-    mode: "{{ item.mode }}"
-  loop:
-    - { path: etc/apt/apt.conf.d/52homelab-unattended-upgrades, mode: "0644" }
-    - { path: etc/needrestart/conf.d/50homelab.conf, mode: "0644" }
-    - { path: etc/systemd/system/homelab-apt-textfile.service, mode: "0644" }
-    - { path: etc/systemd/system/homelab-apt-textfile.timer, mode: "0644" }
-    - { path: usr/local/sbin/homelab-apt-textfile, mode: "0755" }
-  notify: Publish apt metrics
+  ansible.builtin.include_role:
+    name: install_files
+    apply:
+      notify: Publish apt metrics
+  vars:
+    install_files_items:
+      - { src: "{{ apt_security_source }}/etc/apt/apt.conf.d/52homelab-unattended-upgrades", dest: /etc/apt/apt.conf.d/52homelab-unattended-upgrades }
+      - { src: "{{ apt_security_source }}/etc/needrestart/conf.d/50homelab.conf", dest: /etc/needrestart/conf.d/50homelab.conf }
+      - { src: "{{ apt_security_source }}/etc/systemd/system/homelab-apt-textfile.service", dest: /etc/systemd/system/homelab-apt-textfile.service }
+      - { src: "{{ apt_security_source }}/etc/systemd/system/homelab-apt-textfile.timer", dest: /etc/systemd/system/homelab-apt-textfile.timer }
+      - { src: "{{ apt_security_source }}/usr/local/sbin/homelab-apt-textfile", dest: /usr/local/sbin/homelab-apt-textfile, mode: "0755" }
 
 # apt lists append, so the policy's #clear has to have worked for this to be the
 # only origin. The -security form matters: the codename alone patches nothing.
