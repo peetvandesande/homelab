@@ -20,7 +20,7 @@ full=0; [[ ${1:-} == --full ]] && full=1
 
 code() { printf 'header = "Authorization: Bearer %s"\n' "${2:-$DESK_TOKEN}" | curl -sS --cacert "$CA_ROOT" -K - -o /dev/null -w '%{http_code}' --max-time 10 "$1" 2>/dev/null; }
 # metric <name-with-labels>: its current value on lexie, 0 if the series does not exist yet
-metric() { $R "grep -F '$1 ' /var/lib/service-desk-metrics/service-desk.prom | cut -d' ' -f2" | head -1 | grep . || echo 0; }
+metric() { $R "grep -v '^#' /var/lib/service-desk-metrics/service-desk.prom | grep -F '$1 ' | cut -d' ' -f2" | head -1 | grep . || echo 0; }
 send() { # send <status> <fingerprint> <title> <host> <severity> [description]
   local body answer
   body=$(printf '{"alerts":[{"status":"%s","fingerprint":"%s","labels":{"alertname":"%s","instance":"%s.home:9100","severity":"%s"},"annotations":{"summary":"Synthetic alert from servicedesk/scripts/verify.sh","description":"%s"}}]}' \
@@ -94,7 +94,7 @@ patch() {
 windows_open_before=$(metric 'service_desk_change_windows_open')
 open_reply=$(patch /change/open '{"host":"navidrome","packages":[],"reboot_allowed":false,"reason":"verify.sh: a test window"}')
 open_code=${open_reply##*$'\n'}
-change=$(printf '%s' "$open_reply" | sed -n 's/.*"change":\([0-9]*\).*/\1/p')
+change=$(printf '%s' "$open_reply" | sed -n 's/.*"change": *\([0-9]*\).*/\1/p')
 [[ $open_code == 200 && -n $change ]] && pass "the window opens (200, change $change)" || bad "the window opens" "$open_code"
 if [[ $open_code == 200 ]]; then
   open_now() { [[ $(metric 'service_desk_change_windows_open') -gt $windows_open_before ]]; }
