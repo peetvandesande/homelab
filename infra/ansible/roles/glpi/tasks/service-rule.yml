@@ -1,0 +1,20 @@
+---
+# One service rule: the rule itself through hl-ensure, then its criteria and actions
+# through rule-parts.yml. Included from services.yml once per entry of
+# glpi_service_rules, with glpi_rule set.
+
+- name: "Make the {{ glpi_rule.collection | lower }} rule"
+  ansible.builtin.include_tasks: hl-ensure.yml
+  vars:
+    glpi_hl_path: "/Rule/Collection/{{ glpi_rule.collection }}/Rule"
+    glpi_hl_items: "{{ [glpi_rule | dict2items | rejectattr('key', 'in', ['collection', 'criteria', 'actions']) | items2dict] }}"
+
+- name: Keep its id
+  ansible.builtin.set_fact:
+    glpi_rule_id: "{{ glpi_hl_ids[glpi_rule.name] }}"
+
+- name: Make the rule's criteria and actions
+  ansible.builtin.include_tasks: rule-parts.yml
+  loop: [Criteria, Action]
+  loop_control:
+    loop_var: glpi_part

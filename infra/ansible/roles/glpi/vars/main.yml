@@ -143,6 +143,7 @@ glpi_service_profile:
   interface: central
   rights:
     ticket: 271367       # create, update, see mine and all, assign, new tickets
+    change: 1030         # see all, create, update: the desk opens and closes a patching change
     followup: 12295      # public and private, add to all, update own
     task: 12295
     computer: 1          # read only
@@ -182,6 +183,19 @@ glpi_alert_categories:
   - { name: Mail }
   - { name: Application }
 
+# Changes. A security patching window is one standard change, and the owner has
+# pre-approved that kind, so the child carries no approval step (apt/CLAUDE.md).
+glpi_change_parent: Standard change
+glpi_change_patching: Security patching
+glpi_change_categories:
+  - { name: "{{ glpi_change_patching }}", comment: "Pre-approved by the owner on 17 December 2026 under apt/CLAUDE.md, so no approval step" }
+# A change, not a ticket or a request: the tickets keep their own categories.
+glpi_change_visibility:
+  is_change_visible: true
+  is_incident_visible: false
+  is_request_visible: false
+  is_problem_visible: false
+
 glpi_request_types:
   - { name: Monitoring, is_active: true, is_helpdesk_default: false, is_followup_default: false,
       is_mail_default: false, is_mailfollowup_default: false, is_visible_ticket: true, is_visible_followup: true }
@@ -197,31 +211,44 @@ glpi_slas:
 # A solved ticket closes itself after this many days.
 glpi_autoclose_days: 7
 
-# Ticket events whose mail should not go to the helpdesk mailbox. GLPI's
+# Events whose mail should not go to the helpdesk mailbox, per item type. GLPI's
 # "Administrator" recipient is admin_email, which is that mailbox: peet would
-# read every new ticket, followup and solution there, and the collector would
-# read GLPI's own mail back (it refuses it, but only after fetching it). The
-# assignment events stay, and reach whoever or whichever group is assigned.
+# read every new ticket, followup, solution and change there, and the collector
+# would read GLPI's own mail back (it refuses it, but only after fetching it).
+# The assignment events stay, and reach whoever or whichever group is assigned.
+# The service desk opens and closes a change every night, so changes count too.
 glpi_admin_mail_events:
-  - new
-  - update
-  - closed
-  - add_followup
-  - update_followup
-  - delete_followup
-  - add_task
-  - update_task
-  - delete_task
-  - solved
-  - delete
-  - requester_user
-  - requester_group
-  - observer_user
-  - observer_group
-  - assign_user
-  - assign_group
-  - assign_supplier
-  - user_mention
+  Ticket:
+    - new
+    - update
+    - closed
+    - add_followup
+    - update_followup
+    - delete_followup
+    - add_task
+    - update_task
+    - delete_task
+    - solved
+    - delete
+    - requester_user
+    - requester_group
+    - observer_user
+    - observer_group
+    - assign_user
+    - assign_group
+    - assign_supplier
+    - user_mention
+  Change:
+    - new
+    - update
+    - solved
+    - add_task
+    - update_task
+    - delete_task
+    - closed
+    - delete
+    - satisfaction
+    - replysatisfaction
 
 # ------------------------------------------------------- the services -----
 
@@ -233,14 +260,13 @@ glpi_manual_comment: >-
   Made by the glpi role from glpi/services.json: nothing inventories this asset, so it is
   listed by hand. glpi/CLAUDE.md, "Services", says what happens if the agent reports it.
 
-# An alert ticket names its service on a line of its own, `Service: <name>`. The
-# name stops at a tag, an entity or the end of the line, whichever way GLPI stored
-# the text (plain, HTML, or HTML escaped), which is also why services.json names
-# may not contain < > & or a newline. GLPI appends the s and i flags, and the
+# An alert ticket or change names its service on a line of its own, `Service: <name>`.
+# The name stops at a tag, an entity or the end of the line, whichever way GLPI
+# stored the text (plain, HTML, or HTML escaped), which is also why services.json
+# names may not contain < > & or a newline. GLPI appends the s and i flags, and the
 # appliance is found by that exact name.
-glpi_ticket_rule:
+glpi_service_rule:
   name: Service from the alert text
-  comment: Links the appliance named on a `Service:` line of a new ticket
   is_active: true
   match: AND
   condition: 1
@@ -249,3 +275,8 @@ glpi_ticket_rule:
     - { criteria: content, condition: 6, pattern: '/(?:^|[>;])[ \t]*Service:[ \t]*([^<&\r\n]*[^<&\s])/m' }
   actions:
     - { action_type: regex_result, field: assign_appliance, value: "#0" }
+# One rule per item type, each on creation: a ticket and a change name their
+# appliance the same way.
+glpi_service_rules:
+  - "{{ glpi_service_rule | combine({'collection': 'Ticket', 'comment': 'Links the appliance named on a `Service:` line of a new ticket'}) }}"
+  - "{{ glpi_service_rule | combine({'collection': 'Change', 'comment': 'Links the appliance named on a `Service:` line of a new change'}) }}"

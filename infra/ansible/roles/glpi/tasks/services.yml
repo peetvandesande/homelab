@@ -1,7 +1,7 @@
 ---
 # The lab's services and hosts, from glpi/services.json: one Appliance per service
 # (so a ticket can name it), the assets it runs on, the links between them, the
-# impact relations, and the ticket rule that links a ticket to its appliance.
+# impact relations, and the rules that link a ticket or a change to its appliance.
 # Included from api.yml inside the block that has the API's headers, once the
 # groups exist.
 #
@@ -260,23 +260,12 @@
   register: glpi_impact
   changed_when: (glpi_impact.stdout | from_json).changed
 
-# ----------------------------------------------------- the ticket rule -----
+# ---------------------------------------------------- the service rules -----
 
-# Through the rule collection: the rule, then its one criterion and its one action.
-# A criterion or action that differs is replaced rather than patched, as a rule's
-# parts have no name to match them by.
-- name: Make the ticket rule
-  ansible.builtin.include_tasks: hl-ensure.yml
-  vars:
-    glpi_hl_path: /Rule/Collection/Ticket/Rule
-    glpi_hl_items: "{{ [glpi_ticket_rule | dict2items | rejectattr('key', 'in', ['criteria', 'actions']) | items2dict] }}"
-
-- name: Keep its id
-  ansible.builtin.set_fact:
-    glpi_rule_id: "{{ glpi_hl_ids[glpi_ticket_rule.name] }}"
-
-- name: Make the rule's criteria and actions
-  ansible.builtin.include_tasks: rule-parts.yml
-  loop: [Criteria, Action]
+# The ticket rule and the change rule, one of each (glpi/CLAUDE.md, "The ticket rule").
+- name: Make the service rules
+  ansible.builtin.include_tasks: service-rule.yml
+  loop: "{{ glpi_service_rules }}"
   loop_control:
-    loop_var: glpi_part
+    loop_var: glpi_rule
+    label: "{{ glpi_rule.collection }}"
