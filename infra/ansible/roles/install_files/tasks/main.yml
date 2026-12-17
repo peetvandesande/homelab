@@ -13,7 +13,7 @@
 - name: Read what the host has
   ansible.builtin.shell:
     cmd: |
-      set -eu
+      set -euo pipefail
       while IFS= read -r path; do
         sum=-
         if [ -L "$path" ]; then type=link
@@ -24,6 +24,7 @@
         printf '%s|%s|%s|%s\n' "$type" "$(stat -c '%a|%U|%G' -- "$path")" "$sum" "$path"
       done
     stdin: "{{ install_files_items | map(attribute='dest') | map('regex_replace', '/+$', '') | join('\n') }}"
+    executable: /bin/bash
   register: install_files_found
   changed_when: false
   check_mode: false
