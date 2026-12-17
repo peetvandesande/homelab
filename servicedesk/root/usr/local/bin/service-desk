@@ -19,6 +19,7 @@ and log text is untrusted: it is escaped before it reaches GLPI, shown to the mo
 data, and nothing a model says can name a host other than the ticket's own at line 1, or a rule
 that is not on the engine's list.
 """
+import datetime
 import hashlib
 import hmac
 import html
@@ -53,6 +54,14 @@ CREATE_RETRY = 3600
 OUTBOX_TRIES = 5          # a request GLPI refuses (not an outage) is dropped after this many
 MAX_BODY = 512 * 1024
 WEEKLY = "Weekly report"
+# Patch windows (see servicedesk/CLAUDE.md, "Patch windows")
+WINDOW = {"reboot": 1800, "plain": 900}   # seconds a window stays open without a close
+VERIFY = 600              # after a succeeded close, how long monitoring has to recover
+COOLDOWN = 12 * 3600      # after a failed or expired window nothing else opens for this long
+DAY = 86400
+HOST_LIMIT = 2            # windows one host may open in a day
+LENORA = "lenora"         # every guest runs on it, so its window pauses all of them
+PATCH_SERVICE = "security-patching"
 MODEL = "claude-haiku-5-5"
 ANTHROPIC_VERSION = "2026-10-21"
 PRICE_IN, PRICE_OUT = 0.10 / 1e6, 0.50 / 1e6     # claude-haiku-5-5, prompts up to 100k tokens
@@ -128,6 +137,43 @@ def plain(content):
     return one_line(html.unescape(TAGS.sub(" ", str(content or ""))), 4000)
 
 
+def say(text):
+    """A GLPI followup, as the queue holds it."""
+    return {"do": "followup", "text": text}
+
+
+def clock_text(ts):
+    return datetime.datetime.fromtimestamp(ts, datetime.timezone.utc).strftime("%H:%M UTC")
+
+
+def matches(labels, name, value, regex):
+    got = labels.get(name, "")
+    return re.fullmatch(value, got) is not None if regex else got == value
+
+
+def describe(labels):
+    return ", ".join(f"{k}={v}" for k, v in sorted(labels.items()) if k != "__name__")
+
+
+def valid_open(body):
+    return (isinstance(body, dict) and isinstance(body.get("host"), str)
+            and isinstance(body.get("packages"), list) and all(isinstance(p, str) for p in body["packages"])
+            and isinstance(body.get("reboot_allowed"), bool) and isinstance(body.get("reason"), str))
+
+
+def valid_close(body):
+    change = body.get("change") if isinstance(body, dict) else None
+    return (isinstance(body, dict) and isinstance(body.get("host"), str) and isinstance(change, int)
+            and not isinstance(change, bool) and body.get("outcome") in ("succeeded", "failed")
+            and isinstance(body.get("detail", ""), str))
+
+
+def valid_note(body):
+    change = body.get("change") if isinstance(body, dict) else None
+    return (isinstance(body, dict) and isinstance(body.get("host"), str) and isinstance(change, int)
+            and not isinstance(change, bool) and isinstance(body.get("text"), str))
+
+
 # ---------------------------------------------------------------- peers
 
 class Glpi:
@@ -168,8 +214,8 @@ class Glpi:
                     raise
                 self.token = None   # log in again once
 
-    def ticket_path(self, number, tail=""):
-        return f"/Assistance/Ticket/{int(number)}{tail}"
+    def ticket_path(self, number, tail="", itemtype="Ticket"):
+        return f"/Assistance/{itemtype}/{int(number)}{tail}"
 
     def find_open(self, external_id):
         # status.id, never status: the plain form matches every ticket in this release.
@@ -180,38 +226,38 @@ class Glpi:
         query = urllib.parse.quote("status.id!=5;status.id!=6", safe=";=!:")
         return self.call("GET", f"/Assistance/Ticket?filter={query}&limit=200") or []
 
-    def create(self, fields):
-        return int(self.call("POST", "/Assistance/Ticket", fields)["id"])
+    def create(self, fields, itemtype="Ticket"):
+        return int(self.call("POST", f"/Assistance/{itemtype}", fields)["id"])
 
-    def get(self, number):
-        return self.call("GET", self.ticket_path(number)) or {}
+    def get(self, number, itemtype="Ticket"):
+        return self.call("GET", self.ticket_path(number, "", itemtype)) or {}
 
-    def team(self, number):
-        return self.call("GET", self.ticket_path(number, "/TeamMember")) or []
+    def team(self, number, itemtype="Ticket"):
+        return self.call("GET", self.ticket_path(number, "/TeamMember", itemtype)) or []
 
-    def add_member(self, number, kind, ident):
-        self.call("POST", self.ticket_path(number, "/TeamMember"), {"type": kind, "id": ident, "role": "assigned"})
+    def add_member(self, number, kind, ident, itemtype="Ticket"):
+        self.call("POST", self.ticket_path(number, "/TeamMember", itemtype), {"type": kind, "id": ident, "role": "assigned"})
 
     def remove_member(self, number, kind, ident):
         self.call("DELETE", self.ticket_path(number, "/TeamMember"), {"type": kind, "id": ident, "role": "assigned"})
 
-    def followup(self, number, content, private=False):
-        self.call("POST", self.ticket_path(number, "/Timeline/Followup"), {"content": content, "is_private": private})
+    def followup(self, number, content, private=False, itemtype="Ticket"):
+        self.call("POST", self.ticket_path(number, "/Timeline/Followup", itemtype), {"content": content, "is_private": private})
 
-    def timeline(self, number):
-        """Everything on the ticket's timeline, each entry `{"type", "item": {..., "user": {"id", "name"}}}`."""
-        return self.call("GET", self.ticket_path(number, "/Timeline")) or []
+    def timeline(self, number, itemtype="Ticket"):
+        """Everything on the timeline, each entry `{"type", "item": {..., "user": {"id", "name"}}}`."""
+        return self.call("GET", self.ticket_path(number, "/Timeline", itemtype)) or []
 
     def written_by_others(self, number):
         """Whether anyone but this account has written a followup or task on the ticket."""
         return any(e.get("type") in ("Followup", "Task") and ((e.get("item") or {}).get("user") or {}).get("name") != self.cred["username"]
                    for e in self.timeline(number) if isinstance(e, dict))
 
-    def solve(self, number, content):
-        self.call("POST", self.ticket_path(number, "/Timeline/Solution"), {"content": content})
+    def solve(self, number, content, itemtype="Ticket"):
+        self.call("POST", self.ticket_path(number, "/Timeline/Solution", itemtype), {"content": content})
 
-    def patch(self, number, fields):
-        self.call("PATCH", self.ticket_path(number), fields)
+    def patch(self, number, fields, itemtype="Ticket"):
+        self.call("PATCH", self.ticket_path(number, "", itemtype), fields)
 
 
 class Peer:
@@ -226,6 +272,57 @@ class Peer:
                              headers={"Authorization": f"Bearer {self.token}"})[1]
         except HttpError as error:
             raise Unreachable(str(error)) from None   # a refused or failed call is the same to the desk
+
+
+class Grafana:
+    """Alertmanager silences, through Grafana. The token is a service account's, with Editor."""
+
+    API = "/api/alertmanager/grafana/api/v2"
+    SILENCES = f"{API}/silences"
+
+    def __init__(self, url, token):
+        self.url, self.token = url.rstrip("/"), token
+
+    def call(self, method, path, body=None):
+        try:
+            return http_json(method, self.url + path, body=body, timeout=30,
+                             headers={"Authorization": f"Bearer {self.token}"})[1]
+        except HttpError as error:
+            if error.status >= 500:
+                raise Unreachable(str(error)) from None
+            raise
+
+    def silence(self, matchers, start, end, comment):
+        """The silence's id. Its matchers are ANDed, so the caller makes one silence per label."""
+        stamp = lambda ts: datetime.datetime.fromtimestamp(ts, datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        reply = self.call("POST", self.SILENCES, {"matchers": matchers, "startsAt": stamp(start), "endsAt": stamp(end),
+                                                  "createdBy": "service-desk", "comment": comment})
+        if not isinstance(reply, dict) or not reply.get("silenceID"):
+            raise Unreachable("Grafana made the silence without an id")
+        return reply["silenceID"]
+
+    def unsilence(self, silence_id):
+        self.call("DELETE", f"{self.API}/silence/{urllib.parse.quote(silence_id, safe='')}")
+
+
+class Prometheus:
+    """The series a patch window is judged by: every `up` and `probe_success`, with their labels."""
+
+    QUERY = "up or probe_success"
+
+    def __init__(self, url):
+        self.url = url.rstrip("/")
+
+    def series(self):
+        """[(labels, value)] for every series. Raises Unreachable if Prometheus cannot say."""
+        query = urllib.parse.urlencode({"query": self.QUERY})
+        try:
+            _, reply = http_json("GET", f"{self.url}/api/v1/query?{query}", timeout=30)
+        except HttpError as error:
+            raise Unreachable(str(error)) from None
+        if not isinstance(reply, dict) or reply.get("status") != "success":
+            raise Unreachable("Prometheus did not answer with a result")
+        return [(row["metric"], row["value"][1]) for row in reply["data"]["result"]]
 
 
 class Anthropic:
@@ -284,6 +381,12 @@ create table if not exists runs (id integer primary key, ticket integer, rule te
 create table if not exists investigations (id integer primary key, at real);
 create table if not exists counters (name text, label text, value real, primary key (name, label));
 create table if not exists kv (key text primary key, value text);
+create table if not exists changes (
+  id integer primary key, host text not null, glpi_id integer, state text not null, outcome text default '',
+  reboot integer default 0, opened real, until_at real, closed_at real default 0, deadline real default 0,
+  ended_at real default 0, late integer default 0, baseline text default '[]', silences text default '[]',
+  queue text default '[]');
+create index if not exists changes_host on changes(host);
 """
 
 
@@ -303,6 +406,11 @@ class Desk:
         self.engine = Peer(config["engine_url"], config["engine_token"], 900)
         self.responder = Peer(config["responder_url"], config["responder_token"], 900)
         self.anthropic = Anthropic(config["anthropic_url"], config["l1_key"])
+        self.grafana = Grafana(config.get("grafana_url", ""), config.get("grafana_token", ""))
+        self.prometheus = Prometheus(config.get("prometheus_url", ""))
+        self.patch_key = config.get("patch_key", "")
+        self.host_names = {h["name"] for h in config["hosts"]}
+        self.changes_lock = threading.RLock()   # serialises everything about patch windows
         self.services = config["services"]
         self.alert_map = config["alerts"]
         self.cap = int(config.get("investigations_per_day", 6))
@@ -621,7 +729,7 @@ class Desk:
     def tick(self):
         """Everything that happens because time has passed. Safe to call as often as you like."""
         for step in (self.process_events, self.settle, self.expire_stale, self.expire_waits, self.drain,
-                     self.check_in, self.poll_when_due, self.write_metrics):
+                     self.check_in, self.process_changes, self.poll_when_due, self.write_metrics):
             try:
                 step()
             except Exception as error:  # one failing step must not starve the others
@@ -1298,6 +1406,267 @@ class Desk:
             return self.solve(t, f"The alert resolved while line 2 was investigating: {report[:500]}", "finding", 2)
         self.run_rule(t, rule, host, unit, "2")
 
+    # ---- patch windows: a host opens a standard change, its alerts are paused, and it closes the change
+    #
+    # Every decision is made on the changes table under changes_lock, so a window survives a restart,
+    # and what GLPI is told goes through a per-change queue, so a GLPI outage delays it and loses nothing.
+
+    def patch_authorised(self, host, given):
+        """A host's token is sha256 of PATCH_KEY and its name, so it can open windows only for itself.
+        An empty key refuses every change call."""
+        if not self.patch_key or not isinstance(host, str) or host not in self.host_names:
+            return False
+        expected = hashlib.sha256(f"{self.patch_key}:{host}".encode()).hexdigest()
+        return hmac.compare_digest(given.encode(), expected.encode())
+
+    def open_change(self, body):
+        if not valid_open(body):
+            return 400, {"reason": "malformed request"}
+        host = body["host"]
+        if not self.grafana.token:
+            return 503, {"reason": "Grafana silences are not configured on the desk"}
+        category = self.cfg["glpi"].get("change_category")
+        if not category:
+            return 503, {"reason": "GLPI has no change category configured"}
+        service = next((s["name"] for s in self.services if s["key"] == PATCH_SERVICE), None)
+        if service is None:
+            return 503, {"reason": f"services.json has no {PATCH_SERVICE} service"}
+        with self.changes_lock:
+            now = self.clock()
+            if self.one("select count(*) as n from changes where state in ('open', 'verifying')")["n"]:
+                return 409, {"reason": "another host's window is still open", "retry": True}
+            if self.one("select count(*) as n from changes where state in ('review', 'expired') and ended_at > ?",
+                        now - COOLDOWN)["n"]:
+                return 409, {"reason": "a window failed in the last 12 hours, so nothing opens until then", "retry": False}
+            # Every attempt that reached GLPI counts, cancelled ones included, so an outage cannot be retried all night.
+            if self.one("select count(*) as n from changes where host = ? and opened > ?", host, now - DAY)["n"] >= HOST_LIMIT:
+                return 429, {"reason": f"{host} has opened {HOST_LIMIT} windows in the last 24 hours"}
+            try:
+                baseline = self.baseline(host)
+            except (Unreachable, HttpError) as error:
+                return 503, {"reason": f"Prometheus cannot give the baseline: {one_line(error)}"}
+            reboot = body["reboot_allowed"]
+            until = now + (WINDOW["reboot"] if reboot else WINDOW["plain"])
+            try:
+                gid = self.glpi.create(self.change_fields(host, service, body["packages"], reboot, body["reason"], category), "Change")
+            except (Unreachable, HttpError) as error:
+                return 503, {"reason": f"GLPI did not create the change: {one_line(error)}"}
+            silences = []
+            try:
+                for matchers in self.silence_groups(host):
+                    silences.append(self.grafana.silence(matchers, now, until, f"Patching {host}, change {gid}"))
+            except (Unreachable, HttpError) as error:
+                # Whatever was made goes at once; what will not go ends at its own time anyway.
+                kept = [sid for sid in silences if not self.unsilence_one(sid)]
+                self.store_change(host, gid, "cancelled", now, until, reboot, baseline, kept, [
+                    say("No window was opened: Grafana would not pause the alerts, so nothing is patched tonight."),
+                    {"do": "status", "value": 14}])
+                self.count("changes_total", "cancelled")
+                return 503, {"reason": f"Grafana would not pause the alerts: {one_line(error)}"}
+            self.store_change(host, gid, "open", now, until, reboot, baseline, silences, [
+                say(f"Paused: alerts for {host} are silenced until {clock_text(until)}, or until the change is closed.")])
+            return 200, {"change": gid, "until": int(until)}
+
+    def change_fields(self, host, service, packages, reboot, reason, category):
+        """A standard change: the plan is in the description, since the API does not expose GLPI's rollout and backout."""
+        rows = [
+            ("Reason", reason),
+            ("Packages", ", ".join(packages) or "none; a reboot only"),
+            ("Risk", "Debian security updates only, from the Debian security origin. "
+                     + ("The host may reboot." if reboot else "No reboot is allowed.")),
+            ("Rollout", "One host at a time: nothing else opens until this change is closed and verified, and a failure stops the night."),
+            ("Backout", "Restore from last night's backup."),
+            ("Checks", "Boot finished, no newly failed units, the units that ran before are running again, and the day's checks."),
+        ]
+        content = "".join(f"<p><b>{label}:</b> {esc(value)}</p>" for label, value in rows) \
+            + f"<p>Service: {esc(service)}<br>Host: {esc(host)}</p>"
+        return {"name": f"Security patching – {host}", "content": content, "category": category, "status": 11}
+
+    def note_change(self, body):
+        if not valid_note(body):
+            return 400, {"reason": "malformed request"}
+        with self.changes_lock:
+            row = self.change_of(body["host"], body["change"])
+            if row is None:
+                return 404, {"reason": "no such change for this host"}
+            self.enqueue(row["id"], say(body["text"]))
+        return 200, {}
+
+    def close_change(self, body):
+        if not valid_close(body):
+            return 400, {"reason": "malformed request"}
+        with self.changes_lock:
+            row = self.change_of(body["host"], body["change"])
+            if row is None:
+                return 404, {"reason": "no such change for this host"}
+            now, cid = self.clock(), row["id"]
+            if row["state"] == "open" and row["until_at"] <= now:
+                self.expire(cid)   # the window ended before anyone closed it, so this is a late close
+            row = self.change(cid)
+            detail = body.get("detail") or ""
+            if row["state"] == "open":
+                if body["outcome"] == "failed":
+                    self.cupdate(cid, state="review", outcome="failed", ended_at=now)
+                    self.count("changes_total", "failed")
+                    self.enqueue(cid, say(f"The patch failed: {detail}. The pause is lifted, and the change needs a person."),
+                                 {"do": "line3"}, {"do": "status", "value": 8})
+                    self.lift(cid)
+                    return 200, {"state": "review"}
+                self.cupdate(cid, state="verifying", closed_at=now, deadline=max(now + VERIFY, row["until_at"]))
+                self.enqueue(cid, say(f"Result: succeeded. {detail}".strip()))
+                return 200, {"state": "verifying"}
+            if row["state"] in ("expired", "review"):
+                # A late close says so and stays in Review; a repeat changes nothing.
+                if row["outcome"] == "expired" and not row["late"]:
+                    self.cupdate(cid, late=1)
+                    self.enqueue(cid, say(f"Closed late, after the window had ended: {body['outcome']}. {detail}".strip()))
+                return 200, {"state": "review"}
+            return 200, {"state": row["state"]}   # verifying or closed: the close is repeated, so the state answers
+
+    def expire(self, cid):
+        self.cupdate(cid, state="expired", outcome="expired", ended_at=self.clock())
+        self.count("changes_total", "expired")
+        self.enqueue(cid, say("The host went silent before the window was closed, so its alerts are live again."),
+                     {"do": "status", "value": 8})
+        self.lift(cid)
+
+    def verify(self, cid, now):
+        """Once a change has succeeded, wait until every series it was judged by is up again."""
+        row = self.change(cid)
+        up = {frozenset(labels.items()) for labels, value in self.prometheus.series() if value == "1"}
+        missing = [b for b in json.loads(row["baseline"]) if frozenset(b.items()) not in up]
+        if not missing:
+            self.cupdate(cid, state="closed", outcome="succeeded", ended_at=now)
+            self.count("changes_total", "succeeded")
+            self.enqueue(cid, say("Alerts for the host are live again: every series they paused is up."),
+                         {"do": "solution", "text": "The change was verified: monitoring is back as it was before the window."},
+                         {"do": "status", "value": 6})
+        elif now >= row["deadline"]:
+            names = "; ".join(describe(labels) for labels in missing[:5])
+            more = f" and {len(missing) - 5} more" if len(missing) > 5 else ""
+            self.cupdate(cid, state="review", outcome="unverified", ended_at=now)
+            self.count("changes_total", "unverified")
+            self.enqueue(cid, say(f"Monitoring did not recover within ten minutes of the close. Still down: {names}{more}."),
+                         {"do": "line3"}, {"do": "status", "value": 8})
+
+    def process_changes(self):
+        """Run by tick(): expiry, verification, lifting silences and telling GLPI, each change on its own."""
+        with self.changes_lock:
+            for row in self.q("select id from changes where state in ('open', 'verifying') "
+                              "or queue != '[]' or silences != '[]'"):
+                try:
+                    self.advance(row["id"])
+                except Exception as error:   # one window must not hold up the others
+                    log(f"change {row['id']}: {one_line(error)}")
+
+    def advance(self, cid):
+        now = self.clock()
+        row = self.change(cid)
+        if row["state"] == "open" and row["until_at"] <= now:
+            self.expire(cid)
+        elif row["state"] == "verifying":
+            try:
+                self.verify(cid, now)
+            except Unreachable as error:   # Prometheus cannot answer yet, so the check is tried again next tick
+                log(f"change {cid} waits for Prometheus: {one_line(error)}")
+        if self.change(cid)["state"] not in ("open", "verifying"):
+            self.lift(cid)
+        self.drain_change(cid)
+
+    def lift(self, cid):
+        """Delete the silences still standing. One that will not go is kept and tried again."""
+        kept = [sid for sid in json.loads(self.change(cid)["silences"]) if not self.unsilence_one(sid)]
+        self.cupdate(cid, silences=json.dumps(kept))
+
+    def unsilence_one(self, sid):
+        """True once the silence is gone, which includes one that had already ended."""
+        try:
+            self.grafana.unsilence(sid)
+        except Unreachable as error:
+            log(f"could not lift silence {sid}, will retry: {one_line(error)}")
+            return False
+        except HttpError as error:
+            log(f"Grafana refused to lift silence {sid}: {one_line(error)}")
+        return True
+
+    def drain_change(self, cid):
+        """What GLPI is told, in order. An outage stops here until the next tick; a refusal is logged and dropped."""
+        row = self.change(cid)
+        queue = json.loads(row["queue"])
+        while queue:
+            try:
+                self.glpi_do(row["glpi_id"], queue[0])
+            except Unreachable:
+                return
+            except HttpError as error:
+                log(f"GLPI refused an update to change {row['glpi_id']}: {one_line(error)}")
+            queue.pop(0)
+            self.cupdate(cid, queue=json.dumps(queue))
+
+    def glpi_do(self, gid, action):
+        what = action["do"]
+        if what == "followup":
+            self.glpi.followup(gid, esc(action["text"]), action.get("private", False), "Change")
+        elif what == "solution":
+            self.glpi.solve(gid, esc(action["text"]), "Change")
+        elif what == "status":
+            self.glpi.patch(gid, {"status": action["value"]}, "Change")
+        elif what == "line3":
+            self.glpi.add_member(gid, "Group", self.cfg["glpi"]["groups"]["line3"], "Change")
+
+    def silence_groups(self, host):
+        """One silence per label, each excluding the heartbeat, so the desk's check-in keeps coming."""
+        groups = [[("alertname", ".+", True)]] if host == LENORA else [[m] for m in self.matchers_for(host)]
+        heartbeat = {"name": "heartbeat", "value": "true", "isRegex": False, "isEqual": False}
+        return [[{"name": n, "value": v, "isRegex": r, "isEqual": True}, dict(heartbeat)]
+                for group in groups for n, v, r in group]
+
+    def matchers_for(self, host):
+        """(label, value, is_regex) for the host's labels. Lab-wide probes stay live: a service on several
+        hosts gets no service silence, and every blackbox probe carries role=prometheus, so prometheus gets
+        no role silence, or it would pause the whole probe set."""
+        found = [("instance", rf"{host}\.home(:.*)?", True)]
+        if host != "prometheus":
+            found.append(("role", host, False))
+        found += [(label, host, False) for label in ("subject", "vantage", "peer", "host")]
+        probes = sorted({p for s in self.services if set(s.get("hosts", [])) == {host} for p in s.get("probes", [])})
+        if probes:
+            found.append(("service", "|".join(re.escape(p) for p in probes), True))
+        return found
+
+    def covered(self, host, labels):
+        if host == LENORA:
+            return True   # every guest goes down with it, so its window covers them all
+        return any(matches(labels, name, value, regex) for name, value, regex in self.matchers_for(host))
+
+    def baseline(self, host):
+        """The series that were up when the window opened, as full label sets."""
+        return [labels for labels, value in self.prometheus.series() if value == "1" and self.covered(host, labels)]
+
+    def store_change(self, host, gid, state, now, until, reboot, baseline, silences, queue):
+        with self.lock:
+            cursor = self.db.execute(
+                "insert into changes (host, glpi_id, state, reboot, opened, until_at, baseline, silences, queue) "
+                "values (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (host, gid, state, int(reboot), now, until, json.dumps(baseline), json.dumps(silences), json.dumps(queue)))
+        return cursor.lastrowid
+
+    def change(self, cid):
+        return self.one("select * from changes where id = ?", cid)
+
+    def change_of(self, host, cid):
+        """The change if it is this host's and was not cancelled; a cancelled one never opened, so it is not found."""
+        row = self.one("select * from changes where id = ? and host = ?", cid, host)
+        return None if row is None or row["state"] == "cancelled" else row
+
+    def cupdate(self, cid, **fields):
+        names = ", ".join(f"{k} = ?" for k in fields)
+        self.q(f"update changes set {names} where id = ?", *fields.values(), cid)
+
+    def enqueue(self, cid, *actions):
+        queue = json.loads(self.change(cid)["queue"]) + list(actions)
+        self.cupdate(cid, queue=json.dumps(queue))
+
     # ---- metrics
 
     def write_metrics(self):
@@ -1325,6 +1694,9 @@ class Desk:
         metric("escalations_total", "counter", "Escalations to line 3 by reason.", by("escalations_total", "reason") or [('{reason="none"}', 0)])
         metric("ai_cost_usd_total", "counter", "What the models cost by line.",
                [(f'{{line="{k}"}}', counters.get(("ai_cost_usd_total", k), 0)) for k in ("1", "2")])
+        metric("changes_total", "counter", "Patch windows by outcome.", by("changes_total", "outcome") or [('{outcome="none"}', 0)])
+        metric("change_windows_open", "gauge", "Patch windows open now.",
+               [("", self.one("select count(*) as n from changes where state = 'open'")["n"])])
         metric("l1_consecutive_failures", "gauge", "Triage model calls failed since the last good one.", [("", self.kv("l1_failures") or 0)])
         spool = self.one("select (select count(*) from events) + (select count(*) from outbox) as n")["n"]
         metric("spool_size", "gauge", "Events and GLPI writes waiting to be sent.", [("", spool)])
@@ -1379,6 +1751,10 @@ class Workers:
                 self.stop.wait(self.IDLE)
 
 
+MISSING = object()   # a body that was refused, already answered
+CHANGE_ROUTES = {"/change/open": "open_change", "/change/note": "note_change", "/change/close": "close_change"}
+
+
 class Handler(BaseHTTPRequestHandler):
     desk = None
     workers = None
@@ -1404,22 +1780,45 @@ class Handler(BaseHTTPRequestHandler):
         alive = self.workers.alive()
         self.reply(200 if alive else 503, json.dumps({"workers": "alive" if alive else "dead"}).encode())
 
+    def body(self):
+        """The request's JSON, or MISSING after the 400 or 413 is sent."""
+        try:
+            size = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            self.reply(400)
+            return MISSING
+        if size < 0 or size > MAX_BODY:
+            self.reply(413)
+            return MISSING
+        try:
+            return json.loads(self.rfile.read(size))
+        except ValueError:
+            self.reply(400)
+            return MISSING
+
     def do_POST(self):
+        if self.path in CHANGE_ROUTES:
+            return self.change()
         if not self.authorised():
             return self.reply(401)
         if self.path != "/alert":
             return self.reply(404)
-        try:
-            size = int(self.headers.get("Content-Length") or 0)
-        except ValueError:
-            return self.reply(400)
-        if size < 0 or size > MAX_BODY:
-            return self.reply(413)
-        try:
-            payload = json.loads(self.rfile.read(size))
-        except ValueError:
-            return self.reply(400)
+        payload = self.body()
+        if payload is MISSING:
+            return
         self.reply(202, json.dumps({"queued": self.desk.spool(payload)}).encode())
+
+    def change(self):
+        """A host's own token, not DESK_TOKEN: the desk checks it against the host named in the body."""
+        payload = self.body()
+        if payload is MISSING:
+            return
+        host = payload.get("host") if isinstance(payload, dict) else None
+        given = self.headers.get("Authorization", "").removeprefix("Bearer ")
+        if not self.desk.patch_authorised(host, given):
+            return self.reply(401)
+        code, answer = getattr(self.desk, CHANGE_ROUTES[self.path])(payload)
+        self.reply(code, json.dumps(answer).encode())
 
     def log_message(self, fmt, *args):
         log(self.address_string(), fmt % args)
@@ -1448,6 +1847,10 @@ def load_config(env=os.environ):
         "loki_url": env.get("LOKI_URL", "https://loki.home:3100"), "ha_url": env["DESK_HA_URL"],
         "ticket_url": "https://itsm.sogode.com/front/ticket.form.php?id={id}",
         "investigations_per_day": env.get("DESK_INVESTIGATIONS_PER_DAY", "6"),
+        # Patch windows: without these, change calls are refused and nothing else is affected.
+        "patch_key": env.get("PATCH_KEY", ""), "grafana_url": env.get("GRAFANA_URL", "https://grafana.home:3000"),
+        "grafana_token": env.get("GRAFANA_SILENCE_TOKEN", ""),
+        "prometheus_url": env.get("PROMETHEUS_URL", "https://prometheus.home:9090"),
     }
 
 

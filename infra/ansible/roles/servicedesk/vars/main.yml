@@ -12,3 +12,10 @@ servicedesk_responder_token: "{{ (servicedesk_shared | regex_search(\"(?m)^RESPO
 servicedesk_runbook_token: "{{ (servicedesk_shared | regex_search(\"(?m)^RUNBOOK_TOKEN='?(.*?)'?$\", '\\1')) | default([''], true) | first }}"
 servicedesk_ha_webhook: "{{ (servicedesk_shared | regex_search(\"(?m)^HA_WEBHOOK_ID='?(.*?)'?$\", '\\1')) | default([''], true) | first }}"
 servicedesk_l1_key: "{{ (servicedesk_own | regex_search(\"(?m)^L1_API_KEY='?(.*?)'?$\", '\\1')) | default([''], true) | first }}"
+# Patch windows: PATCH_KEY is in its own file; the Grafana admin login makes the desk's service account, once.
+servicedesk_patch_shared: "{{ lookup('ansible.builtin.file', servicedesk_private ~ '/servicedesk-patch/secrets.env') }}"
+servicedesk_grafana_admin: "{{ lookup('ansible.builtin.file', servicedesk_private ~ '/grafana-admin.env') }}"
+servicedesk_patch_key: "{{ (servicedesk_patch_shared | regex_search(\"(?m)^PATCH_KEY='?(.*?)'?$\", '\\1')) | default([''], true) | first }}"
+servicedesk_grafana_url: "{{ (servicedesk_grafana_admin | regex_search(\"(?m)^GRAFANA_URL='?(.*?)'?$\", '\\1')) | default([''], true) | first }}"
+servicedesk_grafana_user: "{{ (servicedesk_grafana_admin | regex_search(\"(?m)^GRAFANA_USER='?(.*?)'?$\", '\\1')) | default([''], true) | first }}"
+servicedesk_grafana_password: "{{ (servicedesk_grafana_admin | regex_search(\"(?m)^GRAFANA_PASSWORD='?(.*?)'?$\", '\\1')) | default([''], true) | first }}"

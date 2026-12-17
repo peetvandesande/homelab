@@ -85,6 +85,7 @@ class FakeGlpi(Server):
         self.tickets, self.next_id = {}, 1
         self.refuse_create, self.login_status, self.fail_get = False, 200, set()
         self.token_n = 1       # `expire_tokens()` makes every earlier token invalid, as an expired one is
+        self.changes, self.refuse_change = {}, False
 
     def add(self, name, content="", external_id=None, team=()):
         """A ticket somebody else opened."""
@@ -112,6 +113,18 @@ class FakeGlpi(Server):
             return (200, {"access_token": f"t{self.token_n}", "expires_in": 3600}) if self.login_status == 200 else (self.login_status, {"error": "invalid_grant"})
         if self.headers.get("Authorization") != f"Bearer t{self.token_n}":
             return 400, {"status": "ERROR_INVALID_PARAMETER", "title": "Invalid OAuth token"}
+        if path == "/Assistance/Change" and method == "POST":
+            if self.refuse_change:
+                return 400, {"title": "Bad request"}
+            number, self.next_id = self.next_id, self.next_id + 1
+            self.changes[number] = {"id": number, "name": body["name"], "content": body["content"], "external_id": None,
+                                    "status": {"id": body.get("status", 1)}, "team": [], "followups": [], "solutions": [],
+                                    "sla_ttr": None, "category": body.get("category"), "fields": body}
+            return 201, {"id": number}
+        found_change = re.fullmatch(r"/Assistance/Change/(\d+)(/.*)?", path)
+        if found_change:
+            t = self.changes.get(int(found_change.group(1)))
+            return (404, None) if t is None else self.item(method, t, found_change.group(2) or "", body)
         if path == "/Assistance/Ticket" and method == "POST":
             if self.refuse_create:
                 return 400, {"title": "Bad request"}
@@ -126,6 +139,10 @@ class FakeGlpi(Server):
         t, tail = self.tickets.get(int(found.group(1))), found.group(2) or ""
         if t is None:
             return 404, None
+        return self.item(method, t, tail, body)
+
+    def item(self, method, t, tail, body):
+        """What a ticket or a change answers at /<id> and below: the same for both."""
         if tail == "" and method == "GET":
             return (500, None) if t["id"] in self.fail_get else (200, self.view(t))
         if tail == "" and method == "PATCH":
@@ -173,6 +190,45 @@ class FakeGlpi(Server):
 
     def groups(self, number):
         return sorted(m["id"] for m in self.tickets[number]["team"] if m["type"] == "Group")
+
+
+class FakeGrafana(Server):
+    """Silences, as Grafana's Alertmanager API answers them. `refuse_after` refuses the creates made after that many."""
+
+    def __init__(self, token="gt"):
+        super().__init__()
+        self.token, self.silences, self.n, self.refuse_after = token, {}, 0, None
+
+    def answer(self, method, path, query, body, raw_query):
+        if self.headers.get("Authorization") != f"Bearer {self.token}":
+            return 401, {"message": "unauthorised"}
+        if path == "/api/alertmanager/grafana/api/v2/silences" and method == "POST":
+            if self.refuse_after is not None and len(self.silences) >= self.refuse_after:
+                return 400, {"message": "refused"}
+            self.n += 1
+            self.silences[f"s{self.n}"] = body
+            return 200, {"silenceID": f"s{self.n}"}
+        found = re.fullmatch(r"/api/alertmanager/grafana/api/v2/silence/(.+)", path)
+        if found and method == "DELETE":
+            if found.group(1) not in self.silences:
+                return 404, {"message": "no such silence"}
+            del self.silences[found.group(1)]
+            return 200, {}
+        return 404, None
+
+
+class FakePrometheus(Server):
+    """`series` is what the query returns: (labels, value) pairs, with `__name__` among the labels."""
+
+    def __init__(self):
+        super().__init__()
+        self.series = []
+
+    def answer(self, method, path, query, body, raw_query):
+        if path != "/api/v1/query":
+            return 404, None
+        result = [{"metric": labels, "value": [1, value]} for labels, value in self.series]
+        return 200, {"status": "success", "data": {"resultType": "vector", "result": result}}
 
 
 class FakeEngine(Server):
@@ -249,8 +305,9 @@ class FakeLoki(Server):
 
 SERVICES = {
     "hosts": [{"name": "lenora"}, {"name": "router", "manual": "NetworkEquipment"},
-              {"name": "themis", "runs_on": "lenora"}, {"name": "moby", "runs_on": "lenora"},
-              {"name": "lexie", "runs_on": "lenora"}],
+              {"name": "themis", "runs_on": "lenora"}, {"name": "delphi", "runs_on": "lenora"},
+              {"name": "moby", "runs_on": "lenora"}, {"name": "lexie", "runs_on": "lenora"},
+              {"name": "prometheus", "runs_on": "lenora"}, {"name": "ruby", "inventory_name": "vps-5ca50660"}],
     "services": [
         {"key": "dns", "name": "DNS", "criticality": "critical", "hosts": ["themis"], "depends_on": ["router"],
          "jobs": ["dns"], "probes": ["internal"], "units": ["pdns.service"]},
@@ -260,6 +317,8 @@ SERVICES = {
          "jobs": ["web"], "probes": ["web-probe"], "units": ["nginx.service"]},
         {"key": "desk", "name": "Service desk", "criticality": "medium", "hosts": ["lexie"], "depends_on": [],
          "jobs": [], "probes": [], "units": []},
+        {"key": "security-patching", "name": "Security patching", "criticality": "high", "hosts": ["ruby"],
+         "depends_on": [], "jobs": [], "probes": [], "units": []},
     ],
 }
 ALERTS = {"systemd unit failed": {"category": "Availability"}, "Host down": {"category": "Availability"},
@@ -267,7 +326,24 @@ ALERTS = {"systemd unit failed": {"category": "Availability"}, "Host down": {"ca
 CRED = {"url": "", "client_id": "c", "client_secret": "s", "username": "service-desk", "password": "p",
         "groups": {"line1": 1, "line2": 2, "line3": 3}, "users": {"peet": 7}, "category_alert": 9,
         "categories": {"Monitoring": 10, "Availability": 11, "Capacity": 12, "Application": 13, "Network": 14},
+        "change_category": 15,
         "slas": {"Critical": 21, "High": 22, "Medium": 23, "Low": 24}, "request_type": 5}
+
+
+PATCH_KEY = "patch-key-for-tests"
+
+
+def default_series():
+    """Up and probe series for a few hosts, a lab-wide DNS probe and a tunnel probe, as the scrape config makes them."""
+    node = [({"__name__": "up", "job": "node", "instance": f"{h}.home:9100", "role": h}, "1")
+            for h in ("lenora", "themis", "delphi", "moby", "lexie", "prometheus", "ruby")]
+    probes = [({"__name__": "probe_success", "job": "blackbox", "kind": "dns", "family": "ipv4", "check": "internal",
+                "service": "internal", "role": "prometheus", "instance": "internal.home"}, "1"),
+              ({"__name__": "probe_success", "job": "blackbox", "kind": "http", "service": "web-probe", "role": "prometheus",
+                "instance": "https://moby.home/"}, "1"),
+              ({"__name__": "probe_success", "job": "blackbox", "kind": "tunnel", "family": "ipv4", "peer": "ruby",
+                "role": "prometheus", "instance": "192.168.204.254"}, "1")]
+    return node + probes
 
 
 class World:
@@ -276,6 +352,8 @@ class World:
     def __init__(self, path=None, clock=None, cap=6):
         self.glpi, self.engine, self.responder = FakeGlpi(), FakeEngine(), FakeResponder()
         self.anthropic, self.home, self.loki = FakeAnthropic(), FakeHome(), FakeLoki()
+        self.grafana, self.prometheus = FakeGrafana(), FakePrometheus()
+        self.prometheus.series = default_series()
         self.clock = clock or Clock()
         self.dir = tempfile.TemporaryDirectory()
         self.path = path or f"{self.dir.name}/desk.db"
@@ -288,13 +366,15 @@ class World:
                 "engine_url": self.engine.url, "engine_token": "e", "responder_url": self.responder.url,
                 "responder_token": "r", "anthropic_url": self.anthropic.url, "l1_key": "k",
                 "loki_url": self.loki.url, "ha_url": self.home.url + "/hook",
-                "ticket_url": "https://itsm.example/front/ticket.form.php?id={id}", "investigations_per_day": self.cap}
+                "ticket_url": "https://itsm.example/front/ticket.form.php?id={id}", "investigations_per_day": self.cap,
+                "patch_key": PATCH_KEY, "grafana_url": self.grafana.url, "grafana_token": "gt",
+                "prometheus_url": self.prometheus.url}
 
     def new_desk(self):
         return sd.Desk(self.config(), self.clock)
 
     def close(self):
-        for server in (self.glpi, self.engine, self.responder, self.anthropic, self.home, self.loki):
+        for server in (self.glpi, self.engine, self.responder, self.anthropic, self.home, self.loki, self.grafana, self.prometheus):
             server.stop()
         self.desk.db.close()
         self.dir.cleanup()

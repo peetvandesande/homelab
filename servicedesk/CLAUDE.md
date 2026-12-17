@@ -17,6 +17,9 @@ TLS off the lab certificate and `Authorization: Bearer <DESK_TOKEN>` for both:
   alerts to the spool; nothing is decided on the request. An alert labelled
   `heartbeat=true` becomes no ticket: the desk answers it with a check-in (below).
 - `GET /health` – 200 while the three worker threads (intake, line 1, line 2) are alive.
+- `POST /change/open`, `/change/note` and `/change/close` – a host's patch window (below). These take
+  **the host's own token**, `sha256(PATCH_KEY:<host>)`, and not `DESK_TOKEN`; each is checked against the
+  host named in the body, and a host not in `services.json` is refused as well.
 
 ## From alert to ticket
 
@@ -113,12 +116,62 @@ once per ticket.
    `/etc/service-desk/glpi.json`, both root-only, the latter handed over by systemd's
    `LoadCredential`.
 
+## Patch windows
+
+`homelab-patch` on each host asks the desk for a window before it installs security updates, and
+closes it when the host is back. The desk makes the window a standard change in GLPI, pauses that
+host's alerts in Grafana for as long as the window is open, and resumes them only once Prometheus shows
+the series it paused are up again.
+
+- **Open** (`/change/open`). Refused with 409 while another window is open or verifying (`retry: true`),
+  or for 12 hours after a failed or expired window (`retry: false`); with 429 after two windows from one
+  host in a day, cancelled attempts included, so an outage cannot be retried all night; with 503 if GLPI,
+  Grafana or Prometheus cannot be used, or no change category is configured. The desk takes the baseline,
+  creates the GLPI change (`Security patching – <host>`, status Testing, category `change_category` from
+  `glpi.json`), then makes the silences. If a silence is refused, the ones made are deleted, the change is
+  set to Cancelled, and the host gets 503. The window ends 15 minutes after opening, or 30 with a reboot.
+- **Note** (`/change/note`). A followup on the change.
+- **Close** (`/change/close`). `succeeded` moves the change to verifying and keeps the pause. `failed`
+  lifts the pause at once, adds the line 3 group and sets Review. Repeating a close changes nothing and
+  returns the current state. A close after the window has ended is a late close: it adds a followup and
+  leaves the change in Review. A close for another host's change is a 404.
+- **Verify** (`tick()`). A verifying change is judged by its **baseline**: the `up` and `probe_success`
+  series that were 1 when it opened, by full label set. Once every one is 1 again the pause is lifted,
+  a followup says so, and the change is solved (status 6). If that has not happened ten minutes after
+  the close, or by the window's end, whichever is later, it fails: Review, the missing series named, and
+  the pause lifted.
+- **Expiry** (`tick()`). With no close by the window's end: the pause is lifted, a followup says the
+  host went silent, the change is set to Review, and the state is `expired`.
+
+**Silences** are one per label, since Alertmanager ANDs the matchers in a silence. For a host they match
+`instance =~ <host>\.home(:.*)?`, then `role`, `subject`, `vantage`, `peer` and `host` equal to the host
+name, then `service` matching the probes of services hosted only on that host. `role` is left out for
+prometheus, because every blackbox probe carries `role=prometheus`. Lenora's window is one silence,
+`alertname =~ ".+"`, because every guest goes down with it. **Every silence excludes the heartbeat**
+(`heartbeat != "true"`): the check-in must keep coming while anything is paused. Lab-wide DNS probes
+stay live: the DNS service is hosted on several servers, so it has no service silence, and a probe whose
+`instance` is not `<host>.home` is not matched by name. tls probes carry `IP:port` and so match only
+lenora's window. Silences end at the window's end on their own, so a failure to lift one is retried each
+tick and is never fatal.
+
+Everything is in the `changes` table, so a restart mid-window carries on, and what GLPI is told is a
+queue on each change, so a GLPI outage delays it and loses nothing. Opening and closing run under one
+lock, `changes_lock`, so two hosts cannot both be granted a window.
+
+The environment (`/etc/service-desk/service-desk.env`) gets `PATCH_KEY`, `GRAFANA_URL` and
+`GRAFANA_SILENCE_TOKEN`; `PROMETHEUS_URL` defaults to `https://prometheus.home:9090`. Without
+`PATCH_KEY` every change call is 401, and without the Grafana token opening is 503. Nothing else is
+affected by either. The Grafana token is the desk's own service account, `service-desk` (Editor), made
+by the role the first time, since Grafana shows a token only once. The role keeps it in
+`/etc/service-desk/grafana-token`, root-only, and only makes a new one if that file is missing.
+
 ## Metrics
 
 `/var/lib/service-desk-metrics/service-desk.prom`, linked into node-exporter's textfile
 directory: tickets opened, open by line, solved by line and outcome, escalations by reason,
 AI cost by line, `service_desk_l1_consecutive_failures`, the spool size, the last GLPI
-success and the file's own timestamp. `grafana/` alerts on the desk not working (critical)
+success and the file's own timestamp. Patch windows add `service_desk_changes_total{outcome}`
+(succeeded, failed, unverified, expired, cancelled) and `service_desk_change_windows_open`. `grafana/` alerts on the desk not working (critical)
 and the model failing (warning); neither goes through the desk.
 
 ## The check-in
@@ -145,10 +198,14 @@ reopening, every path through the lines, enum casing, a refusal and a 429, the d
 of resolve, injection, HTML escaping, GLPI down then up, a restart in mid-ticket, hand-opened
 tickets and the owner's reassignments, against local servers standing in for GLPI, the engine,
 the responder, Anthropic and Home Assistant, with a clock the tests move.
-`scripts/verify.sh` runs synthetic alerts against the live desk; `--full` adds one that spends
-money, because it reaches the models.
+`test_changes.py` covers the patch windows: each host's own token and DESK_TOKEN refused, both 409s,
+429, every 503 with its clean-up, success, failure, a verification that never recovers, expiry, a late
+close, a restart mid-window, a repeated close, escaping, and every silence excluding the heartbeat.
+`scripts/verify.sh` runs synthetic alerts against the live desk and, last, opens and closes a patch
+window for navidrome; `--full` adds one alert that spends money, because it reaches the models.
 
-`tests/real_glpi.py` walks the real `Desk` through a real GLPI 11.0.13 built by the `glpi` role in a
+`tests/real_glpi.py` also opens, notes, closes and reviews a change in GLPI, which needs
+`change_category` in `glpi.json`, and says so if it is missing. It walks the real `Desk` through a real GLPI 11.0.13 built by the `glpi` role in a
 container (its header says how); it is run by hand, never in CI, and Anthropic is not called.
 What it found is in `FakeGlpi`: the timeline lists `{"type", "item": {..., "user": {"id", "name"}}}`
 (so "has the owner written" is decided by the author's name, not by counting), adding a team member

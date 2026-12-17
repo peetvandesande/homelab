@@ -54,7 +54,11 @@ def texts(number):
 
 
 def members(number):
-    return sorted((m["type"], m["id"]) for m in g.team(number))
+    return members_of(number, "Ticket")
+
+
+def members_of(number, itemtype):
+    return sorted((m["type"], m["id"]) for m in g.team(number, itemtype))
 
 
 print("== a ticket is made, with its service level, category and fields")
@@ -180,6 +184,40 @@ w.run(130)
 body = raw(w.ticket(d.one("select max(id) as id from tickets")["id"])["glpi_id"])["content"]
 check("no live markup from the alert", "<script>" not in body and "<img" not in body, body)
 check("entities and line text kept", "&lt;script&gt;" in body and "line one" in body, body)
+
+print("== a standard change: opened, noted, closed and verified; then a failed one goes to Review")
+# The role adds the change category to glpi.json; without it the desk refuses to open a window, and this says so.
+check("glpi.json names the change category", "change_category" in real, sorted(real))
+if "change_category" in real:
+    code, body = d.open_change({"host": "moby", "packages": ["openssl"], "reboot_allowed": False, "reason": f"real {RUN}"})
+    check("a window opens", code == 200, (code, body))
+    if code == 200:
+        gid = body["change"]
+        change = g.get(gid, "Change")
+        check("the change is Testing, in the category, and named for the host",
+              change["status"]["id"] == 11 and change["category"]["id"] == real["change_category"] and change["name"] == "Security patching – moby",
+              (change["status"], change["category"], change["name"]))
+        check("its description has the plan and the service line", "Backout:" in change["content"] and "Service: Security patching" in change["content"],
+              change["content"][:200])
+        check("the note is accepted", d.note_change({"host": "moby", "change": gid, "text": f"note {RUN}"}) == (200, {}))
+        check("the close is accepted, and verifies", d.close_change({"host": "moby", "change": gid, "outcome": "succeeded",
+                                                                       "detail": "real"}) == (200, {"state": "verifying"}))
+        w.clock.advance(60)
+        d.tick()
+        check("once the series are back, the change is Closed", g.get(gid, "Change")["status"]["id"] == 6,
+              g.get(gid, "Change")["status"])
+        check("its followups are there", "Result: succeeded" in " | ".join(e["item"].get("content", "")
+                                                                         for e in g.timeline(gid, "Change") if e["type"] == "Followup"))
+        w.clock.advance(2 * 3600)   # past the twelve-hour refusal, so a failed window does not block this one
+    code, body = d.open_change({"host": "themis", "packages": [], "reboot_allowed": False, "reason": f"real fail {RUN}"})
+    check("a second host opens after a closed window", code == 200, (code, body))
+    if code == 200:
+        d.close_change({"host": "themis", "change": body["change"], "outcome": "failed", "detail": "real"})
+        d.tick()
+        failed = g.get(body["change"], "Change")
+        check("a failed change is in Review", failed["status"]["id"] == 8, failed["status"])
+        check("and assigned to line 3", ("Group", real["groups"]["line3"]) in members_of(body["change"], "Change"),
+              members_of(body["change"], "Change"))
 
 print()
 print(f"{len(failures)} failure(s)" if failures else "all ok")
