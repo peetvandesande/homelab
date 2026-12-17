@@ -151,6 +151,30 @@
       ansible.builtin.set_fact:
         glpi_category_ids: "{{ glpi_category_ids | combine(glpi_hl_ids) }}"
 
+    # A standard change: a category of its own, visible on changes alone.
+    - name: Make the standard change category
+      ansible.builtin.include_tasks: hl-ensure.yml
+      vars:
+        glpi_hl_path: /Dropdowns/ITILCategory
+        glpi_hl_items: "{{ [{'name': glpi_change_parent, 'comment': 'Changes the owner has pre-approved'}] | map('combine', glpi_change_visibility) | list }}"
+
+    - name: Keep its id
+      ansible.builtin.set_fact:
+        glpi_change_parent_id: "{{ glpi_hl_ids[glpi_change_parent] }}"
+
+    - name: Make the change categories
+      ansible.builtin.include_tasks: hl-ensure.yml
+      vars:
+        glpi_hl_path: /Dropdowns/ITILCategory
+        glpi_hl_items: >-
+          {{ glpi_change_categories | map('combine', glpi_change_visibility)
+             | map('combine', {'parent': {'id': glpi_change_parent_id | int}}) | list }}
+
+    # Kept apart from glpi_category_ids, which the tickets' categories are read from.
+    - name: Keep its id
+      ansible.builtin.set_fact:
+        glpi_change_patching_id: "{{ glpi_hl_ids[glpi_change_patching] }}"
+
     - name: Make the service level
       ansible.builtin.include_tasks: hl-ensure.yml
       vars:
@@ -206,14 +230,33 @@
 
     # --------------------------------------------------------- the mail -----
 
-    - name: List the ticket notifications
+    # One list per item type: the notifications are more than a page, so each is
+    # filtered by its type, and then the events are picked out of them.
+    - name: List the notifications of each item type
       ansible.builtin.uri:
-        url: "{{ glpi_api }}/Notifications/Notification?filter={{ 'itemtype==Ticket' | urlencode }}&limit=500"
+        url: "{{ glpi_api }}/Notifications/Notification?filter={{ ('itemtype==' ~ item.key) | urlencode }}&limit=500"
         ca_path: /etc/homelab-tls/root_ca.crt
         headers: "{{ glpi_hl_headers }}"
         status_code: [200, 206]
+      loop: "{{ glpi_admin_mail_events | dict2items }}"
+      loop_control:
+        label: "{{ item.key }}"
       register: glpi_notifications
       check_mode: false
+      no_log: true
+
+    - name: Pick the ones whose mail goes to the helpdesk
+      ansible.builtin.set_fact:
+        glpi_mail_notifications: "{{ glpi_mail_notifications_json | from_json }}"
+      vars:
+        glpi_mail_notifications_json: >-
+          {%- set out = [] -%}
+          {%- for r in glpi_notifications.results -%}
+            {%- for n in r.json | default([]) if n.event in glpi_admin_mail_events[r.item.key] -%}
+              {%- set _ = out.append(n) -%}
+            {%- endfor -%}
+          {%- endfor -%}
+          {{ out | to_json }}
       no_log: true
 
     - name: Read who each of them goes to
@@ -222,7 +265,7 @@
         ca_path: /etc/homelab-tls/root_ca.crt
         headers: "{{ glpi_hl_headers }}"
         status_code: [200, 206]
-      loop: "{{ glpi_notifications.json | selectattr('event', 'in', glpi_admin_mail_events) | list }}"
+      loop: "{{ glpi_mail_notifications }}"
       loop_control:
         label: "{{ item.event }}"
       register: glpi_recipients
@@ -282,6 +325,7 @@
           password: "{{ glpi_service_password }}"
           groups: "{{ dict(glpi_service_group_keys.values() | zip(glpi_service_group_keys.keys() | map('extract', glpi_group_ids))) }}"
           category_alert: "{{ glpi_alert_id }}"
+          change_category: "{{ glpi_change_patching_id }}"
           categories: "{{ glpi_category_ids | dict2items | rejectattr('key', 'equalto', glpi_alert_parent) | items2dict }}"
           slas: "{{ glpi_sla_ids }}"
           request_type: "{{ glpi_request_type_ids[glpi_request_types[0].name] }}"
