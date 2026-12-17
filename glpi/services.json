@@ -298,7 +298,7 @@
       "depends_on": [],
       "jobs": [],
       "probes": [],
-      "units": ["apt-daily-upgrade.timer", "homelab-security-reboot.timer", "homelab-security-reboot-verify.timer"],
+      "units": ["apt-daily-upgrade.timer", "homelab-security-reboot.timer", "homelab-security-reboot-verify.timer", "homelab-patch.service", "homelab-patch-verify.service"],
       "docs": "apt/CLAUDE.md"
     },
     {
