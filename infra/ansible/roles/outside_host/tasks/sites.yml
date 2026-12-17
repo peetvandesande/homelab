@@ -32,16 +32,12 @@
     label: "{{ item.name }}"
 
 - name: Install the sites
-  ansible.builtin.copy:
-    src: "{{ outside_host_repo }}/{{ item.src }}"
-    dest: "/etc/nginx/sites-available/{{ item.name }}"
-    owner: root
-    group: root
-    mode: "0644"
-  loop: "{{ outside_host_vhosts }}"
-  loop_control:
-    label: "{{ item.name }}"
-  notify: Reload nginx
+  ansible.builtin.include_role:
+    name: install_files
+    apply:
+      notify: Reload nginx
+  vars:
+    install_files_items: "{{ outside_host_site_files }}"
 
 - name: Enable the sites
   ansible.builtin.file:

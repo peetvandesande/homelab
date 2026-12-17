@@ -18,26 +18,14 @@
 - name: Load the firewall first
   ansible.builtin.meta: flush_handlers
 
-- name: Create the calendar's directories
-  ansible.builtin.file:
-    path: "{{ outside_host_cal_dir }}/{{ item.path }}"
-    state: directory
-    owner: root
-    group: root
-    mode: "{{ item.mode }}"
-  loop:
-    - { path: "", mode: "0755" }
-    - { path: backups, mode: "0700" }
-  loop_control:
-    label: "{{ item.path }}"
-
 - name: Install the calendar's stack
-  ansible.builtin.copy:
-    src: "{{ outside_host_repo }}/cal/ruby/opt/cal/compose.yaml"
-    dest: "{{ outside_host_cal_dir }}/compose.yaml"
-    owner: root
-    group: root
-    mode: "0644"
+  ansible.builtin.include_role:
+    name: install_files
+  vars:
+    install_files_items:
+      - { dest: "{{ outside_host_cal_dir }}", state: directory }
+      - { dest: "{{ outside_host_cal_dir }}/backups", state: directory, mode: "0700" }
+      - { src: "{{ outside_host_repo }}/cal/ruby/opt/cal/compose.yaml", dest: "{{ outside_host_cal_dir }}/compose.yaml" }
 
 - name: Install the calendar's mailbox password and Microsoft credentials
   ansible.builtin.copy:

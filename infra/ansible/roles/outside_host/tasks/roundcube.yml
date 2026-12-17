@@ -2,38 +2,26 @@
 # Webmail on ruby: the Docker stack of the roundcube repository, behind ruby's
 # nginx. Files come from its main branch, fetched by stacks.yml.
 # mail.yml has already set up the submission port the container uses, and fail2ban.
-- name: Create the stack's directories
-  ansible.builtin.file:
-    path: "{{ outside_host_roundcube_dir }}/{{ item.path }}"
-    state: directory
-    owner: root
-    group: root
-    mode: "{{ item.mode }}"
-  loop:
-    - { path: "", mode: "0755" }
-    - { path: config, mode: "0755" }
-    - { path: apache, mode: "0755" }
-    - { path: php, mode: "0755" }
-    - { path: backups, mode: "0700" }
-  loop_control:
-    label: "{{ item.path }}"
-
 - name: Install the stack
-  ansible.builtin.copy:
-    src: "{{ outside_host_roundcube_repo }}/{{ item.path }}"
-    dest: "{{ outside_host_roundcube_dir }}/{{ item.path }}"
-    owner: root
-    group: root
-    mode: "{{ item.mode | default('0644') }}"
-  loop:
-    - { path: compose.yaml }
-    - { path: config/custom.inc.php }
-    - { path: apache/remoteip.conf }
-    - { path: php/roundcube.ini }
-    - { path: update.sh, mode: "0755" }
-  loop_control:
-    label: "{{ item.path }}"
-  register: outside_host_roundcube_files
+  ansible.builtin.include_role:
+    name: install_files
+  vars:
+    install_files_items:
+      - { dest: "{{ outside_host_roundcube_dir }}", state: directory }
+      - { dest: "{{ outside_host_roundcube_dir }}/config", state: directory }
+      - { dest: "{{ outside_host_roundcube_dir }}/apache", state: directory }
+      - { dest: "{{ outside_host_roundcube_dir }}/php", state: directory }
+      - { dest: "{{ outside_host_roundcube_dir }}/backups", state: directory, mode: "0700" }
+      - { src: "{{ outside_host_roundcube_repo }}/compose.yaml", dest: "{{ outside_host_roundcube_dir }}/compose.yaml" }
+      - { src: "{{ outside_host_roundcube_repo }}/config/custom.inc.php", dest: "{{ outside_host_roundcube_dir }}/config/custom.inc.php" }
+      - { src: "{{ outside_host_roundcube_repo }}/apache/remoteip.conf", dest: "{{ outside_host_roundcube_dir }}/apache/remoteip.conf" }
+      - { src: "{{ outside_host_roundcube_repo }}/php/roundcube.ini", dest: "{{ outside_host_roundcube_dir }}/php/roundcube.ini" }
+      - { src: "{{ outside_host_roundcube_repo }}/update.sh", dest: "{{ outside_host_roundcube_dir }}/update.sh", mode: "0755" }
+
+# Kept now, as the next include replaces the result.
+- name: Note whether a file the containers mount has changed
+  ansible.builtin.set_fact:
+    outside_host_roundcube_recreate: "{{ install_files_result is changed }}"
 
 - name: Record which commit is deployed, for the action log
   ansible.builtin.copy:
@@ -68,7 +56,7 @@
   ansible.builtin.command:
     argv: >-
       {{ ['docker', 'compose', 'up', '-d', '--wait', '--wait-timeout', '300', '--remove-orphans']
-         + (['--force-recreate'] if outside_host_roundcube_files is changed else []) }}
+         + (['--force-recreate'] if outside_host_roundcube_recreate else []) }}
     chdir: "{{ outside_host_roundcube_dir }}"
   when: not ansible_check_mode
   register: outside_host_roundcube_up
@@ -76,27 +64,26 @@
 
 # Only now, so a stack that did not start leaves the site as it was.
 - name: Point the site at the stack
-  ansible.builtin.copy:
-    src: "{{ outside_host_repo }}/roundcube/ruby/{{ item }}"
-    dest: "/{{ item }}"
-    owner: root
-    group: root
-    mode: "0644"
-  loop:
-    - etc/nginx/conf.d/10-roundcube-limits.conf
-    - etc/nginx/sites-available/mail.peetvandesande.com
-  notify: Reload nginx
+  ansible.builtin.include_role:
+    name: install_files
+    apply:
+      notify: Reload nginx
+  vars:
+    install_files_items:
+      - src: "{{ outside_host_repo }}/roundcube/ruby/etc/nginx/conf.d/10-roundcube-limits.conf"
+        dest: /etc/nginx/conf.d/10-roundcube-limits.conf
+      - src: "{{ outside_host_repo }}/roundcube/ruby/etc/nginx/sites-available/mail.peetvandesande.com"
+        dest: /etc/nginx/sites-available/mail.peetvandesande.com
 
 - name: Install the weekly update
-  ansible.builtin.copy:
-    src: "{{ outside_host_repo }}/roundcube/ruby/etc/systemd/system/{{ item }}"
-    dest: "/etc/systemd/system/{{ item }}"
-    owner: root
-    group: root
-    mode: "0644"
-  loop:
-    - roundcube-update.service
-    - roundcube-update.timer
+  ansible.builtin.include_role:
+    name: install_files
+  vars:
+    install_files_items:
+      - src: "{{ outside_host_repo }}/roundcube/ruby/etc/systemd/system/roundcube-update.service"
+        dest: /etc/systemd/system/roundcube-update.service
+      - src: "{{ outside_host_repo }}/roundcube/ruby/etc/systemd/system/roundcube-update.timer"
+        dest: /etc/systemd/system/roundcube-update.timer
 
 - name: Turn the weekly update on or off
   ansible.builtin.systemd_service:

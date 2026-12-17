@@ -47,6 +47,7 @@ reboot_tests() { python3 -m unittest discover -s apt/tests -q; }
 glpi_agent_tests() { python3 -m unittest discover -s glpi-agent/tests -q; }
 glpi_services_tests() { python3 -m unittest discover -s glpi/tests -q; }
 github_alerts_tests() { python3 -m unittest discover -s github-alerts/tests -q; }
+install_files_tests() { python3 -m unittest discover -s infra/tests -q; }
 web_visits_tests() { python3 -m unittest discover -s web-visits/tests -q; }
 
 step "no secrets in the history" scan_secrets
@@ -64,6 +65,7 @@ step "the service desk's tests pass" servicedesk_tests
 step "the security reboot's tests pass" reboot_tests
 step "the GitHub alerts poller's tests pass" github_alerts_tests
 step "the visitor count's tests pass" web_visits_tests
+step "the install_files filter's tests pass" install_files_tests
 step "the GLPI agent wrapper's tests pass" glpi_agent_tests
 step "the service list agrees with the fleet and Prometheus" glpi_services_tests
 

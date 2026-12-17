@@ -1,0 +1,52 @@
+---
+# Installs many files with one call to the host when nothing has changed, where a
+# loop over copy makes two calls for each file. Include it with the list:
+#
+#   ansible.builtin.include_role:
+#     name: install_files
+#     apply: {notify: Reload nginx}
+#   vars:
+#     install_files_items: [{src: ..., dest: ...}]
+#
+# install_files_result then says whether a file was changed, until the next include.
+# Not for files that need validate, backup or no_log: those stay with copy.
+- name: Read what the host has
+  ansible.builtin.shell:
+    cmd: |
+      set -eu
+      while IFS= read -r path; do
+        sum=-
+        if [ -L "$path" ]; then type=link
+        elif [ -d "$path" ]; then type=directory
+        elif [ -f "$path" ]; then type=file; sum=$(sha256sum < "$path"); sum=${sum%% *}
+        else continue
+        fi
+        printf '%s|%s|%s|%s\n' "$type" "$(stat -c '%a|%U|%G' -- "$path")" "$sum" "$path"
+      done
+    stdin: "{{ install_files_items | map(attribute='dest') | map('regex_replace', '/+$', '') | join('\n') }}"
+  register: install_files_found
+  changed_when: false
+  check_mode: false
+
+- name: Make the directories that differ
+  ansible.builtin.file:
+    path: "{{ item.dest }}"
+    state: directory
+    owner: "{{ item.owner | default('root') }}"
+    group: "{{ item.group | default('root') }}"
+    mode: "{{ item.mode | default('0755') }}"
+  loop: "{{ install_files_items | install_files_differing(install_files_found.stdout_lines, 'directory') }}"
+  loop_control:
+    label: "{{ item.dest }}"
+
+- name: Install the files that differ
+  ansible.builtin.copy:
+    src: "{{ item.src }}"
+    dest: "{{ item.dest }}"
+    owner: "{{ item.owner | default('root') }}"
+    group: "{{ item.group | default('root') }}"
+    mode: "{{ item.mode | default('0644') }}"
+  loop: "{{ install_files_items | install_files_differing(install_files_found.stdout_lines, 'file') }}"
+  loop_control:
+    label: "{{ item.dest }}"
+  register: install_files_result
