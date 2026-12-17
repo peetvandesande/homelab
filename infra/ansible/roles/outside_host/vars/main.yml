@@ -55,6 +55,8 @@ outside_host_wordpress_dir: /opt/wordpress-sogode
 outside_host_wordpress_trees: [theme/sogode, content, tools]
 # Copied whole too, but mounted file by file.
 outside_host_wordpress_mounted: [nginx, php]
+# ruby's public address, to ask for the site as the internet would.
+outside_host_public_address: 145.239.73.18
 # The booking calendar. Its secrets come from Bitwarden through this directory.
 outside_host_cal_dir: /opt/cal
 outside_host_cal_image: "{{ (lookup('ansible.builtin.file', outside_host_repo ~ '/cal/ruby/opt/cal/compose.yaml') | from_yaml).services.web.image }}"

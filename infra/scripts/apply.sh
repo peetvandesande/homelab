@@ -47,7 +47,7 @@ matches "^(jellyfin|navidrome|moby|glpi|forgejo)/root/|^glpi/services\.json$|$(r
 matches "^metis/root/|$(roles 'metis')" && need+=(metis)
 
 person=$(printf '%s\n' "${changed[@]}" | grep -E \
-  "^(ca|cal|responder|runbooks|servicedesk|offsite|forgejo-runner|talos|outside|estate-report|github-alerts|web-visits|wireguard|router|wan-watchdog|wifi-watchdog|appletv-uk|proxmox|shared|hermes|daedalus)/|^(forgejo|moby|glpi)/ruby/|^alloy/outside/|^(router-metrics|homeassistant|sally)/|$(roles 'step_ca|responder|runbook|servicedesk|offsite|estate_report|github_alerts|web_visits|forgejo_runner|talos|outside_host|install_files|lenora|hermes')|^glpi/services\.json$|^infra/ansible/filter_plugins/install_files\.py|^infra/ansible/(ca|ci|offsite|outside|platform|deploy-access)\.yml" \
+  "^(ca|cal|responder|runbooks|servicedesk|offsite|forgejo-runner|talos|outside|estate-report|github-alerts|web-visits|wordpress|roundcube|postfixadmin|wireguard|router|wan-watchdog|wifi-watchdog|appletv-uk|proxmox|shared|hermes|daedalus)/|^(forgejo|moby|glpi)/ruby/|^alloy/outside/|^(router-metrics|homeassistant|sally)/|$(roles 'step_ca|responder|runbook|servicedesk|offsite|estate_report|github_alerts|web_visits|forgejo_runner|talos|outside_host|install_files|lenora|hermes')|^glpi/services\.json$|^infra/ansible/filter_plugins/install_files\.py|^infra/ansible/(ca|ci|offsite|outside|platform|deploy-access)\.yml" \
   | grep -vx 'ca/scripts/enrol\.sh' || true)
 if [[ -n $person ]]; then
   echo "== needs a person: these do not reach their hosts through CI"

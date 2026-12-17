@@ -1,5 +1,5 @@
 # sogode.com and its subdomains on ruby. Managed in homelab/wordpress;
-# installed by wordpress/scripts/install-ruby.sh, which replaces the live file.
+# installed by infra/ansible/outside.yml (--tags wordpress), which replaces the live file.
 #
 ##
 # You should look at the following URL's in order to grasp a solid understanding
@@ -102,11 +102,11 @@ server {
 	}
 
 	location /bookings/peet {
-		return 302 https://outlook.office.com/bookwithme/user/2666996c806641ca8e144d88f10c836d%40sogode.com?anonymous&isanonymous=true;
+		return 302 https://cal.sogode.com/peet/30min;
 	}
 
 	location = /meet/peet {
-		return 302 https://outlook.office.com/bookwithme/user/2666996c806641ca8e144d88f10c836d%40sogode.com?anonymous&isanonymous=true;
+		return 302 https://cal.sogode.com/peet/30min;
 	}
 
 	location ~ /wp-content/uploads/2024/0[34]/resume\.(docx|pdf) {
