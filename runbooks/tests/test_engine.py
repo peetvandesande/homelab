@@ -1,8 +1,15 @@
 """Tests for the runbook engine's matching. Run: python3 -m unittest discover -s runbooks/tests"""
 import importlib.machinery
 import importlib.util
+import json
 import pathlib
+import shutil
+import subprocess
+import tempfile
+import threading
+import time
 import unittest
+from unittest import mock
 
 ROOT = pathlib.Path(__file__).resolve().parents[1] / "root"
 loader = importlib.machinery.SourceFileLoader("engine", str(ROOT / "usr/local/bin/runbook-engine"))
@@ -18,9 +25,25 @@ def failed_unit(instance="delphi.home:9100", name="rpz-update.service"):
 
 
 class ShippedRules(unittest.TestCase):
-    def test_every_rule_is_shadow(self):
+    def test_every_rule_is_live(self):
+        # The owner decided on 16 December 2026 that all of them act from day one.
         self.assertTrue(RULES)
-        self.assertEqual({rule["mode"] for rule in RULES}, {"shadow"})
+        self.assertEqual({rule["mode"] for rule in RULES}, {"live"})
+
+    def test_every_rule_has_a_one_line_description(self):
+        for rule in RULES:
+            self.assertTrue(rule["description"].strip(), rule["name"])
+
+    def test_the_glpi_agent_is_restartable_where_the_runner_reaches(self):
+        rule = next(r for r in RULES if r["name"] == "restart-failed-unit")
+        hosts = {h for h, units in rule["units"].items() if "homelab-glpi-agent.service" in units}
+        self.assertEqual(hosts, {"themis", "delphi", "pythia", "prometheus", "grafana", "loki", "moby",
+                                 "jellyfin", "navidrome", "forgejo", "glpi", "metis"})
+
+    def test_the_targets_never_include_the_ca_the_hypervisor_or_outside(self):
+        for rule in RULES:
+            named = {rule["host"]} if "host" in rule else set(rule.get("hosts", rule.get("units", {})))
+            self.assertFalse(named & {"pistis", "lenora", "ruby", "jennie"}, rule["name"])
 
 
 class Matching(unittest.TestCase):
@@ -98,16 +121,31 @@ class HostileInput(unittest.TestCase):
 
 class Validation(unittest.TestCase):
     def rule(self, **changes):
-        rule = {"name": "a", "alert": "b", "runbook": "noop", "mode": "shadow", "host": "lexie"}
+        rule = {"name": "a", "alert": "b", "runbook": "noop", "mode": "shadow", "host": "lexie",
+                "description": "d"}
         rule.update(changes)
         return rule
 
     def test_a_good_rule_passes(self):
         engine.validate([self.rule()])
 
-    def test_only_shadow_is_accepted(self):
+    def test_shadow_and_live_are_accepted(self):
+        engine.validate([self.rule(mode="shadow")])
+        engine.validate([self.rule(mode="live")])
+
+    def test_any_other_mode_is_refused(self):
+        for mode in ("Live", "off", "", None, True):
+            with self.assertRaises(ValueError, msg=repr(mode)):
+                engine.validate([self.rule(mode=mode)])
+
+    def test_a_description_is_required_and_one_line(self):
+        for description in (None, "", "two\nlines"):
+            with self.assertRaises(ValueError):
+                engine.validate([self.rule(description=description)])
+
+    def test_a_unit_runbook_needs_a_unit(self):
         with self.assertRaises(ValueError):
-            engine.validate([self.rule(mode="live")])
+            engine.validate([self.rule(runbook="rerun-job")])
 
     def test_unknown_runbook(self):
         with self.assertRaises(ValueError):
@@ -117,9 +155,293 @@ class Validation(unittest.TestCase):
         with self.assertRaises(ValueError):
             engine.validate([self.rule(), self.rule(name="c")])
 
+    def test_a_name_used_twice(self):
+        with self.assertRaises(ValueError):
+            engine.validate([self.rule(), self.rule(alert="c")])
+
     def test_needs_exactly_one_target_kind(self):
         with self.assertRaises(ValueError):
             engine.validate([self.rule(hosts=["lexie"])])
+
+
+class Sandbox(unittest.TestCase):
+    """The engine with its files in a temporary directory, a stand-in action log and no ssh."""
+
+    def setUp(self):
+        self.dir = pathlib.Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.dir)
+        self.records = self.dir / "records"
+        self.log_ok = self.dir / "log-ok"
+        self.log_ok.touch()
+        stub = self.dir / "action-log"
+        # start prints an id; every call is appended to records. Fails while log-ok is gone.
+        stub.write_text('#!/bin/sh\n[ -e "%s" ] || exit 1\necho "$@ | $ACTION_TRIGGER" >> "%s"\n'
+                        '[ "$1" = start ] && echo abc123\nexit 0\n' % (self.log_ok, self.records))
+        stub.chmod(0o755)
+        (self.dir / "addresses").write_text("delphi 192.168.8.51\nlexie 192.168.8.24\nthemis 192.168.8.50\n")
+        for name, value in (("ACTION_LOG", str(stub)), ("RUNS", str(self.dir / "runs.json")),
+                            ("STATE", str(self.dir / "seen.json")), ("ADDRESSES", str(self.dir / "addresses")),
+                            ("COMMIT", str(self.dir / "commit"))):
+            patcher = mock.patch.object(engine, name, value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        self.ssh = []
+
+        def fake_run(argv, **kwargs):
+            if argv[0] == "ssh":
+                self.ssh.append(argv)
+                self.timeouts.append(kwargs.get("timeout"))
+                if self.timeout:
+                    raise subprocess.TimeoutExpired(argv, kwargs["timeout"])
+                return subprocess.CompletedProcess(argv, self.code, stdout=self.output)
+            return real_run(argv, **kwargs)
+
+        self.code, self.output, self.timeout, self.timeouts = 0, "done\n", False, []
+        real_run = subprocess.run
+        patcher = mock.patch.object(engine.subprocess, "run", fake_run)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def rule(self, name):
+        return next(r for r in RULES if r["name"] == name)
+
+    def decision(self, name="rerun-blocklist-stale", mode="live", **changes):
+        rule = dict(self.rule(name), mode=mode)
+        found = {"rule": rule, "host": rule.get("host", "delphi"), "unit": rule.get("unit", ""), "allowed": True}
+        found.update(changes)
+        return found
+
+
+class Live(Sandbox):
+    def test_success_is_logged_start_then_end(self):
+        outcome, detail, action_id = engine.perform(self.decision(), "alert x 1")
+        self.assertEqual((outcome, action_id), ("succeeded", "abc123"))
+        lines = self.records.read_text().splitlines()
+        self.assertTrue(lines[0].startswith("start "))
+        self.assertTrue(lines[1].startswith("end abc123 "))
+        self.assertIn("succeeded", lines[1])
+        self.assertEqual(len(self.ssh), 1)
+
+    def test_a_failing_runbook_is_recorded_failed_with_its_tail(self):
+        self.code, self.output = 1, "one\ntwo\n"
+        outcome, detail, _ = engine.perform(self.decision(), "t")
+        self.assertEqual(outcome, "failed")
+        self.assertEqual(detail, "exit 1: one | two")
+
+    def test_if_the_start_cannot_be_written_nothing_runs(self):
+        self.log_ok.unlink()
+        with self.assertRaises(engine.LogError):
+            engine.perform(self.decision(), "t")
+        self.assertEqual(self.ssh, [])
+        self.assertFalse(self.records.exists())
+
+    def test_a_missing_address_fails_without_ssh(self):
+        outcome, detail, _ = engine.perform(self.decision(host="moby"), "t")
+        self.assertEqual(outcome, "failed")
+        self.assertEqual(self.ssh, [])
+
+    def test_a_timeout_is_a_failure(self):
+        self.timeout = True
+        outcome, detail, _ = engine.perform(self.decision(), "t")
+        self.assertEqual(outcome, "failed")
+        self.assertIn("10 minutes", detail)
+
+    def test_the_timeout_is_ten_minutes(self):
+        engine.perform(self.decision(), "t")
+        self.assertEqual(self.timeouts, [600])
+
+    def test_remote_output_is_cleaned_and_capped(self):
+        self.output = "\x1b[31mred\x00\n" + "x" * 5000
+        _, detail, _ = engine.perform(self.decision(), "t")
+        self.assertLessEqual(len(detail), 330)
+        self.assertNotRegex(detail, r"[^\x20-\x7e]")
+
+    def test_refused_target_does_not_run(self):
+        outcome, _, _ = engine.perform(self.decision(allowed=False), "t")
+        self.assertEqual(outcome, "refused")
+        self.assertEqual(self.ssh, [])
+
+    def test_shadow_records_and_does_not_run(self):
+        outcome, detail, _ = engine.perform(self.decision(mode="shadow"), "t")
+        self.assertEqual((outcome, detail), ("shadow", "would run rerun-job rpz-update.service"))
+        self.assertEqual(self.ssh, [])
+
+    def test_shadow_does_not_use_the_daily_limit(self):
+        for _ in range(5):
+            engine.perform(self.decision(mode="shadow"), "t")
+        self.assertEqual(engine.perform(self.decision(), "t")[0], "succeeded")
+
+
+class DailyLimit(Sandbox):
+    def test_a_fourth_run_in_a_day_is_refused(self):
+        outcomes = [engine.perform(self.decision(), "t")[0] for _ in range(4)]
+        self.assertEqual(outcomes, ["succeeded"] * 3 + ["refused"])
+        self.assertEqual(len(self.ssh), 3)
+        self.assertIn("3 times in 24 hours", engine.perform(self.decision(), "t")[1])
+
+    def test_failures_count_too(self):
+        self.code = 1
+        outcomes = [engine.perform(self.decision(), "t")[0] for _ in range(4)]
+        self.assertEqual(outcomes, ["failed"] * 3 + ["refused"])
+
+    def test_it_is_per_runbook_host_and_unit(self):
+        for _ in range(3):
+            engine.perform(self.decision(), "t")
+        self.assertEqual(engine.perform(self.decision("rerun-vpn-sync-failing"), "t")[0], "succeeded")
+        # Two rules for the same runbook, host and unit share the allowance.
+        for _ in range(3):
+            engine.perform(self.decision("rerun-vpn-sync-late"), "t")
+        self.assertEqual(engine.perform(self.decision("rerun-vpn-sync-failing"), "t")[0], "refused")
+
+    def test_noop_is_not_limited(self):
+        decision = self.decision("engine-test")
+        self.assertEqual([engine.perform(decision, "t")[0] for _ in range(5)], ["succeeded"] * 5)
+
+    def test_it_lapses_after_a_day(self):
+        for _ in range(3):
+            engine.perform(self.decision(), "t")
+        old = time.time() + 86401
+        with mock.patch.object(engine.time, "time", return_value=old):
+            self.assertEqual(engine.perform(self.decision(), "t")[0], "succeeded")
+
+    def test_it_survives_a_restart(self):
+        for _ in range(3):
+            engine.perform(self.decision(), "t")
+        self.assertTrue(pathlib.Path(engine.RUNS).exists())
+        self.assertFalse(engine.take_run("rerun-job|delphi|rpz-update.service"))
+
+    def test_the_hourly_cooldown_is_for_alerts_only(self):
+        self.assertTrue(engine.claim("k"))
+        self.assertFalse(engine.claim("k"))
+        self.assertTrue(engine.take_run("a|b|c"))
+        self.assertTrue(engine.take_run("a|b|c"))
+
+
+class SshArgv(Sandbox):
+    HOSTILE = "rpz-update.service; reboot $(id) `id` \n --help -oProxyCommand=x"
+
+    def test_the_argv_is_exact(self):
+        engine.perform(self.decision(), "t")
+        self.assertEqual(self.ssh[0], [
+            "ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "-o", "StrictHostKeyChecking=yes",
+            "-o", "UserKnownHostsFile=/etc/runbook/known_hosts", "-o", "AddressFamily=inet",
+            "-i", "/var/lib/runbook/.ssh/id_ed25519", "--", "runbook-run@192.168.8.51",
+            "rerun-job rpz-update.service"])
+
+    def test_alert_text_never_reaches_it(self):
+        labels = {"alertname": "systemd unit failed", "instance": "delphi.home:9100", "name": self.HOSTILE}
+        decision = engine.decide(RULES, labels)
+        decision["rule"] = dict(decision["rule"], mode="live")
+        self.assertFalse(decision["allowed"])
+        engine.perform(decision, "alert x 1")
+        self.assertEqual(self.ssh, [])
+
+    def test_an_allowed_unit_comes_from_the_rule_not_the_label(self):
+        labels = {"alertname": "systemd unit failed", "instance": "delphi.home:9100", "name": "rpz-update.service"}
+        decision = engine.decide(RULES, labels)
+        decision["rule"] = dict(decision["rule"], mode="live")
+        engine.perform(decision, "t")
+        self.assertEqual(self.ssh[0][-1], "restart-unit rpz-update.service")
+
+    def test_the_commands(self):
+        self.assertEqual(engine.command_for({"runbook": "free-disk"}, ""), "free-disk")
+        self.assertEqual(engine.command_for({"runbook": "restart-services"}, ""), "restart-services")
+        self.assertEqual(engine.command_for({"runbook": "noop"}, ""), "noop")
+        self.assertEqual(engine.command_for({"runbook": "restart-unit"}, "a.service"), "restart-unit a.service")
+
+
+class RunEndpoint(Sandbox):
+    def request(self, **changes):
+        request = {"rule": "rerun-blocklist-stale", "host": "delphi", "unit": "rpz-update.service",
+                   "ticket": "42", "line": "1"}
+        request.update(changes)
+        return request
+
+    def run_it(self, request):
+        """Run /run's logic with a worker thread draining the queue, as the server does."""
+        thread = threading.Thread(target=engine.worker, daemon=True)
+        thread.start()
+        return engine.run_now(RULES_LIVE, request)
+
+    def test_shape_validation(self):
+        good = self.request()
+        self.assertEqual(engine.parse_run(good), good)
+        for bad in (None, [], "x", {}, self.request(ticket="4a"), self.request(ticket="1" * 11),
+                    self.request(ticket=42), self.request(line="3"), self.request(line=1),
+                    self.request(rule=None), self.request(host=7), self.request(ticket="4\n2"),
+                    self.request(ticket="-1"), self.request(line="rule\n")):
+            self.assertIsNone(engine.parse_run(bad), bad)
+
+    def test_an_empty_ticket_and_every_line_pass(self):
+        for line in ("rule", "1", "2"):
+            self.assertIsNotNone(engine.parse_run(self.request(ticket="", line=line)))
+
+    def test_an_allowed_request_runs_and_names_ticket_and_line(self):
+        status, body = self.run_it(self.request())
+        self.assertEqual((status, body["outcome"]), (200, "succeeded"))
+        self.assertEqual(body["id"], "abc123")
+        self.assertIn("service desk ticket 42 line 1", self.records.read_text())
+
+    def test_a_rule_with_one_target_may_be_named_alone(self):
+        status, body = self.run_it(self.request(host="", unit=""))
+        self.assertEqual(body["outcome"], "succeeded")
+        self.assertEqual(self.ssh[0][-2:], ["runbook-run@192.168.8.51", "rerun-job rpz-update.service"])
+
+    def test_an_unlisted_unit_is_refused(self):
+        for unit in ("sshd.service", "rpz-update.service; id", "", "x" * 500):
+            status, body = self.run_it(self.request(rule="restart-failed-unit", host="delphi", unit=unit))
+            self.assertEqual((status, body["outcome"]), (200, "refused"), unit)
+        self.assertEqual(self.ssh, [])
+
+    def test_an_unlisted_host_is_refused(self):
+        for host in ("pistis", "lenora", "ruby", "jennie", "../x", "delphi.home"):
+            status, body = self.run_it(self.request(rule="free-disk", host=host, unit=""))
+            self.assertEqual(body["outcome"], "refused", host)
+        self.assertEqual(self.ssh, [])
+
+    def test_the_unit_must_match_a_fixed_rules_unit(self):
+        status, body = self.run_it(self.request(unit="nginx.service"))
+        self.assertEqual(body["outcome"], "refused")
+
+    def test_an_unknown_rule_is_refused_and_recorded_cleaned(self):
+        status, body = self.run_it(self.request(rule="rm -rf /"))
+        self.assertEqual((status, body["outcome"]), (200, "refused"))
+        self.assertNotIn("rm -rf", self.records.read_text())
+
+    def test_a_shadow_rule_answers_shadow(self):
+        rules = [dict(r, mode="shadow") for r in RULES]
+        threading.Thread(target=engine.worker, daemon=True).start()
+        status, body = engine.run_now(rules, self.request())
+        self.assertEqual(body["outcome"], "shadow")
+        self.assertEqual(self.ssh, [])
+
+    def test_the_limit_refuses_the_fourth(self):
+        outcomes = [self.run_it(self.request())[1]["outcome"] for _ in range(4)]
+        self.assertEqual(outcomes, ["succeeded"] * 3 + ["refused"])
+
+    def test_no_log_no_run(self):
+        self.log_ok.unlink()
+        status, body = self.run_it(self.request())
+        self.assertEqual((status, body["outcome"]), (503, "failed"))
+        self.assertEqual(self.ssh, [])
+
+
+RULES_LIVE = RULES
+
+
+class Describe(unittest.TestCase):
+    def test_every_rule_is_described(self):
+        for rule in RULES:
+            info = engine.describe(rule)
+            self.assertEqual(set(info), {"name", "alert", "runbook", "mode", "description", "hosts", "units"})
+            json.dumps(info)
+
+    def test_hosts_and_units(self):
+        info = engine.describe(next(r for r in RULES if r["name"] == "rerun-blocklist-stale"))
+        self.assertEqual((info["hosts"], info["units"]), (["delphi"], {"delphi": ["rpz-update.service"]}))
+        info = engine.describe(next(r for r in RULES if r["name"] == "free-disk"))
+        self.assertIn("themis", info["hosts"])
+        self.assertEqual(info["units"], {})
 
 
 if __name__ == "__main__":

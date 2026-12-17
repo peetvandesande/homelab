@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Checks the runbook engine on lexie, and proves an alert reaches the action log.
+# Checks the runbook engine on lexie, and proves a request runs and reaches the action log.
 cd "$(dirname "$0")/.." || exit 1
 # shellcheck disable=SC1091
 source ../ca/scripts/verify-lib.sh
@@ -19,7 +19,17 @@ c=$(code -X POST -H "Authorization: Bearer wrong" -d '{}' "$URL"); [[ $c == 401 
 
 echo "== account"
 $R 'runuser -u runbook -- sudo -n true' >/dev/null 2>&1 && bad "runbook has no sudo" "it has" || pass "runbook has no sudo"
-$R 'test ! -e /var/lib/runbook/.ssh' && pass "runbook has no SSH key" || bad "runbook has no SSH key" "it has"
+$R 'test -f /var/lib/runbook/.ssh/id_ed25519' && pass "the engine has its SSH key" || bad "the engine has its SSH key" "missing"
+
+echo "== service desk endpoints"
+call() { printf 'header = "Authorization: Bearer %s"\n' "$RUNBOOK_TOKEN" | curl -sS --cacert "$CA_ROOT" -K - --max-time 60 "$@" 2>/dev/null; }
+n=$(call "https://$HOST:9096/runbooks" | python3 -I -c 'import json,sys; print(len(json.load(sys.stdin)["runbooks"]))')
+[[ ${n:-0} -ge 1 ]] && pass "GET /runbooks lists the rules ($n)" || bad "GET /runbooks lists the rules" "${n:-nothing}"
+run() { call -X POST -d "$1" "https://$HOST:9096/run" | python3 -I -c 'import json,sys; print(json.load(sys.stdin)["outcome"])'; }
+o=$(run '{"rule":"restart-failed-unit","host":"delphi","unit":"sshd.service","ticket":"","line":"rule"}')
+[[ $o == refused ]] && pass "/run refuses an unlisted unit" || bad "/run refuses an unlisted unit" "${o:-nothing}"
+o=$(run '{"rule":"engine-test","host":"lexie","unit":"","ticket":"","line":"rule"}')
+[[ $o == succeeded ]] && pass "/run noop on lexie succeeds, over SSH" || bad "/run noop on lexie succeeds" "${o:-nothing}"
 
 echo "== end to end"
 fp=$(openssl rand -hex 8)
@@ -29,12 +39,12 @@ c=$(printf 'header = "Authorization: Bearer %s"\n' "$RUNBOOK_TOKEN" | curl -sS -
 found=""
 for _ in $(seq 1 24); do
   found=$(curl -sS -G --cacert "$CA_ROOT" https://loki.home:3100/loki/api/v1/query_range \
-    --data-urlencode "query={identifier=\"homelab-action\"} |= \"$fp\" |= \"\\\"outcome\\\": \\\"shadow\\\"\"" \
+    --data-urlencode "query={identifier=\"homelab-action\"} |= \"$fp\" |= \"\\\"outcome\\\": \\\"succeeded\\\"\"" \
     | python3 -I -c 'import json,sys; print(sum(len(s["values"]) for s in json.load(sys.stdin)["data"]["result"]))')
   [[ $found == 1 ]] && break
   sleep 5
 done
-[[ $found == 1 ]] && pass "shadow outcome reached Loki" || bad "shadow outcome reached Loki" "${found:-nothing}"
+[[ $found == 1 ]] && pass "succeeded outcome reached Loki" || bad "succeeded outcome reached Loki" "${found:-nothing}"
 
 if ((fail)); then echo "== $fail failure(s)"; exit 1; fi
 echo "== ok"

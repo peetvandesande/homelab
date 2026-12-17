@@ -37,7 +37,7 @@ roles() { printf '^infra/ansible/roles/(%s)/' "$1"; }
 need=()
 matches "^ca/scripts/enrol\.sh$|$(roles 'enrol')|^infra/ansible/enrol\.yml" && need+=(enrol)
 # A FLEET change can be a new host, which needs the baseline as well as a certificate.
-matches "^ca/scripts/enrol\.sh$|^(alloy/root|apt/|fleet/|glpi-agent/root/|node-exporter/|shared/sshkeys\.pub$)|$(roles 'node_exporter|hygiene|admin_keys|apt_security|alloy|glpi_agent')|^infra/ansible/fleet\.yml" && need+=(fleet)
+matches "^ca/scripts/enrol\.sh$|^(alloy/root|apt/|fleet/|glpi-agent/root/|node-exporter/|shared/sshkeys\.pub$)|^runbooks/(root/etc/runbook/rules\.toml|runbook\.pub|root/usr/local/(bin/homelab-runbook|sbin/homelab-))|^infra/ansible/filter_plugins/runbook_rules\.py|$(roles 'node_exporter|hygiene|admin_keys|apt_security|alloy|glpi_agent|runbook_target')|^infra/ansible/fleet\.yml" && need+=(fleet)
 # DNS before monitoring: a new host's name must exist before Prometheus first
 # asks for it, or Themis caches the NXDOMAIN for the zone's negative TTL, an hour.
 matches "^dns/(pythia|delphi|themis|ansible)/|$(roles 'dns_stack')|^infra/ansible/dns\.yml" && need+=(dns)
@@ -47,7 +47,7 @@ matches "^(jellyfin|navidrome|moby|glpi|forgejo)/root/|^glpi/services\.json$|$(r
 matches "^metis/root/|$(roles 'metis')" && need+=(metis)
 
 person=$(printf '%s\n' "${changed[@]}" | grep -E \
-  "^(ca|cal|responder|runbooks|offsite|forgejo-runner|talos|outside|estate-report|github-alerts|web-visits|wireguard|router|wan-watchdog|wifi-watchdog|appletv-uk|proxmox|shared|hermes|daedalus)/|^(forgejo|moby|glpi)/ruby/|^alloy/outside/|^(router-metrics|homeassistant|sally)/|$(roles 'step_ca|responder|runbook|offsite|estate_report|github_alerts|web_visits|forgejo_runner|talos|outside_host|lenora|hermes')|^infra/ansible/(ca|ci|offsite|outside|platform|deploy-access)\.yml" \
+  "^(ca|cal|responder|runbooks|servicedesk|offsite|forgejo-runner|talos|outside|estate-report|github-alerts|web-visits|wireguard|router|wan-watchdog|wifi-watchdog|appletv-uk|proxmox|shared|hermes|daedalus)/|^(forgejo|moby|glpi)/ruby/|^alloy/outside/|^(router-metrics|homeassistant|sally)/|$(roles 'step_ca|responder|runbook|servicedesk|offsite|estate_report|github_alerts|web_visits|forgejo_runner|talos|outside_host|lenora|hermes')|^glpi/services\.json$|^infra/ansible/(ca|ci|offsite|outside|platform|deploy-access)\.yml" \
   | grep -vx 'ca/scripts/enrol\.sh' || true)
 if [[ -n $person ]]; then
   echo "== needs a person: these do not reach their hosts through CI"

@@ -1,0 +1,128 @@
+---
+# The service desk: Grafana alerts become GLPI tickets, worked through three lines.
+# Its secrets are checked first, so a missing one stops the run before anything is changed.
+- name: Check every secret is there
+  ansible.builtin.assert:
+    that:
+      - servicedesk_token | length > 0
+      - servicedesk_responder_token | length > 0
+      - servicedesk_runbook_token | length > 0
+      - servicedesk_ha_webhook | length > 0
+      - servicedesk_l1_key | length > 0
+    fail_msg: >-
+      A service desk secret is empty. DESK_TOKEN, RESPONDER_TOKEN, RUNBOOK_TOKEN and HA_WEBHOOK_ID are in
+      homelab-private/responder/secrets.env (vault.py import responder/DESK_TOKEN makes the first), and
+      L1_API_KEY is in homelab-private/servicedesk/secrets.env (a key from the first line's capped Console
+      workspace, then vault.py import servicedesk/L1_API_KEY).
+    quiet: true
+
+- name: Create the account
+  ansible.builtin.user:
+    name: service-desk
+    system: true
+    create_home: true
+    home: /var/lib/service-desk
+    shell: /usr/sbin/nologin
+    comment: service desk
+    groups: tlscert
+    append: true
+  notify: Restart the service desk
+
+- name: Keep its database private
+  ansible.builtin.file:
+    path: /var/lib/service-desk
+    state: directory
+    owner: service-desk
+    group: service-desk
+    mode: "0700"
+
+- name: Create the settings directory
+  ansible.builtin.file:
+    path: /etc/service-desk
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Install the program and its unit
+  ansible.builtin.copy:
+    src: "{{ servicedesk_source }}/{{ item.path }}"
+    dest: "/{{ item.path }}"
+    owner: root
+    group: root
+    mode: "{{ item.mode }}"
+  loop:
+    - { path: usr/local/bin/service-desk, mode: "0755" }
+    - { path: etc/systemd/system/service-desk.service, mode: "0644" }
+    - { path: etc/homelab-tls/post-renew.d/32-service-desk, mode: "0755" }
+    - { path: etc/service-desk/alerts.json, mode: "0644" }
+  notify: Restart the service desk
+
+# The one list of hosts and services, which the desk reads to find a ticket's service and what depends on what.
+- name: Install the service list
+  ansible.builtin.copy:
+    src: "{{ servicedesk_services }}"
+    dest: /etc/service-desk/services.json
+    owner: root
+    group: root
+    mode: "0644"
+  notify: Restart the service desk
+
+- name: Install its address, token and keys
+  ansible.builtin.copy:
+    content: |
+      DESK_BIND={{ ansible_host }}
+      DESK_TOKEN={{ servicedesk_token }}
+      L1_API_KEY={{ servicedesk_l1_key }}
+      RESPONDER_TOKEN={{ servicedesk_responder_token }}
+      RUNBOOK_TOKEN={{ servicedesk_runbook_token }}
+      DESK_HA_URL=https://192.168.8.90/api/webhook/{{ servicedesk_ha_webhook }}
+    dest: /etc/service-desk/service-desk.env
+    owner: root
+    group: root
+    mode: "0600"
+  no_log: true
+  notify: Restart the service desk
+
+# The role on glpi wrote this file for exactly this: the URL, the OAuth client and the account's
+# login, and the ids of the groups, categories and service levels.
+- name: Read GLPI's login for the service desk
+  ansible.builtin.slurp:
+    src: /etc/glpi-homelab/service-desk.json
+  delegate_to: glpi
+  register: servicedesk_glpi
+  no_log: true
+  check_mode: false
+
+- name: Install it, root-only, for systemd to hand over
+  ansible.builtin.copy:
+    content: "{{ servicedesk_glpi.content | b64decode }}"
+    dest: /etc/service-desk/glpi.json
+    owner: root
+    group: root
+    mode: "0600"
+  no_log: true
+  notify: Restart the service desk
+
+# node-exporter reads the metrics through a link in its textfile directory.
+- name: Create the metrics directory
+  ansible.builtin.file:
+    path: /var/lib/service-desk-metrics
+    state: directory
+    owner: service-desk
+    group: service-desk
+    mode: "0755"
+
+- name: Link the metrics into the textfile collector
+  ansible.builtin.file:
+    src: /var/lib/service-desk-metrics/service-desk.prom
+    dest: /var/lib/node_exporter/textfile/service-desk.prom
+    state: link
+    force: true
+
+- name: Keep the service desk enabled and running
+  ansible.builtin.systemd_service:
+    name: service-desk
+    enabled: true
+    state: started
+    daemon_reload: true

@@ -1,0 +1,77 @@
+#!/usr/bin/python3 -I
+"""Restart what needrestart lists, one service at a time. Managed from homelab/runbooks.
+
+Run as root through sudo by homelab-runbook. Each restart is followed by a wait for
+the unit to be active, and the first one that is not stops the run with a non-zero
+exit: on the DNS hosts that is what keeps a broken restart from rolling on.
+Services needrestart is configured never to restart stay alone, and so do the ones
+that carry this very path.
+"""
+import glob
+import re
+import subprocess
+import sys
+import time
+
+# The engine, service desk, responder and runner would cut off the run or its caller;
+# containerd goes with Docker, which needrestart's own list covers.
+NEVER = re.compile(r"(containerd|runbook-engine|service-desk|responder[^.]*|forgejo-runner[^.]*|networking)\.service")
+SETTLE = 30
+
+
+def needrestart_never():
+    """The patterns of needrestart's own override_rc that map to 0, from its config."""
+    patterns = []
+    for path in ["/etc/needrestart/needrestart.conf", *sorted(glob.glob("/etc/needrestart/conf.d/*.conf"))]:
+        try:
+            with open(path) as f:
+                text = f.read()
+        except OSError:
+            continue
+        for found in re.finditer(r"^\s*qr\((.*)\)\s*=>\s*0\s*,", text, re.M):
+            try:
+                patterns.append(re.compile(found[1]))
+            except re.error:
+                continue
+    return patterns
+
+
+def services(output):
+    return sorted({line.split(": ", 1)[1].strip() for line in output.splitlines()
+                   if line.startswith("NEEDRESTART-SVC: ")})
+
+
+def skipped(unit, never):
+    return bool(NEVER.fullmatch(unit)) or any(p.search(unit) for p in never)
+
+
+def active(unit):
+    for _ in range(SETTLE):
+        if subprocess.run(["systemctl", "is-active", "--quiet", unit], check=False).returncode == 0:
+            return True
+        time.sleep(1)
+    return False
+
+
+def main():
+    listed = subprocess.run(["needrestart", "-b"], capture_output=True, text=True, check=False)
+    never = needrestart_never()
+    if not never:
+        # Without it, dbus, logind and Docker would all count as fair game.
+        print("needrestart's never-restart list could not be read; restarting nothing", file=sys.stderr)
+        sys.exit(1)
+    todo = [u for u in services(listed.stdout) if not skipped(u, never)]
+    left = [u for u in services(listed.stdout) if skipped(u, never)]
+    if left:
+        print("skipped (never restarted here): " + " ".join(left))
+    for unit in todo:
+        print(f"restarting {unit}", flush=True)
+        subprocess.run(["systemctl", "restart", unit], check=False)
+        if not active(unit):
+            print(f"{unit} is not active after restart; stopping", file=sys.stderr)
+            sys.exit(1)
+    print(f"restarted {len(todo)} service(s)")
+
+
+if __name__ == "__main__":
+    main()

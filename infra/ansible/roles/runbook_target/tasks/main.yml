@@ -1,0 +1,22 @@
+---
+# Lets the runbook engine on lexie act on this host, and only as far as a live rule in
+# runbooks/root/etc/runbook/rules.toml says. Skipped on a host no rule names.
+- name: Refuse a rule that reaches a host the engine must never touch
+  ansible.builtin.assert:
+    that: runbook_target_hosts | intersect(runbook_target_never) | length == 0
+    fail_msg: "rules.toml names {{ runbook_target_hosts | intersect(runbook_target_never) }}, which the engine must never reach"
+    quiet: true
+  run_once: true
+
+- name: Say why nothing is installed until the engine's key exists
+  ansible.builtin.debug:
+    msg: "runbooks/runbook.pub does not exist yet, so the engine cannot log in here: skipped"
+  when:
+    - inventory_hostname in runbook_target_hosts
+    - runbook_target_pub_found | length == 0
+
+- name: Let the engine in
+  ansible.builtin.include_tasks: install.yml
+  when:
+    - inventory_hostname in runbook_target_hosts
+    - runbook_target_pub_found | length > 0

@@ -1,5 +1,5 @@
 [Unit]
-Description=Runbook engine (Grafana webhook -> exact rules, shadow mode)
+Description=Runbook engine (Grafana webhook and service desk -> exact rules, over SSH)
 After=network-online.target
 Wants=network-online.target
 
@@ -21,6 +21,13 @@ ProtectSystem=strict
 ProtectHome=yes
 PrivateTmp=yes
 ReadWritePaths=/var/lib/runbook
+# It needs the network (HTTPS in, SSH out), the journal socket and its own state, and
+# nothing privileged: ssh and action-log run as this user.
+CapabilityBoundingSet=
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+LockPersonality=yes
 
 [Install]
 WantedBy=multi-user.target

@@ -1,5 +1,6 @@
 ---
-# No sudo, and no host accepts its key: in shadow mode this account can change nothing.
+# The engine's own account: it has a key, to log in to the hosts as runbook-run, and
+# no sudo anywhere. What it may run there is the forced command's and sudoers' to say.
 - name: Create the account
   ansible.builtin.user:
     name: runbook
@@ -20,9 +21,12 @@
     group: runbook
     mode: "0700"
 
-# For reaching the hosts once runbooks go live. Nothing accepts the public half
-# until it is committed as runbooks/runbook.pub and fleet.yml has run.
-- name: Create its SSH directory
+- name: Make sure ssh is installed
+  ansible.builtin.apt:
+    name: openssh-client
+    install_recommends: false
+
+- name: Create its key directory
   ansible.builtin.file:
     path: /var/lib/runbook/.ssh
     state: directory
@@ -30,10 +34,23 @@
     group: runbook
     mode: "0700"
 
-- name: Generate its key once
+# Once, by the account itself. A person adds the public half to runbooks/runbook.pub.
+- name: Generate its SSH key
   ansible.builtin.command:
-    cmd: runuser -u runbook -- ssh-keygen -q -t ed25519 -N "" -C runbook@lexie -f /var/lib/runbook/.ssh/id_ed25519
+    argv: [runuser, -u, runbook, --, ssh-keygen, -q, -t, ed25519, -N, "", -C, runbook-engine@lexie,
+           -f, /var/lib/runbook/.ssh/id_ed25519]
     creates: /var/lib/runbook/.ssh/id_ed25519
+
+- name: Read its public key
+  ansible.builtin.slurp:
+    src: /var/lib/runbook/.ssh/id_ed25519.pub
+  register: runbook_pub
+  check_mode: false
+  failed_when: false
+
+- name: Show the public key to put in runbooks/runbook.pub
+  ansible.builtin.debug:
+    msg: "{{ (runbook_pub.content | default('') | b64decode | trim) or 'not generated yet' }}"
 
 - name: Create the settings directory
   ansible.builtin.file:
@@ -83,6 +100,30 @@
     group: runbook
     mode: "0640"
   no_log: true
+  notify: Restart the runbook engine
+
+# Pinned by address, and only the hosts a rule can reach.
+- name: Check every host it may reach has a pinned key
+  ansible.builtin.assert:
+    that: runbook_known_hosts | length == runbook_hosts | length
+    fail_msg: "infra/ansible/known_hosts lacks a key for one of {{ runbook_hosts }}"
+    quiet: true
+
+- name: Pin the hosts it may log in to
+  ansible.builtin.copy:
+    content: "{{ runbook_known_hosts | join('\n') }}\n"
+    dest: /etc/runbook/known_hosts
+    owner: root
+    group: root
+    mode: "0644"
+
+- name: List their addresses
+  ansible.builtin.copy:
+    content: "{{ runbook_addresses }}"
+    dest: /etc/runbook/addresses
+    owner: root
+    group: root
+    mode: "0644"
   notify: Restart the runbook engine
 
 - name: Keep the engine enabled and running
