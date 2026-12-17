@@ -85,7 +85,8 @@ class FakeGlpi(Server):
         self.tickets, self.next_id = {}, 1
         self.refuse_create, self.login_status, self.fail_get = False, 200, set()
         self.token_n = 1       # `expire_tokens()` makes every earlier token invalid, as an expired one is
-        self.changes, self.refuse_change = {}, False
+        # GLPI's numbers are its own: never the same as the desk's row ids, so a mix-up shows
+        self.changes, self.refuse_change, self.next_change = {}, False, 500
 
     def add(self, name, content="", external_id=None, team=()):
         """A ticket somebody else opened."""
@@ -116,7 +117,7 @@ class FakeGlpi(Server):
         if path == "/Assistance/Change" and method == "POST":
             if self.refuse_change:
                 return 400, {"title": "Bad request"}
-            number, self.next_id = self.next_id, self.next_id + 1
+            number, self.next_change = self.next_change, self.next_change + 1
             self.changes[number] = {"id": number, "name": body["name"], "content": body["content"], "external_id": None,
                                     "status": {"id": body.get("status", 1)}, "team": [], "followups": [], "solutions": [],
                                     "sla_ttr": None, "category": body.get("category"), "fields": body}

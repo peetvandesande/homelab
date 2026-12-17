@@ -32,6 +32,7 @@
         - "{{ deploy_access_dir }}/private/n8n-sogode"
         - "{{ deploy_access_dir }}/private/glpi"
         - "{{ deploy_access_dir }}/private/dns"
+        - "{{ deploy_access_dir }}/private/servicedesk-patch"
 
     - name: Generate the deploy key
       ansible.builtin.command:
@@ -61,6 +62,7 @@
         - { src: "{{ deploy_access_private }}/n8n-sogode/secrets.env", dest: n8n-sogode }
         - { src: "{{ deploy_access_private }}/glpi/secrets.env", dest: glpi }
         - { src: "{{ playbook_dir }}/../../dns/secrets.env", dest: dns }
+        - { src: "{{ deploy_access_private }}/servicedesk-patch/secrets.env", dest: servicedesk-patch }
       loop_control:
         label: "{{ item.dest }}"
       no_log: true

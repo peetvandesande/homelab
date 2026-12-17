@@ -56,6 +56,7 @@ MAX_BODY = 512 * 1024
 WEEKLY = "Weekly report"
 # Patch windows (see servicedesk/CLAUDE.md, "Patch windows")
 WINDOW = {"reboot": 1800, "plain": 900}   # seconds a window stays open without a close
+SETTLE = 150              # after the close, before monitoring is believed: the slowest probe runs every 2 minutes
 VERIFY = 600              # after a succeeded close, how long monitoring has to recover
 COOLDOWN = 12 * 3600      # after a failed or expired window nothing else opens for this long
 DAY = 86400
@@ -1480,7 +1481,7 @@ class Desk:
         ]
         content = "".join(f"<p><b>{label}:</b> {esc(value)}</p>" for label, value in rows) \
             + f"<p>Service: {esc(service)}<br>Host: {esc(host)}</p>"
-        return {"name": f"Security patching – {host}", "content": content, "category": category, "status": 11}
+        return {"name": f"Security patching – {host}", "content": content, "category": int(category), "status": 11}
 
     def note_change(self, body):
         if not valid_note(body):
@@ -1527,12 +1528,14 @@ class Desk:
         self.cupdate(cid, state="expired", outcome="expired", ended_at=self.clock())
         self.count("changes_total", "expired")
         self.enqueue(cid, say("The host went silent before the window was closed, so its alerts are live again."),
-                     {"do": "status", "value": 8})
+                     {"do": "line3"}, {"do": "status", "value": 8})
         self.lift(cid)
 
     def verify(self, cid, now):
         """Once a change has succeeded, wait until every series it was judged by is up again."""
         row = self.change(cid)
+        if now < row["closed_at"] + SETTLE:
+            return   # Prometheus may still be showing what it scraped before the install or the reboot
         up = {frozenset(labels.items()) for labels, value in self.prometheus.series() if value == "1"}
         missing = [b for b in json.loads(row["baseline"]) if frozenset(b.items()) not in up]
         if not missing:
@@ -1654,9 +1657,9 @@ class Desk:
     def change(self, cid):
         return self.one("select * from changes where id = ?", cid)
 
-    def change_of(self, host, cid):
-        """The change if it is this host's and was not cancelled; a cancelled one never opened, so it is not found."""
-        row = self.one("select * from changes where id = ? and host = ?", cid, host)
+    def change_of(self, host, gid):
+        """GLPI's number is what the host was given. The change if it is this host's and was not cancelled; a cancelled one never opened, so it is not found."""
+        row = self.one("select * from changes where glpi_id = ? and host = ?", gid, host)
         return None if row is None or row["state"] == "cancelled" else row
 
     def cupdate(self, cid, **fields):

@@ -125,6 +125,14 @@
         group: root
         mode: "0600"
 
+- name: Read the Grafana token for the environment file
+  ansible.builtin.slurp:
+    src: /etc/service-desk/grafana-token
+  register: servicedesk_grafana_token
+  no_log: true
+  check_mode: false
+  failed_when: servicedesk_grafana_token is failed and not ansible_check_mode   # a first dry run has none yet
+
 # The one list of hosts and services, which the desk reads to find a ticket's service and what depends on what.
 - name: Install the service list
   ansible.builtin.copy:
@@ -146,7 +154,7 @@
       DESK_HA_URL=https://192.168.8.90/api/webhook/{{ servicedesk_ha_webhook }}
       PATCH_KEY={{ servicedesk_patch_key }}
       GRAFANA_URL={{ servicedesk_grafana_url }}
-      GRAFANA_SILENCE_TOKEN={{ servicedesk_grafana_token.content | b64decode | trim }}
+      GRAFANA_SILENCE_TOKEN={{ servicedesk_grafana_token.content | default('') | b64decode | trim }}
     dest: /etc/service-desk/service-desk.env
     owner: root
     group: root
@@ -173,13 +181,6 @@
     mode: "0600"
   no_log: true
   notify: Restart the service desk
-
-- name: Read the Grafana token for the environment file
-  ansible.builtin.slurp:
-    src: /etc/service-desk/grafana-token
-  register: servicedesk_grafana_token
-  no_log: true
-  check_mode: false
 
 # node-exporter reads the metrics through a link in its textfile directory.
 - name: Create the metrics directory

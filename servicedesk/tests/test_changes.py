@@ -48,6 +48,11 @@ class Base(unittest.TestCase):
         """Make every series of one instance read `value`, as a host that has gone down (or come back) reads."""
         self.pm.series = [(labels, value if labels.get("instance") == instance else v) for labels, v in self.pm.series]
 
+    def settled(self):
+        """Past the time the desk waits before it believes what Prometheus shows."""
+        self.w.clock.advance(sd.SETTLE + 1)
+        self.d.tick()
+
     def texts(self, change):
         return " | ".join(f["content"] for f in self.g.changes[change]["followups"])
 
@@ -165,7 +170,7 @@ class Limits(Base):
         for _ in range(2):
             change = self.opened("moby")
             self.close(change)
-            self.d.tick()
+            self.settled()
             self.w.clock.advance(MINUTE)
         code, body = self.open("moby")
         self.assertEqual(code, 429)
@@ -179,7 +184,7 @@ class Closing(Base):
         change = self.opened("moby")
         self.set_up("moby.home:9100", "0")   # the host is still down when it reports back
         self.assertEqual(self.close(change), (200, {"state": "verifying"}))
-        self.d.tick()
+        self.settled()
         self.assertEqual(len(self.gf.silences), 7)   # still paused while it waits
         self.assertNotEqual(self.g.changes[change]["status"]["id"], 6)
         self.set_up("moby.home:9100", "1")
@@ -188,6 +193,15 @@ class Closing(Base):
         self.assertEqual(self.g.changes[change]["status"]["id"], 6)
         self.assertTrue(self.g.changes[change]["solutions"])
         self.assertIn("live again", self.texts(change))
+
+    def test_monitoring_is_not_believed_until_it_has_had_time_to_scrape(self):
+        change = self.opened("moby")
+        self.close(change)
+        self.d.tick()   # every series reads 1, but from before the install
+        self.assertEqual(len(self.gf.silences), 7)
+        self.assertEqual(self.close(change), (200, {"state": "verifying"}))
+        self.settled()
+        self.assertEqual(self.close(change), (200, {"state": "closed"}))
 
     def test_a_close_that_never_recovers_fails_after_the_deadline_and_names_what_is_down(self):
         change = self.opened("moby")
@@ -219,6 +233,7 @@ class Closing(Base):
         self.assertEqual(self.gf.silences, {})
         self.assertEqual(self.g.changes[change]["status"]["id"], 8)
         self.assertIn("went silent", self.texts(change))
+        self.assertIn(("Group", LINE3), [(m["type"], m["id"]) for m in self.g.changes[change]["team"]])
         self.assertEqual(self.d.one("select state from changes where glpi_id = ?", change)["state"], "expired")
 
     def test_a_late_close_adds_a_followup_and_stays_in_review(self):
@@ -234,7 +249,7 @@ class Closing(Base):
         change = self.opened("moby")
         self.assertEqual(self.close(change), (200, {"state": "verifying"}))
         self.assertEqual(self.close(change), (200, {"state": "verifying"}))
-        self.d.tick()
+        self.settled()
         before = self.texts(change)
         self.assertEqual(self.close(change), (200, {"state": "closed"}))
         self.d.tick()
@@ -269,7 +284,7 @@ class Closing(Base):
         self.w.desk = self.w.new_desk()   # as if the service had restarted
         self.assertEqual(len(self.gf.silences), 7)
         self.assertEqual(self.close(change), (200, {"state": "verifying"}))
-        self.d.tick()
+        self.settled()
         self.assertEqual(self.gf.silences, {})
         self.assertEqual(self.g.changes[change]["status"]["id"], 6)
 
@@ -283,7 +298,7 @@ class Closing(Base):
     def test_metrics_count_windows_by_outcome_and_the_open_ones(self):
         change = self.opened("moby")
         self.close(change)
-        self.d.tick()
+        self.settled()
         self.d.write_metrics()
         text = open(self.d.cfg["prom"]).read()
         self.assertIn('service_desk_changes_total{outcome="succeeded"} 1', text)

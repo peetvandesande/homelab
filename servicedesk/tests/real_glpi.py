@@ -202,7 +202,7 @@ if "change_category" in real:
         check("the note is accepted", d.note_change({"host": "moby", "change": gid, "text": f"note {RUN}"}) == (200, {}))
         check("the close is accepted, and verifies", d.close_change({"host": "moby", "change": gid, "outcome": "succeeded",
                                                                        "detail": "real"}) == (200, {"state": "verifying"}))
-        w.clock.advance(60)
+        w.clock.advance(sd.SETTLE + 1)
         d.tick()
         check("once the series are back, the change is Closed", g.get(gid, "Change")["status"]["id"] == 6,
               g.get(gid, "Change")["status"])

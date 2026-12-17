@@ -136,12 +136,13 @@ the series it paused are up again.
   returns the current state. A close after the window has ended is a late close: it adds a followup and
   leaves the change in Review. A close for another host's change is a 404.
 - **Verify** (`tick()`). A verifying change is judged by its **baseline**: the `up` and `probe_success`
-  series that were 1 when it opened, by full label set. Once every one is 1 again the pause is lifted,
+  series that were 1 when it opened, by full label set. Nothing is believed for the first 2½ minutes after
+  the close, because Prometheus may still show what it scraped before the install. Then, once every one is 1 again, the pause is lifted,
   a followup says so, and the change is solved (status 6). If that has not happened ten minutes after
   the close, or by the window's end, whichever is later, it fails: Review, the missing series named, and
   the pause lifted.
 - **Expiry** (`tick()`). With no close by the window's end: the pause is lifted, a followup says the
-  host went silent, the change is set to Review, and the state is `expired`.
+  host went silent, the line 3 group is added, the change is set to Review, and the state is `expired`.
 
 **Silences** are one per label, since Alertmanager ANDs the matchers in a silence. For a host they match
 `instance =~ <host>\.home(:.*)?`, then `role`, `subject`, `vantage`, `peer` and `host` equal to the host
