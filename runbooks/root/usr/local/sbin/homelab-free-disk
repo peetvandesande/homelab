@@ -1,0 +1,9 @@
+#!/bin/sh
+# Frees space the host can always get back: the apt cache and old journal. Nothing
+# else, and no data. Run through sudo by homelab-runbook. Managed from homelab/runbooks.
+set -eu
+use() { df --output=pcent,avail -h / | tail -n 1 | awk '{print $1 " used, " $2 " free"}'; }
+echo "root filesystem before: $(use)"
+apt-get clean
+journalctl --vacuum-time=14d >/dev/null 2>&1
+echo "root filesystem after: $(use)"

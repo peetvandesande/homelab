@@ -4,3 +4,9 @@ runbook_private: "{{ lookup('ansible.builtin.env', 'HOMELAB_PRIVATE') | default(
 runbook_secrets: "{{ lookup('ansible.builtin.file', runbook_private ~ '/responder/secrets.env') }}"
 runbook_token: "{{ runbook_secrets | regex_search(\"(?m)^RUNBOOK_TOKEN='?(.*?)'?$\", '\\1') | first }}"
 runbook_commit: "{{ lookup('ansible.builtin.pipe', 'git -C ' ~ role_path ~ ' rev-parse HEAD') }}"
+# The hosts a live rule names, one list shared with the runbook_target role.
+runbook_hosts: "{{ (lookup('ansible.builtin.file', runbook_source ~ '/etc/runbook/rules.toml') | runbook_targets).keys() | list | sort }}"
+runbook_addresses: "{% for h in runbook_hosts %}{{ h }} {{ hostvars[h].ansible_host }}\n{% endfor %}"
+runbook_known_hosts: >-
+  {{ lookup('ansible.builtin.file', role_path ~ '/../../known_hosts').splitlines()
+     | select('match', '^(' ~ (runbook_hosts | map('extract', hostvars, 'ansible_host') | map('regex_escape') | join('|')) ~ ') ') | list }}

@@ -1,20 +1,25 @@
 # What each alert would run. `alert` is the rule's exact title in Grafana, and a host
 # or unit that is not listed here is refused. Managed from homelab/runbooks.
 #
-# Every rule stays in shadow until infra/README.md task 16 takes it live.
+# Every rule is live: the owner decided on 16 December 2026 that all of them act from
+# day one. `mode = "shadow"` switches one off (it records and does nothing), and the
+# hosts lose their permission for it at the next fleet.yml run. `description` is one
+# line, offered to the service desk's AI, so it says what the rule does and to whom.
 
 [[rule]]
 name = "restart-failed-unit"
+description = "Restart a systemd unit that has failed, on the host it failed on, if it is on this rule's list."
 alert = "systemd unit failed"
 runbook = "restart-unit"
-mode = "shadow"
-units = { themis = ["vpn-domain-sync.service"], delphi = ["rpz-update.service"], moby = ["nginx.service"] }
+mode = "live"
+units = { themis = ["vpn-domain-sync.service", "homelab-glpi-agent.service"], delphi = ["rpz-update.service", "homelab-glpi-agent.service"], moby = ["nginx.service", "homelab-glpi-agent.service"], pythia = ["homelab-glpi-agent.service"], prometheus = ["homelab-glpi-agent.service"], grafana = ["homelab-glpi-agent.service"], loki = ["homelab-glpi-agent.service"], jellyfin = ["homelab-glpi-agent.service"], navidrome = ["homelab-glpi-agent.service"], forgejo = ["homelab-glpi-agent.service"], glpi = ["homelab-glpi-agent.service"], metis = ["homelab-glpi-agent.service"] }
 
 [[rule]]
 name = "free-disk"
+description = "Clear the apt cache and trim the journal to 14 days on a host whose root filesystem is nearly full."
 alert = "Root filesystem nearly full"
 runbook = "free-disk"
-mode = "shadow"
+mode = "live"
 hosts = ["themis", "delphi", "pythia", "prometheus", "grafana", "loki", "lexie", "moby", "jellyfin", "navidrome", "forgejo", "metis", "talos"]
 
 # Restarts what needrestart lists, after apt replaced a library under it. The engine
@@ -23,47 +28,53 @@ hosts = ["themis", "delphi", "pythia", "prometheus", "grafana", "loki", "lexie",
 # and the hosts outside the lab are left out: restarting there stays with a person.
 [[rule]]
 name = "restart-patched-services"
+description = "Restart, one at a time, the services still running on libraries apt has replaced."
 alert = "Patched but not running the patch"
 runbook = "restart-services"
-mode = "shadow"
+mode = "live"
 hosts = ["themis", "delphi", "pythia", "prometheus", "grafana", "loki", "lexie", "moby", "jellyfin", "navidrome", "forgejo", "glpi", "metis", "talos"]
 
 [[rule]]
 name = "rerun-vpn-sync-failing"
+description = "Run the VPN domain sync on themis again after it failed."
 alert = "VPN domain sync is failing"
 runbook = "rerun-job"
-mode = "shadow"
+mode = "live"
 host = "themis"
 unit = "vpn-domain-sync.service"
 
 [[rule]]
 name = "rerun-vpn-sync-late"
+description = "Run the VPN domain sync on themis again after it did not run on time."
 alert = "VPN domain sync has not run"
 runbook = "rerun-job"
-mode = "shadow"
+mode = "live"
 host = "themis"
 unit = "vpn-domain-sync.service"
 
 [[rule]]
 name = "rerun-blocklist-stale"
+description = "Run the blocklist refresh on delphi again because the feed is stale."
 alert = "Blocklist feed is stale"
 runbook = "rerun-job"
-mode = "shadow"
+mode = "live"
 host = "delphi"
 unit = "rpz-update.service"
 
 [[rule]]
 name = "rerun-blocklist-failing"
+description = "Run the blocklist refresh on delphi again after it failed."
 alert = "Blocklist feed refresh is failing"
 runbook = "rerun-job"
-mode = "shadow"
+mode = "live"
 host = "delphi"
 unit = "rpz-update.service"
 
 # Exercises the path end to end: runbooks/scripts/verify.sh sends this alert.
 [[rule]]
 name = "engine-test"
+description = "Do nothing, successfully, on lexie, to prove the path end to end."
 alert = "Runbook engine test"
 runbook = "noop"
-mode = "shadow"
+mode = "live"
 host = "lexie"
