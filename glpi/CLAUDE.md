@@ -121,6 +121,16 @@ Never as root: files it creates become unwritable to php-fpm.
    checked by `shared/ruby-mail-domain.sh itsm.sogode.com helpdesk@itsm.sogode.com`
    on ruby.
 
+8. **Only the lab and the VPN can mail the helpdesk.** Mail to
+   `helpdesk@itsm.sogode.com` opens a ticket, and AI reads tickets, so ruby's
+   public port 25 refuses that address from any other client
+   (`ruby/etc/postfix/`, named in `wireguard/ruby/services/etc/postfix/master.cf`).
+   Authenticated submission, which ruby serves on the tunnel and to its own
+   webmail, is unaffected. The cost: a reply sent from Office 365, such as
+   sogode.com's own mail, is refused. Answer in GLPI or from a mailbox on ruby.
+   An alias elsewhere on ruby that forwards to the helpdesk would get round
+   this, so do not make one.
+
 ## The service desk
 
 GLPI is where alerts become tickets. A program on lexie opens and updates them

@@ -1,0 +1,8 @@
+# Clients that may mail helpdesk@itsm.sogode.com on port 25: ruby itself, the lab
+# and the VPN. The ranges of nginx's snippets/home-lan-allow.conf, plus loopback.
+# First match wins, and OK only ends the client checks: it grants no relaying.
+127.0.0.0/8             OK
+::1/128                 OK
+172.31.1.0/24           OK
+192.168.0.0/16          OK
+fd33:5692:1834::/48     OK
