@@ -44,3 +44,8 @@ apt_security_private: >-
 # Read only for ruby and jennie: a read-only OVH API key that can list automated
 # backups. Missing, the check refuses every night and says why in the action log.
 apt_security_ovh: "{{ lookup('ansible.builtin.file', apt_security_private ~ '/ovh/secrets.env', errors='warn') | default('', true) }}"
+# The last commit that changed this setup, for the action log. Not HEAD, which moves
+# with every merge and would report the settings as changed on every run.
+apt_security_commit: >-
+  {{ lookup('ansible.builtin.pipe', 'git -C ' ~ role_path
+     ~ ' log -1 --format=%H -- :/apt :/infra/ansible/roles/apt_security :/infra/scripts/action-log') }}

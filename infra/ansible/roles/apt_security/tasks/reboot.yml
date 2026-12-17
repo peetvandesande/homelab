@@ -54,7 +54,7 @@
       UNITS="{{ apt_security_reboot.units }}"
       INTERFACES="{{ apt_security_reboot.interfaces | default('') }}"
       PEER_PROBES="{{ apt_security_reboot.peer_probes | default('') }}"
-      ACTION_COMMIT={{ lookup('ansible.builtin.pipe', 'git -C ' ~ role_path ~ ' rev-parse HEAD') }}
+      ACTION_COMMIT={{ apt_security_commit }}
       {% if apt_security_reboot.backup == 'ovh' %}
       OVH_SERVICE={{ apt_security_reboot.ovh_service }}
       {{ apt_security_ovh }}
