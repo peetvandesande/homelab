@@ -18,6 +18,17 @@
 # - Firing warnings: an ordinary notification.
 # - Only resolved: a passive one, delivered without sound.
 #
+# - A warning from Grafana while the service desk is checking in: nothing. The desk
+#   (homelab/servicedesk) makes a ticket of it and pushes only what needs a person.
+#   Grafana's own payload carries `receiver`; the desk's and the responder's do not,
+#   so theirs always get through.
+#
+# The desk checks in every 5 minutes by posting {"service_desk": "alive"} here, which
+# sets the helper input_datetime.service_desk_seen (Settings -> Devices & services ->
+# Helpers -> Date and/or time, with both date and time, named "Service desk seen").
+# 15 minutes without one and warnings are pushed again. If the helper is missing they
+# are always pushed.
+#
 # The webhook id is the only credential, so local_only stays true: Grafana is
 # on the LAN, and nothing outside it can trigger this.
 #
@@ -38,6 +49,21 @@ triggers:
 actions:
   - if:
       - condition: template
+        value_template: '{{ check_in }}'
+    then:
+      - action: input_datetime.set_datetime
+        target:
+          entity_id: input_datetime.service_desk_seen
+        data:
+          datetime: '{{ now().strftime(''%Y-%m-%d %H:%M:%S'') }}'
+      - stop: The service desk checked in
+  - if:
+      - condition: template
+        value_template: '{{ from_grafana and desk_alive and not has_critical }}'
+    then:
+      - stop: The service desk has this one
+  - if:
+      - condition: template
         value_template: '{{ critical }}'
     then:
       - action: notify.mobile_app_peets_iphone
@@ -45,7 +71,7 @@ actions:
           title: '{{ title }}'
           message: '{{ message }}'
           data:
-            url: https://grafana.home:3000/alerting/list
+            url: '{{ link }}'
             group: grafana
             push:
               interruption-level: critical
@@ -59,7 +85,7 @@ actions:
           title: '{{ title }}'
           message: '{{ message }}'
           data:
-            url: https://grafana.home:3000/alerting/list
+            url: '{{ link }}'
             group: grafana
             push:
               interruption-level: '{{ level }}'
@@ -72,7 +98,19 @@ variables:
   critical: |-
     {{ firing | selectattr('labels.severity', 'defined')
               | selectattr('labels.severity', 'eq', 'critical') | list | count > 0 }}
-  name: '{{ trigger.json.commonLabels.alertname | default(''Several alerts'', true) }}'
+  has_critical: |-
+    {{ alerts | selectattr('labels.severity', 'defined')
+              | selectattr('labels.severity', 'eq', 'critical') | list | count > 0 }}
+  check_in: '{{ trigger.json.service_desk is defined }}'
+  from_grafana: '{{ trigger.json.receiver is defined }}'
+  desk_alive: >-
+    {{ now().timestamp() - (state_attr('input_datetime.service_desk_seen',
+    'timestamp') | float(0)) < 900 }}
+  link: >-
+    {{ (firing | map(attribute='annotations') | selectattr('ticket_url',
+    'defined') | map(attribute='ticket_url') | list | first) |
+    default('https://grafana.home:3000/alerting/list', true) }}
+  name: '{{ (trigger.json.commonLabels | default({})).alertname | default(''Several alerts'', true) }}'
   title: >-
     {% if firing | count > 0 %}{{ '🔴' if critical else '🟠' }} {{ name }}{% if
     firing | count > 1 %} ({{ firing | count }}){% endif %}{% else %}✅ {{ name

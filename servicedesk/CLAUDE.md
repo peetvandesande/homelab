@@ -8,10 +8,6 @@ and the spool. `root/` mirrors lexie's filesystem, `infra/ansible/roles/serviced
 installs it from `ci.yml` (a person runs `ci.yml --limit lexie`), `scripts/verify.sh`
 checks it live, and `tests/` run in CI.
 
-**Status.** This is the program alone. Grafana's routes and the Home Assistant automation
-are unchanged, so nothing sends it alerts yet except the weekly report; a later PR switches
-Grafana over. Until then `scripts/verify.sh` is the way to see it work.
-
 ## What it serves
 
 TLS off the lab certificate and `Authorization: Bearer <DESK_TOKEN>` for both:
