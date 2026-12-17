@@ -1,0 +1,282 @@
+---
+# The lab's services and hosts, from glpi/services.json: one Appliance per service
+# (so a ticket can name it), the assets it runs on, the links between them, the
+# impact relations, and the ticket rule that links a ticket to its appliance.
+# Included from api.yml inside the block that has the API's headers, once the
+# groups exist.
+#
+# What the role owns here: the appliances and their types (found by external_id),
+# the links from those appliances to the hosts the list names, and the impact
+# relations between two of the objects it manages. Anything else – a link to a
+# certificate, a relation to a person's own object – is left alone.
+
+- name: Read the list of hosts and services
+  ansible.builtin.set_fact:
+    glpi_inventory: "{{ lookup('ansible.builtin.file', glpi_services_file) | from_json }}"
+
+# ------------------------------------------------------ the appliances -----
+
+- name: Make the appliance types
+  ansible.builtin.include_tasks: hl-ensure.yml
+  vars:
+    glpi_hl_path: /Dropdowns/ApplianceType
+    glpi_hl_items: "{{ glpi_type_items | from_json }}"
+    glpi_type_items: >-
+      {%- set out = [] -%}
+      {%- for t in glpi_inventory.services | map(attribute='type') | unique | sort -%}
+        {%- set _ = out.append({'name': t}) -%}
+      {%- endfor -%}
+      {{ out | to_json }}
+
+- name: Keep their ids
+  ansible.builtin.set_fact:
+    glpi_type_ids: "{{ glpi_hl_ids }}"
+
+# external_id is the key, so renaming a service in the list renames its appliance.
+# The comment is all GLPI has room for: it has no criticality or documentation field.
+- name: Make one appliance per service
+  ansible.builtin.include_tasks: hl-ensure.yml
+  vars:
+    glpi_hl_path: /Assets/Appliance
+    glpi_hl_key: external_id
+    glpi_hl_items: "{{ glpi_appliance_items | from_json }}"
+    glpi_appliance_items: >-
+      {%- set out = [] -%}
+      {%- for s in glpi_inventory.services -%}
+        {%- set lines = [s.summary, 'Criticality: ' ~ s.criticality] -%}
+        {%- if s.url is defined -%}{%- set _ = lines.append('URL: ' ~ s.url) -%}{%- endif -%}
+        {%- set _ = lines.append('Docs: ' ~ s.docs) -%}
+        {%- set _ = lines.append('Kept by the glpi role from glpi/services.json.') -%}
+        {%- set _ = out.append({
+              'name': s.name,
+              'external_id': s.key,
+              'type': {'id': glpi_type_ids[s.type] | int},
+              'group_tech': {'id': glpi_group_ids['Line 3 – Owner'] | int},
+              'is_helpdesk_visible': true,
+              'comment': lines | join('\n')}) -%}
+      {%- endfor -%}
+      {{ out | to_json }}
+
+- name: Keep their ids
+  ansible.builtin.set_fact:
+    glpi_appliance_ids: "{{ glpi_hl_ids }}"
+
+# ------------------------------------------------------------ the hosts -----
+
+# By the name the agent reports (inventory_name) or the host's own, in computers
+# first and then network equipment.
+- name: Look for each host
+  ansible.builtin.uri:
+    url: "{{ glpi_api }}/Assets/{{ item.1 }}?filter={{ ('name==\"' ~ (item.0.inventory_name | default(item.0.name)) ~ '\"') | urlencode }}"
+    ca_path: /etc/homelab-tls/root_ca.crt
+    headers: "{{ glpi_hl_headers }}"
+    status_code: [200, 206]
+  loop: "{{ glpi_inventory.hosts | product(['Computer', 'NetworkEquipment']) | list }}"
+  loop_control:
+    label: "{{ item.0.name }} ({{ item.1 }})"
+  register: glpi_host_found
+  check_mode: false
+  no_log: true
+
+# A name can be in GLPI twice: a hand-made asset and the agent's, when its report has
+# both a serial and a UUID (glpi/CLAUDE.md, "Services"). The agent's is the one to link.
+- name: Work out which hosts GLPI has
+  ansible.builtin.set_fact:
+    glpi_hosts: "{{ glpi_hosts_json | from_json }}"
+  vars:
+    glpi_hosts_json: >-
+      {%- set out = {} -%}
+      {%- for r in glpi_host_found.results -%}
+        {%- if r.json | length > 0 and r.item.0.name not in out -%}
+          {%- set dynamic = r.json | selectattr('is_dynamic', 'defined') | selectattr('is_dynamic') | list -%}
+          {%- set row = (dynamic + r.json) | first -%}
+          {%- set _ = out.update({r.item.0.name: {'itemtype': r.item.1, 'id': row.id, 'copies': r.json | length}}) -%}
+        {%- endif -%}
+      {%- endfor -%}
+      {{ out | to_json }}
+
+- name: Say which hosts are in GLPI twice
+  ansible.builtin.debug:
+    msg: >-
+      {{ item.key }} is in GLPI {{ item.value.copies }} times; linking the one the agent reports.
+      Delete the hand-made one in the UI.
+  loop: "{{ glpi_hosts | dict2items | selectattr('value.copies', 'gt', 1) | list }}"
+  loop_control:
+    label: "{{ item.key }}"
+
+# Hosts the agent does not report. If it later reports one by this name, GLPI's own
+# import rules usually update this asset instead of adding a second: see glpi/CLAUDE.md.
+- name: Make the hosts nothing inventories
+  ansible.builtin.uri:
+    url: "{{ glpi_api }}/Assets/{{ item.manual }}"
+    ca_path: /etc/homelab-tls/root_ca.crt
+    method: POST
+    headers: "{{ glpi_hl_headers }}"
+    body_format: json
+    body: "{{ {'name': item.name, 'comment': glpi_manual_comment | trim} }}"
+    status_code: [201]
+  loop: "{{ glpi_inventory.hosts | selectattr('manual', 'defined') | rejectattr('name', 'in', glpi_hosts) | list }}"
+  loop_control:
+    label: "{{ item.name }}"
+  register: glpi_host_created
+  changed_when: true
+  no_log: true
+
+- name: Add them to the hosts GLPI has
+  ansible.builtin.set_fact:
+    glpi_hosts: "{{ glpi_hosts | combine({item.item.name: {'itemtype': item.item.manual, 'id': item.json.id, 'copies': 1}}) }}"
+  loop: "{{ glpi_host_created.results | selectattr('json', 'defined') | list }}"
+  loop_control:
+    label: "{{ item.item.name }}"
+
+# Not an error: a host may be new and not yet inventoried. Its links wait for the next run.
+- name: Say which hosts GLPI lacks
+  ansible.builtin.debug:
+    msg: >-
+      {{ item.name }} is in services.json but GLPI has no Computer or NetworkEquipment named
+      {{ item.inventory_name | default(item.name) }}, so no service is linked to it yet.
+  loop: "{{ glpi_inventory.hosts | rejectattr('name', 'in', glpi_hosts) | list }}"
+  loop_control:
+    label: "{{ item.name }}"
+
+# ---------------------------------------------------------- the links -----
+
+- name: Plan the links
+  ansible.builtin.set_fact:
+    glpi_link_want: "{{ glpi_link_want_json | from_json }}"
+  vars:
+    glpi_link_want_json: >-
+      {%- set out = [] -%}
+      {%- for s in glpi_inventory.services -%}
+        {%- for h in s.hosts if h in glpi_hosts -%}
+          {%- set _ = out.append({'appliances_id': glpi_appliance_ids[s.name] | int,
+                                  'itemtype': glpi_hosts[h].itemtype, 'items_id': glpi_hosts[h].id | int}) -%}
+        {%- endfor -%}
+      {%- endfor -%}
+      {{ out | to_json }}
+
+# GLPI's API has no list route for an appliance's links, so read them from the table.
+- name: Read the links the role's appliances have
+  ansible.builtin.command:
+    argv:
+      - mariadb
+      - -N
+      - glpi
+      - -e
+      - >-
+        SELECT COALESCE(JSON_ARRAYAGG(JSON_OBJECT('id', id, 'appliances_id', appliances_id, 'itemtype', itemtype, 'items_id', items_id)), '[]')
+        FROM glpi_appliances_items WHERE appliances_id IN ({{ (glpi_appliance_ids.values() | list + [0]) | join(',') }})
+  register: glpi_links_have
+  changed_when: false
+  check_mode: false
+
+# Only a link to a host the list names is the role's to take away.
+- name: Work out the links to add and remove
+  ansible.builtin.set_fact:
+    glpi_link_add: "{{ glpi_link_diff.add }}"
+    glpi_link_remove: "{{ glpi_link_diff.remove }}"
+  vars:
+    glpi_link_have: "{{ glpi_links_have.stdout | trim | from_json }}"
+    glpi_link_diff: "{{ glpi_link_diff_json | from_json }}"
+    glpi_link_diff_json: >-
+      {%- set want = {} -%}
+      {%- for w in glpi_link_want -%}{%- set _ = want.update({(w.appliances_id | string) ~ '/' ~ w.itemtype ~ '/' ~ (w.items_id | string): w}) -%}{%- endfor -%}
+      {%- set listed = [] -%}
+      {%- for h in glpi_hosts.values() -%}{%- set _ = listed.append(h.itemtype ~ '/' ~ (h.id | string)) -%}{%- endfor -%}
+      {%- set have = {} -%}
+      {%- for l in glpi_link_have -%}{%- set _ = have.update({(l.appliances_id | string) ~ '/' ~ l.itemtype ~ '/' ~ (l.items_id | string): l}) -%}{%- endfor -%}
+      {%- set add = [] -%}
+      {%- for k, w in want.items() if k not in have and w.appliances_id > 0 -%}{%- set _ = add.append(w) -%}{%- endfor -%}
+      {%- set remove = [] -%}
+      {%- for k, l in have.items() if k not in want and (l.itemtype ~ '/' ~ (l.items_id | string)) in listed -%}{%- set _ = remove.append(l) -%}{%- endfor -%}
+      {{ {'add': add, 'remove': remove} | to_json }}
+
+- name: Link the appliances to their hosts
+  ansible.builtin.uri:
+    url: "{{ glpi_api }}/Assets/{{ item.itemtype }}/{{ item.items_id }}/Appliance"
+    ca_path: /etc/homelab-tls/root_ca.crt
+    method: POST
+    headers: "{{ glpi_hl_headers }}"
+    body_format: json
+    body: "{{ {'appliance': {'id': item.appliances_id}} }}"
+    status_code: [201]
+  loop: "{{ glpi_link_add }}"
+  loop_control:
+    label: "appliance {{ item.appliances_id }} to {{ item.itemtype }} {{ item.items_id }}"
+  changed_when: true
+  no_log: true
+
+- name: Unlink hosts a service no longer lists
+  ansible.builtin.uri:
+    url: "{{ glpi_api }}/Assets/{{ item.itemtype }}/{{ item.items_id }}/Appliance/{{ item.id }}"
+    ca_path: /etc/homelab-tls/root_ca.crt
+    method: DELETE
+    headers: "{{ glpi_hl_headers }}"
+    status_code: [200, 204]
+  loop: "{{ glpi_link_remove }}"
+  loop_control:
+    label: "appliance {{ item.appliances_id }} from {{ item.itemtype }} {{ item.items_id }}"
+  changed_when: true
+  no_log: true
+
+# ------------------------------------------------------------ impact -----
+
+# GLPI's high-level API has no route for impact relations, and writing the table
+# directly would skip the checks ImpactRelation makes (both ends exist and are of an
+# enabled type) and the cache it clears; ensure.php goes through the class. The graph
+# is read from glpi_impactrelations alone: glpi_impactitems only holds the editor's
+# layout and GLPI makes a row when someone opens an item's graph.
+- name: Plan the impact relations
+  ansible.builtin.set_fact:
+    glpi_impact_spec: "{{ glpi_impact_json | from_json }}"
+  vars:
+    glpi_impact_json: >-
+      {%- set objects = [] -%}
+      {%- set relations = [] -%}
+      {%- for s in glpi_inventory.services -%}
+        {%- set _ = objects.append(['Appliance', glpi_appliance_ids[s.name] | int]) -%}
+        {# the dependency fails first, and the service with it #}
+        {%- for d in s.depends_on -%}
+          {%- set dep = glpi_inventory.services | selectattr('key', 'equalto', d) | first -%}
+          {%- set _ = relations.append(['Appliance', glpi_appliance_ids[dep.name] | int, 'Appliance', glpi_appliance_ids[s.name] | int]) -%}
+        {%- endfor -%}
+        {%- for h in s.hosts if h in glpi_hosts -%}
+          {%- set _ = relations.append([glpi_hosts[h].itemtype, glpi_hosts[h].id | int, 'Appliance', glpi_appliance_ids[s.name] | int]) -%}
+        {%- endfor -%}
+      {%- endfor -%}
+      {%- for h in glpi_inventory.hosts if h.name in glpi_hosts -%}
+        {%- set _ = objects.append([glpi_hosts[h.name].itemtype, glpi_hosts[h.name].id | int]) -%}
+        {%- if h.runs_on is defined and h.runs_on in glpi_hosts -%}
+          {%- set _ = relations.append([glpi_hosts[h.runs_on].itemtype, glpi_hosts[h.runs_on].id | int,
+                                        glpi_hosts[h.name].itemtype, glpi_hosts[h.name].id | int]) -%}
+        {%- endif -%}
+      {%- endfor -%}
+      {{ {'objects': objects, 'relations': relations} | to_json }}
+
+- name: Make the impact relations
+  ansible.builtin.command:
+    argv: "{{ glpi_ensure + ['impact'] }}"
+    stdin: "{{ glpi_impact_spec | to_json }}"
+  register: glpi_impact
+  changed_when: (glpi_impact.stdout | from_json).changed
+
+# ----------------------------------------------------- the ticket rule -----
+
+# Through the rule collection: the rule, then its one criterion and its one action.
+# A criterion or action that differs is replaced rather than patched, as a rule's
+# parts have no name to match them by.
+- name: Make the ticket rule
+  ansible.builtin.include_tasks: hl-ensure.yml
+  vars:
+    glpi_hl_path: /Rule/Collection/Ticket/Rule
+    glpi_hl_items: "{{ [glpi_ticket_rule | dict2items | rejectattr('key', 'in', ['criteria', 'actions']) | items2dict] }}"
+
+- name: Keep its id
+  ansible.builtin.set_fact:
+    glpi_rule_id: "{{ glpi_hl_ids[glpi_ticket_rule.name] }}"
+
+- name: Make the rule's criteria and actions
+  ansible.builtin.include_tasks: rule-parts.yml
+  loop: [Criteria, Action]
+  loop_control:
+    loop_var: glpi_part

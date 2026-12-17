@@ -8,8 +8,12 @@ glpi_sha256: bbecfa564867d1d93f08b15cd7aac87e4c7f0d4c4855bc1964f68db76f20f738
 glpi_url: "https://github.com/glpi-project/glpi/releases/download/{{ glpi_version }}/glpi-{{ glpi_version }}.tgz"
 glpi_release: "/opt/glpi/glpi-{{ glpi_version }}"
 glpi_console: [runuser, -u, www-data, --, php, /opt/glpi/current/bin/console, --no-interaction]
+# The role's own program for what neither the console nor the API can do.
+glpi_ensure: [runuser, -u, www-data, --, php, /opt/glpi/ensure.php]
 
 glpi_name: itsm.sogode.com
+# Taken once, before the service desk change first touches the database.
+glpi_predump: /var/backups/glpi/glpi-before-service-desk.sql.gz
 glpi_mailbox: "helpdesk@{{ glpi_name }}"
 # Inside the lab mail.peetvandesande.com is ruby's wg0, where submission and
 # IMAP are served.
@@ -66,11 +70,6 @@ glpi_mail_password: "{{ glpi_secrets | regex_search('(?m)^MAIL_PASSWORD=(.*)$', 
 # when this set (or the password) changes: see "Apply the settings".
 glpi_settings:
   url_base: "https://{{ glpi_name }}"
-  url_base_api: "https://{{ glpi_name }}/apirest.php"
-  # The REST API, with login by password, for the mail collector task below.
-  # Only the localhost API client exists, and nginx refuses the path on :443.
-  enable_api: "1"
-  enable_api_login_credentials: "1"
   use_notifications: "1"
   notifications_mailing: "1"
   admin_email: "{{ glpi_mailbox }}"
@@ -89,20 +88,164 @@ glpi_settings:
   smtp_passwd: "{{ glpi_mail_password }}"
   smtp_check_certificate: "1"
 
-# Native inventory, which every lab host's glpi-agent posts to
-# (homelab/glpi-agent). Read back and set only when different: none is secret.
-glpi_inventory_settings:
-  enabled_inventory: "1"
+# Read back from the database and set only when different, because none is
+# secret and the hash above would hide a change made in the UI:
+#   - the native inventory, which every lab host's glpi-agent posts to
+#     (homelab/glpi-agent);
+#   - the APIs. The classic REST API (apirest.php) is off: the owner turned it
+#     off in the UI on 20 November 2026 and the role used to turn it back on.
+#     Automation uses the high-level API at /api.php, which needs OAuth clients
+#     (below) and no login by password.
+glpi_checked_settings:
+  - { context: inventory, name: enabled_inventory, value: "1" }
+  - { context: core, name: enable_hlapi, value: "1" }
+  - { context: core, name: enable_api, value: "0" }
+  - { context: core, name: enable_api_login_credentials, value: "0" }
 
 # The one mail collector: IMAPS on ruby. Tickets are opened from what arrives,
-# and the processed mail is filed in the folders named here.
+# and the processed mail is filed in the folders named here. Field names are the
+# high-level API's, which maps them onto GLPI's own columns.
 glpi_collector:
   name: "{{ glpi_mailbox }}"
   host: "{{ '{' ~ glpi_mail_server ~ ':993/imap/ssl/validate-cert}INBOX' }}"
   login: "{{ glpi_mailbox }}"
-  passwd: "{{ glpi_mail_password }}"
-  is_active: 1
-  accepted: Accepted
-  refused: Refused
-  collect_only_unread: 1
-  add_cc_to_observer: 1
+  password: "{{ glpi_mail_password }}"
+  is_active: true
+  accepted_folder: Accepted
+  rejected_folder: Refused
+  collect_only_unread: true
+  add_cc_to_observer: true
+
+# ------------------------------------------------------------ the APIs -----
+
+# nginx admits /api.php from this host and lexie only, and each client below
+# names the same addresses, so a request has to pass both. https because
+# GLPI's session cookies are secure-only; the certificate carries 127.0.0.1.
+glpi_api: https://127.0.0.1/api.php
+glpi_api_name: glpi.home
+# Where the alert programs on lexie reach it, in /etc/glpi-homelab/service-desk.json.
+glpi_lexie_addresses:
+  - 192.168.8.24
+  - fd33:5692:1834:1000:be24:11ff:fe35:8257
+glpi_service_user: service-desk
+
+# Password grant and the api scope only: a client that can do less cannot be
+# made. The password grant is what lets the account's own profile limit it.
+glpi_oauth_clients:
+  - { name: homelab-automation, allowed_ips: ["127.0.0.1", "::1"] }
+  - { name: "{{ glpi_service_user }}", allowed_ips: "{{ glpi_lexie_addresses }}" }
+
+# ---------------------------------------------------- the service desk -----
+
+# What the alert tickets need, and no more. Rights are GLPI's bit values.
+glpi_service_profile:
+  name: Service desk
+  interface: central
+  rights:
+    ticket: 271367       # create, update, see mine and all, assign, new tickets
+    followup: 12295      # public and private, add to all, update own
+    task: 12295
+    computer: 1          # read only
+    networking: 1
+    appliance: 1
+    software: 1
+    knowbase: 1
+    slm: 256             # put a service level on a ticket; the API ignores it without
+# What `ensure.php profile` takes: name=value pairs.
+glpi_service_rights_arg: "{% for k, v in glpi_service_profile.rights.items() %}{{ k }}={{ v }}{{ ',' if not loop.last }}{% endfor %}"
+
+# Three lines, so a ticket can be handed on: triage and investigation are the
+# service-desk account, the owner is the last line.
+glpi_service_groups:
+  - { name: "Line 1 – Triage", comment: "First look at an alert" }
+  - { name: "Line 2 – Investigation", comment: "Working out the cause" }
+  - { name: "Line 3 – Owner", comment: "Needs the owner" }
+# The short names the file for the programs on lexie keys them by.
+glpi_service_group_keys:
+  "Line 1 – Triage": line1
+  "Line 2 – Investigation": line2
+  "Line 3 – Owner": line3
+glpi_service_group_members:
+  service-desk: ["Line 1 – Triage", "Line 2 – Investigation"]
+  peet: ["Line 3 – Owner"]
+
+glpi_alert_parent: Alert
+glpi_alert_categories:
+  - { name: Availability }
+  - { name: Capacity }
+  - { name: Certificates }
+  - { name: Backups }
+  - { name: DNS }
+  - { name: Network }
+  - { name: Security and patching }
+  - { name: Monitoring }
+  - { name: Mail }
+  - { name: Application }
+
+glpi_request_types:
+  - { name: Monitoring, is_active: true, is_helpdesk_default: false, is_followup_default: false,
+      is_mail_default: false, is_mailfollowup_default: false, is_visible_ticket: true, is_visible_followup: true }
+
+# Time to resolve by urgency. The unit is the API's.
+glpi_slm: Lab
+glpi_slas:
+  - { name: Critical, time: 4, time_unit: hour }
+  - { name: High, time: 24, time_unit: hour }
+  - { name: Medium, time: 3, time_unit: day }
+  - { name: Low, time: 14, time_unit: day }
+
+# A solved ticket closes itself after this many days.
+glpi_autoclose_days: 7
+
+# Ticket events whose mail should not go to the helpdesk mailbox. GLPI's
+# "Administrator" recipient is admin_email, which is that mailbox: peet would
+# read every new ticket, followup and solution there, and the collector would
+# read GLPI's own mail back (it refuses it, but only after fetching it). The
+# assignment events stay, and reach whoever or whichever group is assigned.
+glpi_admin_mail_events:
+  - new
+  - update
+  - closed
+  - add_followup
+  - update_followup
+  - delete_followup
+  - add_task
+  - update_task
+  - delete_task
+  - solved
+  - delete
+  - requester_user
+  - requester_group
+  - observer_user
+  - observer_group
+  - assign_user
+  - assign_group
+  - assign_supplier
+  - user_mention
+
+# ------------------------------------------------------- the services -----
+
+# The one list of the lab's hosts and services; tasks/services.yml turns it
+# into appliances, links, impact relations and the ticket rule below.
+glpi_services_file: "{{ role_path }}/../../../../glpi/services.json"
+# Where the role says it made an asset, so nobody mistakes it for the agent's.
+glpi_manual_comment: >-
+  Made by the glpi role from glpi/services.json: nothing inventories this asset, so it is
+  listed by hand. glpi/CLAUDE.md, "Services", says what happens if the agent reports it.
+
+# An alert ticket names its service on a line of its own, `Service: <name>`. The
+# name stops at a tag, an entity or the end of the line, whichever way GLPI stored
+# the text (plain, HTML, or HTML escaped), which is also why services.json names
+# may not contain < > & or a newline. GLPI appends the s and i flags, and the
+# appliance is found by that exact name.
+glpi_ticket_rule:
+  name: Service from the alert text
+  comment: Links the appliance named on a `Service:` line of a new ticket
+  is_active: true
+  match: AND
+  condition: 1
+  is_recursive: true
+  criteria:
+    - { criteria: content, condition: 6, pattern: '/(?:^|[>;])[ \t]*Service:[ \t]*([^<&\r\n]*[^<&\s])/m' }
+  actions:
+    - { action_type: regex_result, field: assign_appliance, value: "#0" }
