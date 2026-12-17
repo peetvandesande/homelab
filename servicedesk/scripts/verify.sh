@@ -16,13 +16,17 @@ URL="https://$HOST:9097"
 R="ssh -n -o BatchMode=yes root@$HOST"
 full=0; [[ ${1:-} == --full ]] && full=1
 
-call() { printf 'header = "Authorization: Bearer %s"\n' "$DESK_TOKEN" | curl -sS --cacert "$CA_ROOT" -K - --max-time 20 "$@" 2>/dev/null; }
 code() { printf 'header = "Authorization: Bearer %s"\n' "${2:-$DESK_TOKEN}" | curl -sS --cacert "$CA_ROOT" -K - -o /dev/null -w '%{http_code}' --max-time 10 "$1" 2>/dev/null; }
 # metric <name-with-labels>: its current value on lexie, 0 if the series does not exist yet
 metric() { $R "grep -F '$1 ' /var/lib/service-desk-metrics/service-desk.prom | cut -d' ' -f2" | head -1 | grep . || echo 0; }
 send() { # send <status> <fingerprint> <title> <host> <severity> [description]
-  printf '{"alerts":[{"status":"%s","fingerprint":"%s","labels":{"alertname":"%s","instance":"%s.home:9100","severity":"%s"},"annotations":{"summary":"Synthetic alert from servicedesk/scripts/verify.sh","description":"%s"}}]}' \
-    "$1" "$2" "$3" "$4" "$5" "${6:-synthetic}" | call -X POST -d @- "$URL/alert" >/dev/null
+  local body answer
+  body=$(printf '{"alerts":[{"status":"%s","fingerprint":"%s","labels":{"alertname":"%s","instance":"%s.home:9100","severity":"%s"},"annotations":{"summary":"Synthetic alert from servicedesk/scripts/verify.sh","description":"%s"}}]}' \
+    "$1" "$2" "$3" "$4" "$5" "${6:-synthetic}")
+  # The token goes in on stdin, so the body (nothing secret) is an argument.
+  answer=$(printf 'header = "Authorization: Bearer %s"\n' "$DESK_TOKEN" | curl -sS --cacert "$CA_ROOT" -K - \
+    -o /dev/null -w '%{http_code}' --max-time 20 -X POST -d "$body" "$URL/alert" 2>/dev/null)
+  [[ $answer == 202 ]] || { bad "the desk accepts alerts (202)" "$answer"; echo "== stopped: nothing below can pass"; exit 1; }
 }
 wait_for() { # wait_for <seconds> <command...>: poll until it succeeds
   local until=$((SECONDS + $1)); shift
@@ -83,7 +87,7 @@ if ((full)); then
   l3_before=$(metric 'service_desk_tickets_open{line="3"}')
   send firing "full$fp" "Service desk verify unmatched" lexie warning "Nothing is wrong: this is a synthetic alert."
   at3() { [[ $(metric 'service_desk_tickets_open{line="3"}') -gt $l3_before ]]; }
-  wait_for 900 at3 && pass "it reached line 3 (the owner was pushed once)" || bad "it reached line 3" "not within 15 minutes"
+  wait_for 900 at3 && pass "it reached line 3 (look at the phone: one push, linking to the ticket)" || bad "it reached line 3" "not within 15 minutes"
   send resolved "full$fp" "Service desk verify unmatched" lexie warning
   gone() { [[ $(metric 'service_desk_tickets_open{line="3"}') -le $l3_before ]]; }
   wait_for 120 gone && pass "its resolve solved the ticket on line 3" || warn "its resolve solved the ticket" "still open; solve it in GLPI"

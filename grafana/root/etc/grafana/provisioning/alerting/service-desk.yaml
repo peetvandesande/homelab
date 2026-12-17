@@ -1,0 +1,118 @@
+# The service desk on lexie (homelab/servicedesk), which turns every alert into a GLPI ticket. Managed from
+# homelab/grafana. These two go to the phone as ordinary alerts; the desk never sees them, since an alert
+# about the desk reaching the desk would only prove it was down.
+apiVersion: 1
+
+groups:
+  - orgId: 1
+    name: service-desk
+    folder: Homelab
+    interval: 1m
+    rules:
+      - uid: service-desk-down
+        title: "Service desk not working"
+        condition: B
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: "The service desk is not running or has stopped writing its metrics"
+          description: >-
+            Alerts are not becoming tickets, and nothing is moving up the lines. Grafana still pushes critical
+            alerts to the phone itself, but warnings reach it only as GLPI tickets. journalctl -u service-desk
+            on lexie says why; servicedesk/CLAUDE.md, Switching it off. NoData means node-exporter on lexie is
+            not publishing the desk's metrics at all.
+        noDataState: Alerting
+        execErrState: Alerting
+        isPaused: false
+        data:
+          - refId: A
+            relativeTimeRange:
+              from: 600
+              to: 0
+            datasourceUid: "@@PROM_DS_UID@@"
+            model:
+              editorMode: code
+              expr: >-
+                max((time() - service_desk_metrics_timestamp_seconds{job="node"} > bool 300)
+                or (1 - node_systemd_unit_state{job="node",name="service-desk.service",state="active"}))
+              instant: true
+              intervalMs: 1000
+              maxDataPoints: 43200
+              refId: A
+          - refId: B
+            relativeTimeRange:
+              from: 600
+              to: 0
+            datasourceUid: __expr__
+            model:
+              type: threshold
+              expression: A
+              refId: B
+              datasource:
+                type: __expr__
+                uid: __expr__
+              conditions:
+                - type: query
+                  operator:
+                    type: and
+                  query:
+                    params: [B]
+                  reducer:
+                    type: last
+                    params: []
+                  evaluator:
+                    type: gt
+                    params: [0]
+      - uid: service-desk-ai-failing
+        title: "Service desk AI is failing"
+        condition: B
+        for: 0s
+        labels:
+          severity: warning
+        annotations:
+          summary: "The first line's model has failed {{ $values.A }} calls in a row"
+          description: >-
+            Line 1 cannot triage, so tickets go straight to the responder or to the owner without it. A 429, a
+            spent workspace cap, a revoked key or a model that has moved; journalctl -u service-desk on lexie
+            names the cause. servicedesk/CLAUDE.md.
+        noDataState: OK
+        execErrState: Alerting
+        isPaused: false
+        data:
+          - refId: A
+            relativeTimeRange:
+              from: 600
+              to: 0
+            datasourceUid: "@@PROM_DS_UID@@"
+            model:
+              editorMode: code
+              expr: 'service_desk_l1_consecutive_failures'
+              instant: true
+              intervalMs: 1000
+              maxDataPoints: 43200
+              refId: A
+          - refId: B
+            relativeTimeRange:
+              from: 600
+              to: 0
+            datasourceUid: __expr__
+            model:
+              type: threshold
+              expression: A
+              refId: B
+              datasource:
+                type: __expr__
+                uid: __expr__
+              conditions:
+                - type: query
+                  operator:
+                    type: and
+                  query:
+                    params: [B]
+                  reducer:
+                    type: last
+                    params: []
+                  evaluator:
+                    type: gt
+                    params: [2]

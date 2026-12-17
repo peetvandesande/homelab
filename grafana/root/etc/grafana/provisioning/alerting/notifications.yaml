@@ -51,37 +51,29 @@ contactPoints:
           url: "@@HEALTHCHECKS_PING_URL@@"
           httpMethod: POST
 
-  # The alert responder on lexie (homelab/responder): an AI agent that
-  # investigates read-only and pushes its finding to the phone. TLS off the lab
-  # CA (an IP SAN, as with Home Assistant above) and a bearer token; @@RESPONDER_TOKEN@@ is substituted by
-  # scripts/deploy.sh from homelab-private. Which alerts it acts on is
-  # decided there, not here (responder/root/etc/responder/allowed-alerts).
+  # The service desk on lexie (homelab/servicedesk): every alert becomes a GLPI ticket,
+  # worked by exact rules, then AI, then the owner. It solves a ticket only on Grafana's
+  # resolve, so resolves are sent. TLS off the lab CA (an IP SAN, as with Home Assistant
+  # above) and a bearer token; @@DESK_TOKEN@@ is substituted by the grafana role.
   - orgId: 1
-    name: responder
+    name: service-desk
     receivers:
-      - uid: responder-webhook
+      - uid: service-desk-webhook
         type: webhook
-        disableResolveMessage: true
+        disableResolveMessage: false
         settings:
-          url: "https://192.168.8.24:9095/alert"
+          url: "https://192.168.8.24:9097/alert"
           httpMethod: POST
           authorization_scheme: Bearer
-          authorization_credentials: "@@RESPONDER_TOKEN@@"
+          authorization_credentials: "@@DESK_TOKEN@@"
 
-  # The runbook engine on lexie (homelab/runbooks): exact-match rules, with no LLM.
-  # TLS off the lab CA and a bearer token, like the responder above. Which alerts
-  # it acts on is decided there (runbooks/root/etc/runbook/rules.toml).
+# The desk calls the responder and the runbook engine itself, so Grafana no longer does.
+# Dropping a contact point from this file does not delete it.
+deleteContactPoints:
   - orgId: 1
-    name: runbook
-    receivers:
-      - uid: runbook-webhook
-        type: webhook
-        disableResolveMessage: true
-        settings:
-          url: "https://192.168.8.24:9096/alert"
-          httpMethod: POST
-          authorization_scheme: Bearer
-          authorization_credentials: "@@RUNBOOK_TOKEN@@"
+    uid: responder-webhook
+  - orgId: 1
+    uid: runbook-webhook
 
 policies:
   - orgId: 1
@@ -97,35 +89,39 @@ policies:
       # re-sent every 5 minutes for as long as it fires; the check on
       # Healthchecks.io expects one every 5 with 10 minutes' grace.
       - receiver: healthchecks
+        continue: true
         object_matchers:
           - [heartbeat, "=", "true"]
         group_wait: 0s
         group_interval: 1m
         repeat_interval: 5m
-      # A copy of every alert goes to the responder, then on to the routes
-      # below as before. After the heartbeat, which does not continue.
-      - receiver: responder
+      # And a copy to the service desk, which answers each one by checking in with Home
+      # Assistant. While that is fresh, Home Assistant leaves warnings to the desk. No
+      # continue: the heartbeat must reach nothing below.
+      - receiver: service-desk
+        object_matchers:
+          - [heartbeat, "=", "true"]
+        group_wait: 0s
+        group_interval: 1m
+        repeat_interval: 5m
+      # A copy of every alert goes to the service desk, then on to the routes below. It
+      # takes a firing alert not repeated for 9 hours as resolved, so keep the repeat well
+      # under that.
+      - receiver: service-desk
         continue: true
         object_matchers:
           - [alertname, "=~", ".+"]
         group_wait: 30s
-        repeat_interval: 12h
-      # A copy for the runbook engine too. continue, so it never takes an alert away
-      # from the routes below.
-      - receiver: runbook
-        continue: true
-        object_matchers:
-          - [alertname, "=~", ".+"]
-        group_wait: 30s
-        repeat_interval: 12h
+        group_interval: 1m
+        repeat_interval: 4h
       - receiver: home-assistant
         object_matchers:
           - [severity, "=", critical]
         group_wait: 10s
         repeat_interval: 4h
-      # Everything else. The responder route above matches every alert, so this
-      # policy's own receiver is never used: without this route, a warning the
-      # responder does not investigate reaches nobody.
+      # Everything else. The service desk route above matches every alert, so this policy's
+      # own receiver is never used, and without this route a warning would reach nobody if
+      # the desk were down. Home Assistant drops these while the desk is checking in.
       - receiver: home-assistant
         object_matchers:
           - [alertname, "=~", ".+"]
