@@ -28,7 +28,8 @@
     - { path: /opt/glpi, owner: root, group: root, mode: "0755" }
     # GLPI writes config_db.php and glpicrypt.key here at installation.
     - { path: /etc/glpi, owner: www-data, group: www-data, mode: "0750" }
-    # What the role generates: the database and automation passwords.
+    # What the role generates: the passwords, the OAuth clients' secrets and
+    # the file the service desk's callers read.
     - { path: /etc/glpi-homelab, owner: root, group: root, mode: "0700" }
     - { path: /var/lib/glpi, owner: www-data, group: www-data, mode: "0750" }
     - { path: /var/lib/glpi/files, owner: www-data, group: www-data, mode: "0750" }
@@ -109,6 +110,15 @@
   loop: [fpm, cli]
   notify: Restart php-fpm
 
+# The one program the role needs GLPI's own code for: see its header.
+- name: Install the program that ensures what the API cannot
+  ansible.builtin.copy:
+    src: "{{ glpi_source }}/opt/glpi/ensure.php"
+    dest: /opt/glpi/ensure.php
+    owner: root
+    group: root
+    mode: "0644"
+
 # -------------------------------------------------------- the database -----
 
 - name: Keep MariaDB enabled and running
@@ -122,12 +132,12 @@
   ansible.builtin.shell:
     cmd: umask 077; openssl rand -hex 24 > /etc/glpi-homelab/{{ item }}
     creates: "/etc/glpi-homelab/{{ item }}"
-  loop: [db-password, automation-password]
+  loop: [db-password, automation-password, service-desk-password]
 
 - name: Read them
   ansible.builtin.slurp:
     src: "/etc/glpi-homelab/{{ item }}"
-  loop: [db-password, automation-password]
+  loop: [db-password, automation-password, service-desk-password]
   register: glpi_generated
   no_log: true
 
@@ -135,6 +145,7 @@
   ansible.builtin.set_fact:
     glpi_db_password: "{{ glpi_generated.results[0].content | b64decode | trim }}"
     glpi_automation_password: "{{ glpi_generated.results[1].content | b64decode | trim }}"
+    glpi_service_password: "{{ glpi_generated.results[2].content | b64decode | trim }}"
   no_log: true
 
 # Timezone data lets each user see dates in their own zone.
@@ -297,6 +308,29 @@
     enabled: true
     state: started
 
+# The service desk change adds accounts, an API and several kinds of object, so
+# the database is kept as it was before any of that. Named for the change, so
+# the file is made once and a later run does not overwrite what it saved.
+- name: Make the backup directory
+  ansible.builtin.file:
+    path: /var/backups/glpi
+    state: directory
+    owner: root
+    group: root
+    mode: "0700"
+
+# Written under another name and moved, so a dump that fails half-way leaves
+# nothing that `creates` would mistake for a good one.
+- name: Dump the database as it was before the service desk
+  ansible.builtin.shell:
+    cmd: |
+      set -eo pipefail
+      umask 077
+      mariadb-dump --single-transaction --routines glpi | gzip > {{ glpi_predump }}.tmp
+      mv {{ glpi_predump }}.tmp {{ glpi_predump }}
+    executable: /bin/bash
+    creates: "{{ glpi_predump }}"
+
 # ------------------------------------------------------------- accounts -----
 
 - name: Find which accounts exist and are active
@@ -316,12 +350,14 @@
 # to change in GLPI. The automation account's is generated once on the host and
 # never changes; it cannot be reset to itself on later runs either, as GLPI
 # refuses a password it has used recently.
-- name: Create the owner's and the automation accounts
+- name: Create the owner's, the automation and the service desk accounts
   ansible.builtin.command:
     argv: "{{ glpi_console + ['user:create', item.name, '--password=' ~ item.password] }}"
   loop:
     - { name: "{{ glpi_owner }}", password: "{{ glpi_admin_password }}" }
     - { name: "{{ glpi_automation_user }}", password: "{{ glpi_automation_password }}" }
+    # Its profile is made with the other service desk objects, further down.
+    - { name: "{{ glpi_service_user }}", password: "{{ glpi_service_password }}" }
   loop_control:
     label: "{{ item.name }}"
   when: item.name not in glpi_user_state
@@ -402,92 +438,25 @@
         group: root
         mode: "0600"
 
-- name: Read the inventory settings
+- name: Read the settings that are checked rather than hashed
   ansible.builtin.command:
-    argv: [mariadb, -N, glpi, -e, "SELECT CONCAT(name, '=', value) FROM glpi_configs WHERE context = 'inventory'"]
-  register: glpi_inventory_current
+    argv: [mariadb, -N, glpi, -e, "SELECT CONCAT(context, '/', name, '=', value) FROM glpi_configs WHERE context IN ('core', 'inventory')"]
+  register: glpi_checked_current
   changed_when: false
   check_mode: false
 
-- name: Apply the inventory settings
+- name: Correct the ones that differ
   ansible.builtin.command:
-    argv: "{{ glpi_console + ['config:set', '--context=inventory', item.key, item.value] }}"
-  loop: "{{ glpi_inventory_settings | dict2items }}"
+    argv: "{{ glpi_console + ['config:set', '--context=' ~ item.context, item.name, item.value] }}"
+  loop: "{{ glpi_checked_settings }}"
   loop_control:
-    label: "{{ item.key }}"
-  when: (item.key ~ '=' ~ item.value) not in glpi_inventory_current.stdout_lines
+    label: "{{ item.context }}/{{ item.name }}"
+  when: (item.context ~ '/' ~ item.name ~ '=' ~ item.value) not in glpi_checked_current.stdout_lines
   changed_when: true
 
-# Mail collectors have no console command, so this goes through GLPI's REST
-# API, which encrypts the password as the UI would. nginx admits the API from
-# this host alone; the certificate carries 127.0.0.1.
-- name: Apply the mail collector
-  when: glpi_collector_due
-  block:
-    - name: Open an API session
-      ansible.builtin.uri:
-        url: https://127.0.0.1/apirest.php/initSession
-        ca_path: /etc/homelab-tls/root_ca.crt
-        url_username: "{{ glpi_automation_user }}"
-        url_password: "{{ glpi_automation_password }}"
-        force_basic_auth: true
-      register: glpi_session
-      no_log: true
-
-    - name: Find the collector
-      ansible.builtin.uri:
-        url: https://127.0.0.1/apirest.php/MailCollector?range=0-99
-        ca_path: /etc/homelab-tls/root_ca.crt
-        headers:
-          Session-Token: "{{ glpi_session.json.session_token }}"
-        status_code: [200, 206]
-      register: glpi_collectors
-      no_log: true
-
-    - name: Update it
-      ansible.builtin.uri:
-        url: "https://127.0.0.1/apirest.php/MailCollector/{{ glpi_existing[0].id }}"
-        ca_path: /etc/homelab-tls/root_ca.crt
-        method: PUT
-        headers:
-          Session-Token: "{{ glpi_session.json.session_token }}"
-        body_format: json
-        body: {input: "{{ glpi_collector }}"}
-      vars:
-        glpi_existing: "{{ glpi_collectors.json | selectattr('name', 'equalto', glpi_collector.name) | list }}"
-      when: glpi_existing | length > 0
-      changed_when: true
-      no_log: true
-
-    - name: Create it
-      ansible.builtin.uri:
-        url: https://127.0.0.1/apirest.php/MailCollector
-        ca_path: /etc/homelab-tls/root_ca.crt
-        method: POST
-        headers:
-          Session-Token: "{{ glpi_session.json.session_token }}"
-        body_format: json
-        body: {input: "{{ glpi_collector }}"}
-        status_code: [201]
-      when: glpi_collectors.json | selectattr('name', 'equalto', glpi_collector.name) | list | length == 0
-      changed_when: true
-      no_log: true
-
-    - name: Close the session
-      ansible.builtin.uri:
-        url: https://127.0.0.1/apirest.php/killSession
-        ca_path: /etc/homelab-tls/root_ca.crt
-        headers:
-          Session-Token: "{{ glpi_session.json.session_token }}"
-      no_log: true
-
-    - name: Record it as applied
-      ansible.builtin.copy:
-        content: "{{ glpi_collector_hash }}\n"
-        dest: /etc/glpi-homelab/collector.sha256
-        owner: root
-        group: root
-        mode: "0600"
+# Everything that needs the API, or GLPI's own code to do what it cannot.
+- name: Set up the APIs, the mail collector and the service desk
+  ansible.builtin.include_tasks: api.yml
 
 # ------------------------------------------------------------- the end -----
 

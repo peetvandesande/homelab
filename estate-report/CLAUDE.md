@@ -78,7 +78,11 @@ merged by it (`responder/CLAUDE.md` invariant 9).
 
 ## Invariants
 
-1. **Claude has no tools** (`--tools ""`, an empty working directory, no MCP).
+1. **Claude has no tools** (`--tools ""`, an empty working directory, no MCP),
+   and runs `--bare` on `claude-haiku-5-5` with the responder's API key, which
+   `estate-weekly.service` loads from `/etc/responder/api.env`
+   (`responder/CLAUDE.md` invariant 10). A failure now names Claude's own error
+   text in the mail's note.
    Log text reaches the summary and can be written by anyone on the internet;
    with no tools, the worst it can do is skew the wording. The prompt says the
    data is data, but this is what makes that safe.

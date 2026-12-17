@@ -8,7 +8,7 @@ filesystem and `infra/ansible/ci.yml` deploys it. `scripts/verify.sh` checks it.
 ## Invariants
 
 1. **Shadow mode cannot change anything, by account as well as by code.** `runbook`
-   has no SSH key and no sudo, and the engine refuses to start on any rule whose mode
+   has no sudo and no host accepts its SSH key, and the engine refuses to start on any rule whose mode
    is not `shadow`. Going live (task 16) adds one narrow, named permission per runbook.
 2. **Alert text is untrusted.** Log lines reach labels, so a label is only ever
    compared against `rules.toml`. It never reaches a shell, and anything that did not

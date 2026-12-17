@@ -9,8 +9,10 @@ StartLimitBurst=12
 
 [Service]
 Type=oneshot
-# responder holds the Claude login, and nothing on the fleet lets it change anything.
+# responder can reach nothing that changes anything on the fleet; the API key
+# is root-only and systemd reads it before dropping to the account.
 User=responder
+EnvironmentFile=/etc/responder/api.env
 ExecStart=/usr/local/bin/estate-weekly
 Restart=on-failure
 RestartSec=30min
