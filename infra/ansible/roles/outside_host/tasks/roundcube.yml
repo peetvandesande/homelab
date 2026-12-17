@@ -1,6 +1,6 @@
 ---
 # Webmail on ruby: the Docker stack of the roundcube repository, behind ruby's
-# nginx. Files come from a checkout of it beside this one, so pull both first.
+# nginx. Files come from its main branch, fetched by stacks.yml.
 # The container submits to dummy0, because it cannot reach loopback.
 - name: Make Postfix wait for the addresses it binds
   ansible.builtin.copy:

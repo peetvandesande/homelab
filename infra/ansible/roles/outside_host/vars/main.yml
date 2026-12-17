@@ -28,9 +28,12 @@ outside_host_retired_tunnel_zones:
 outside_host_dkim_dir: /var/lib/rspamd/dkim
 outside_host_dkim_keys:
   - { domain: peetvandesande.com, selector: mail2026 }
-# Roundcube: the checkout its stack comes from, where it lives on ruby, and
-# whether the weekly update is on.
-outside_host_roundcube_repo: "{{ outside_host_repo }}/../roundcube"
+# Where the stacks' repositories are fetched, on the computer that runs the
+# playbook: main from Forgejo, at every run. Never edit there.
+outside_host_stacks_dir: "{{ lookup('ansible.builtin.env', 'HOME') }}/.cache/homelab/stacks"
+# Roundcube: the stack's repository, where it lives on ruby, and whether the
+# weekly update is on.
+outside_host_roundcube_repo: "{{ outside_host_stacks_dir }}/roundcube"
 outside_host_roundcube_dir: /opt/roundcube
 outside_host_roundcube_update: true
 # The install it replaced, removed wherever it is still found. Never the
@@ -43,13 +46,13 @@ outside_host_roundcube_retired:
   - /etc/systemd/system/roundcube-gc.timer
   - /etc/systemd/system/roundcube-gc.service
 # PostfixAdmin, likewise. The weekly update goes on once the move has settled.
-outside_host_postfixadmin_repo: "{{ outside_host_repo }}/../postfixadmin"
+outside_host_postfixadmin_repo: "{{ outside_host_stacks_dir }}/postfixadmin"
 outside_host_postfixadmin_dir: /opt/postfixadmin
 outside_host_postfixadmin_update: false
 # WordPress: the stack of the sogode-website repository, where it lives on ruby. The
 # project name stays wordpress-sogode, so its volumes (the live site) are the same.
 # The trees are copied whole and the rest of the directory is left as it is.
-outside_host_wordpress_repo: "{{ outside_host_repo }}/../sogode-website"
+outside_host_wordpress_repo: "{{ outside_host_stacks_dir }}/sogode-website"
 outside_host_wordpress_dir: /opt/wordpress-sogode
 outside_host_wordpress_trees: [nginx, php, theme/sogode, content, tools]
 # The booking calendar. Its secrets come from Bitwarden through this directory.

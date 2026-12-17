@@ -3,8 +3,8 @@
 Where ruby's mail domains, mailboxes and aliases are managed, at
 `https://ruby.peetvandesande.com/postfixadmin/`, from the home LAN and the VPN. It
 runs in Docker in `/opt/postfixadmin`. The stack is a repository of its own,
-`peet/postfixadmin` on Forgejo, checked out beside this one at
-`~/projects/postfixadmin`; what surrounds it on ruby is here.
+`peet/postfixadmin` on Forgejo; the playbook fetches its `main` branch itself, so no
+clone is needed. What surrounds it on ruby is here.
 
 | Part | Where |
 |---|---|
@@ -18,11 +18,12 @@ is putting the previous nginx site in place.
 
 ## Deploying
 
-Run by a person, as everything on ruby is. **Pull both repositories first**: the
-stack is copied from the checkout, not fetched by ruby.
+Run by a person, as everything on ruby is. The playbook fetches the stack
+repository's `main` from Forgejo itself, so a change deploys only once it is pushed to
+that `main`.
 
 ```sh
-git -C ~/projects/homelab pull && git -C ~/projects/postfixadmin pull
+git -C ~/projects/homelab pull
 cd ~/projects/homelab/infra/ansible
 ansible-playbook -i inventory/outside.yml outside.yml --ask-become-pass --limit ruby
 ```
