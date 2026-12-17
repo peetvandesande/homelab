@@ -132,11 +132,12 @@
   notify: Reload rspamd
 
 - name: Install rspamd's signing and sealing settings
-  ansible.builtin.copy:
-    src: "{{ outside_host_repo }}/wireguard/ruby/services/etc/rspamd/local.d/{{ item }}"
-    dest: "/etc/rspamd/local.d/{{ item }}"
-    owner: root
-    group: root
-    mode: "0644"
-  loop: [dkim_signing.conf, arc.conf]
-  notify: Reload rspamd
+  ansible.builtin.include_role:
+    name: install_files
+    apply:
+      notify: Reload rspamd
+  vars:
+    install_files_items:
+      - src: "{{ outside_host_repo }}/wireguard/ruby/services/etc/rspamd/local.d/dkim_signing.conf"
+        dest: /etc/rspamd/local.d/dkim_signing.conf
+      - { src: "{{ outside_host_repo }}/wireguard/ruby/services/etc/rspamd/local.d/arc.conf", dest: /etc/rspamd/local.d/arc.conf }

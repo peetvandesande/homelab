@@ -43,72 +43,40 @@
     group: docker
     mode: "0640"
 
-- name: Create the stack's directories
-  ansible.builtin.file:
-    path: "{{ outside_host_wordpress_dir }}/{{ item.path }}"
-    state: directory
-    owner: root
-    group: root
-    mode: "{{ item.mode }}"
-  loop:
-    - { path: backups, mode: "0700" }
-    - { path: nginx, mode: "0755" }
-    - { path: php, mode: "0755" }
-    - { path: theme, mode: "0755" }
-    - { path: theme/sogode, mode: "0755" }
-    - { path: content, mode: "0755" }
-    - { path: tools, mode: "0755" }
-  loop_control:
-    label: "{{ item.path }}"
-
-- name: Install the compose file and update.sh
-  ansible.builtin.copy:
-    src: "{{ outside_host_wordpress_repo }}/{{ item.path }}"
-    dest: "{{ outside_host_wordpress_dir }}/{{ item.path }}"
-    owner: root
-    group: root
-    mode: "{{ item.mode | default('0644') }}"
-  loop:
-    - { path: compose.yaml }
-    - { path: update.sh, mode: "0755" }
-  loop_control:
-    label: "{{ item.path }}"
+# The theme, the content and the tools are mounted as directories, so a change there
+# needs no new container. Readable by UIDs 33 and 101, which the containers run as.
+- name: Install the compose file, update.sh, the theme, the content and the tools
+  ansible.builtin.include_role:
+    name: install_files
+  vars:
+    install_files_items: >-
+      {{ [{'dest': outside_host_wordpress_dir ~ '/backups', 'state': 'directory', 'mode': '0700'},
+          {'dest': outside_host_wordpress_dir ~ '/theme', 'state': 'directory'},
+          {'src': outside_host_wordpress_repo ~ '/compose.yaml', 'dest': outside_host_wordpress_dir ~ '/compose.yaml'},
+          {'src': outside_host_wordpress_repo ~ '/update.sh', 'dest': outside_host_wordpress_dir ~ '/update.sh', 'mode': '0755'}]
+         + (outside_host_wordpress_repo | install_files_tree(outside_host_wordpress_dir, outside_host_wordpress_trees)) }}
 
 # nginx and PHP are mounted as single files, which are bound by inode: a change there
-# needs a new container, so the result is registered.
+# needs a new container.
 - name: Install nginx's and PHP's configuration
-  ansible.builtin.copy:
-    src: "{{ outside_host_wordpress_repo }}/{{ item }}/"
-    dest: "{{ outside_host_wordpress_dir }}/{{ item }}/"
-    owner: root
-    group: root
-    mode: "0644"
-    directory_mode: "0755"
-  loop: [nginx, php]
-  loop_control:
-    label: "{{ item }}"
-  register: outside_host_wordpress_mounts
+  ansible.builtin.include_role:
+    name: install_files
+  vars:
+    install_files_items: >-
+      {{ outside_host_wordpress_repo | install_files_tree(outside_host_wordpress_dir, outside_host_wordpress_mounted) }}
 
-# Mounted as directories, so a change here needs no new container. Readable by UIDs 33
-# and 101, which the containers run as.
-- name: Install the theme, the content and the tools
-  ansible.builtin.copy:
-    src: "{{ outside_host_wordpress_repo }}/{{ item }}/"
-    dest: "{{ outside_host_wordpress_dir }}/{{ item }}/"
-    owner: root
-    group: root
-    mode: "0644"
-    directory_mode: "0755"
-  loop: [theme/sogode, content, tools]
-  loop_control:
-    label: "{{ item }}"
+# Kept now, as the next include replaces the result.
+- name: Note whether a file the containers mount has changed
+  ansible.builtin.set_fact:
+    outside_host_wordpress_recreate: "{{ install_files_result is changed }}"
 
-# copy never deletes, so a file the repo has dropped would stay and still be served.
+# Nothing above deletes, so a file the repo has dropped would stay and still be served.
 - name: Work out the files the repo has
   ansible.builtin.set_fact:
     outside_host_wordpress_expected: >-
-      {{ lookup('ansible.builtin.pipe', 'cd ' ~ outside_host_wordpress_repo ~ ' && find ' ~ outside_host_wordpress_trees | join(' ') ~ ' -type f')
-         .splitlines() | map('regex_replace', '^', outside_host_wordpress_dir ~ '/') | list }}
+      {{ outside_host_wordpress_repo
+         | install_files_tree(outside_host_wordpress_dir, outside_host_wordpress_trees + outside_host_wordpress_mounted)
+         | selectattr('src', 'defined') | map(attribute='dest') | list }}
 
 # Refuses an empty list, which would delete every file below.
 - name: Refuse to tidy up against an empty list of the repo's files
@@ -118,21 +86,18 @@
 
 - name: Find the files on ruby under the trees the repo copies
   ansible.builtin.find:
-    paths: "{{ outside_host_wordpress_dir }}/{{ item }}"
+    paths: >-
+      {{ (outside_host_wordpress_trees + outside_host_wordpress_mounted)
+         | map('regex_replace', '^', outside_host_wordpress_dir ~ '/') | list }}
     recurse: true
     file_type: file
-  loop: "{{ outside_host_wordpress_trees }}"
-  loop_control:
-    label: "{{ item }}"
   register: outside_host_wordpress_found
 
 - name: Remove the files the repo no longer has
   ansible.builtin.file:
     path: "{{ item }}"
     state: absent
-  loop: >-
-    {{ outside_host_wordpress_found.results | map(attribute='files') | flatten
-       | map(attribute='path') | list | difference(outside_host_wordpress_expected) }}
+  loop: "{{ outside_host_wordpress_found.files | map(attribute='path') | list | difference(outside_host_wordpress_expected) }}"
   loop_control:
     label: "{{ item }}"
 
@@ -165,7 +130,7 @@
   ansible.builtin.command:
     argv: >-
       {{ ['docker', 'compose', '-f', 'compose.yaml', 'up', '-d', '--wait', '--wait-timeout', '300', '--remove-orphans']
-         + (['--force-recreate'] if outside_host_wordpress_mounts is changed else []) }}
+         + (['--force-recreate'] if outside_host_wordpress_recreate else []) }}
     chdir: "{{ outside_host_wordpress_dir }}"
   when: not ansible_check_mode
   register: outside_host_wordpress_up

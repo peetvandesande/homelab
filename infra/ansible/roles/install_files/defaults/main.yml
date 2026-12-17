@@ -1,0 +1,5 @@
+---
+# What to install: {src, dest} for a file, {dest, state: directory} for a directory,
+# and mode, owner and group where they are not 0644 (0755 for a directory) and root.
+# The filter install_files_tree makes such a list from whole directories.
+install_files_items: []

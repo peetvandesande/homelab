@@ -1,27 +1,20 @@
 ---
 # Postfix's services and fail2ban's jails on ruby. Roundcube needs both, so its tag
 # runs this too.
-# The container submits to dummy0, because it cannot reach loopback.
-- name: Make Postfix wait for the addresses it binds
-  ansible.builtin.copy:
-    src: "{{ outside_host_repo }}/wireguard/ruby/services/etc/systemd/system/postfix.service.d/local-deps.conf"
-    dest: /etc/systemd/system/postfix.service.d/local-deps.conf
-    owner: root
-    group: root
-    mode: "0644"
-  notify: Restart Postfix
-
-# Before master.cf, which names them: mail to GLPI's helpdesk address is taken
-# from the lab and the VPN only (homelab/glpi).
-- name: Install who may mail the helpdesk
-  ansible.builtin.copy:
-    src: "{{ outside_host_repo }}/glpi/ruby/etc/postfix/{{ item }}"
-    dest: "/etc/postfix/{{ item }}"
-    owner: root
-    group: root
-    mode: "0644"
-  loop: [helpdesk_clients.cidr, helpdesk_recipients]
-  notify: Restart Postfix
+# Before master.cf, which needs all three. The container submits to dummy0, because it
+# cannot reach loopback, so Postfix waits for that address. Mail to GLPI's helpdesk
+# address is taken from the lab and the VPN only (homelab/glpi).
+- name: Make Postfix wait for its addresses, and say who may mail the helpdesk
+  ansible.builtin.include_role:
+    name: install_files
+    apply:
+      notify: Restart Postfix
+  vars:
+    install_files_items:
+      - src: "{{ outside_host_repo }}/wireguard/ruby/services/etc/systemd/system/postfix.service.d/local-deps.conf"
+        dest: /etc/systemd/system/postfix.service.d/local-deps.conf
+      - { src: "{{ outside_host_repo }}/glpi/ruby/etc/postfix/helpdesk_clients.cidr", dest: /etc/postfix/helpdesk_clients.cidr }
+      - { src: "{{ outside_host_repo }}/glpi/ruby/etc/postfix/helpdesk_recipients", dest: /etc/postfix/helpdesk_recipients }
 
 - name: Install Postfix's services
   ansible.builtin.copy:

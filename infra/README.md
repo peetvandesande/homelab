@@ -309,6 +309,10 @@ ansible-playbook -i inventory/outside.yml outside.yml --ask-become-pass --check 
 ../../router/scripts/check.sh                                  # the live router against the settings the lab needs; read-only
 ```
 
+A role that installs more than a file or two includes `install_files`, which reads them
+all in one call and copies only what differs; a loop over `copy` costs two calls a file,
+about 1.5 s on ruby.
+
 `fleet.yml` is the baseline on every host, and a run on a healthy fleet changes
 nothing. For a new host: add it to `FLEET`, then run `enrol.yml` and `fleet.yml`
 limited to it, then `ca.yml` so its name becomes protected. A new host whose

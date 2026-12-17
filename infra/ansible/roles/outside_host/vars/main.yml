@@ -9,6 +9,13 @@ outside_host_vhosts:
   - { src: moby/ruby/etc/nginx/sites-available/ntfy.sogode.com, name: ntfy.sogode.com }
   - { src: glpi/ruby/etc/nginx/sites-available/itsm.sogode.com, name: itsm.sogode.com }
   - { src: cal/ruby/etc/nginx/sites-available/cal.sogode.com, name: cal.sogode.com }
+# The same list as the files to install.
+outside_host_site_files: >-
+  {%- set files = [] -%}
+  {%- for site in outside_host_vhosts -%}
+  {%- set _ = files.append({'src': outside_host_repo ~ '/' ~ site.src, 'dest': '/etc/nginx/sites-available/' ~ site.name}) -%}
+  {%- endfor -%}
+  {{ files }}
 # Zone files under wireguard/jennie/services/etc/bind/wireguard that this role
 # owns on both hosts: the public names VPN clients get the lab's answer for.
 outside_host_tunnel_zones:
@@ -45,7 +52,9 @@ outside_host_postfixadmin_update: false
 # The trees are copied whole and the rest of the directory is left as it is.
 outside_host_wordpress_repo: "{{ outside_host_stacks_dir }}/sogode-website"
 outside_host_wordpress_dir: /opt/wordpress-sogode
-outside_host_wordpress_trees: [nginx, php, theme/sogode, content, tools]
+outside_host_wordpress_trees: [theme/sogode, content, tools]
+# Copied whole too, but mounted file by file.
+outside_host_wordpress_mounted: [nginx, php]
 # The booking calendar. Its secrets come from Bitwarden through this directory.
 outside_host_cal_dir: /opt/cal
 outside_host_cal_image: "{{ (lookup('ansible.builtin.file', outside_host_repo ~ '/cal/ruby/opt/cal/compose.yaml') | from_yaml).services.web.image }}"

@@ -37,22 +37,18 @@
     - /var/lib/alloy
     - /var/lib/alloy/data
 
-- name: Create its drop-in directory
-  ansible.builtin.file:
-    path: /etc/systemd/system/alloy.service.d
-    state: directory
-    owner: root
-    group: root
-    mode: "0755"
-
-- name: Trust the lab root for Loki
-  ansible.builtin.copy:
-    src: "{{ outside_host_repo }}/ca/rootca/certs/root.crt"
-    dest: /etc/alloy/homelab-root-g2.crt
-    owner: root
-    group: root
-    mode: "0644"
-  notify: Restart Alloy
+- name: Install Alloy's settings, and the lab root it verifies Loki with
+  ansible.builtin.include_role:
+    name: install_files
+    apply:
+      notify: Restart Alloy
+  vars:
+    install_files_items:
+      - { dest: /etc/systemd/system/alloy.service.d, state: directory }
+      - { src: "{{ outside_host_repo }}/ca/rootca/certs/root.crt", dest: /etc/alloy/homelab-root-g2.crt }
+      - { src: "{{ outside_host_repo }}/alloy/outside/etc/default/alloy", dest: /etc/default/alloy }
+      - src: "{{ outside_host_repo }}/alloy/outside/etc/systemd/system/alloy.service.d/outside.conf"
+        dest: /etc/systemd/system/alloy.service.d/outside.conf
 
 - name: Label this host's logs
   vars:
@@ -65,18 +61,6 @@
     owner: root
     group: alloy
     mode: "0640"
-  notify: Restart Alloy
-
-- name: Install Alloy's settings
-  ansible.builtin.copy:
-    src: "{{ outside_host_repo }}/alloy/outside/{{ item }}"
-    dest: "/{{ item }}"
-    owner: root
-    group: root
-    mode: "0644"
-  loop:
-    - etc/default/alloy
-    - etc/systemd/system/alloy.service.d/outside.conf
   notify: Restart Alloy
 
 - name: Keep Alloy enabled and running

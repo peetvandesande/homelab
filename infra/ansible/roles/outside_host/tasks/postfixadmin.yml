@@ -2,37 +2,25 @@
 # PostfixAdmin on ruby: the Docker stack of the postfixadmin repository, behind
 # ruby's nginx and on ruby's own MariaDB. Files come from its main branch, fetched
 # by stacks.yml.
-- name: Create PostfixAdmin's directories
-  ansible.builtin.file:
-    path: "{{ outside_host_postfixadmin_dir }}/{{ item.path }}"
-    state: directory
-    owner: root
-    group: root
-    mode: "{{ item.mode }}"
-  loop:
-    - { path: "", mode: "0755" }
-    - { path: config, mode: "0755" }
-    - { path: apache, mode: "0755" }
-    - { path: backups, mode: "0700" }
-  loop_control:
-    label: "{{ item.path }}"
-
 - name: Install PostfixAdmin's stack
-  ansible.builtin.copy:
-    src: "{{ outside_host_postfixadmin_repo }}/{{ item.path }}"
-    dest: "{{ outside_host_postfixadmin_dir }}/{{ item.path }}"
-    owner: root
-    group: root
-    mode: "{{ item.mode | default('0644') }}"
-  loop:
-    - { path: compose.yaml }
-    - { path: config/config.local.php }
-    - { path: apache/proxy.conf }
-    - { path: update.sh, mode: "0755" }
-    - { path: schema.sh, mode: "0755" }
-  loop_control:
-    label: "{{ item.path }}"
-  register: outside_host_postfixadmin_files
+  ansible.builtin.include_role:
+    name: install_files
+  vars:
+    install_files_items:
+      - { dest: "{{ outside_host_postfixadmin_dir }}", state: directory }
+      - { dest: "{{ outside_host_postfixadmin_dir }}/config", state: directory }
+      - { dest: "{{ outside_host_postfixadmin_dir }}/apache", state: directory }
+      - { dest: "{{ outside_host_postfixadmin_dir }}/backups", state: directory, mode: "0700" }
+      - { src: "{{ outside_host_postfixadmin_repo }}/compose.yaml", dest: "{{ outside_host_postfixadmin_dir }}/compose.yaml" }
+      - { src: "{{ outside_host_postfixadmin_repo }}/config/config.local.php", dest: "{{ outside_host_postfixadmin_dir }}/config/config.local.php" }
+      - { src: "{{ outside_host_postfixadmin_repo }}/apache/proxy.conf", dest: "{{ outside_host_postfixadmin_dir }}/apache/proxy.conf" }
+      - { src: "{{ outside_host_postfixadmin_repo }}/update.sh", dest: "{{ outside_host_postfixadmin_dir }}/update.sh", mode: "0755" }
+      - { src: "{{ outside_host_postfixadmin_repo }}/schema.sh", dest: "{{ outside_host_postfixadmin_dir }}/schema.sh", mode: "0755" }
+
+# Kept now, as the next include replaces the result.
+- name: Note whether a file the containers mount has changed
+  ansible.builtin.set_fact:
+    outside_host_postfixadmin_recreate: "{{ install_files_result is changed }}"
 
 - name: Record which commit of PostfixAdmin's stack is deployed, for the action log
   ansible.builtin.copy:
@@ -94,7 +82,7 @@
   ansible.builtin.command:
     argv: >-
       {{ ['docker', 'compose', 'up', '-d', '--wait', '--wait-timeout', '300', '--remove-orphans']
-         + (['--force-recreate'] if outside_host_postfixadmin_files is changed else []) }}
+         + (['--force-recreate'] if outside_host_postfixadmin_recreate else []) }}
     chdir: "{{ outside_host_postfixadmin_dir }}"
   when: not ansible_check_mode
   register: outside_host_postfixadmin_up
@@ -127,15 +115,14 @@
   loop: "{{ outside_host_postfixadmin_old.files | map(attribute='path') | list }}"
 
 - name: Install PostfixAdmin's weekly update
-  ansible.builtin.copy:
-    src: "{{ outside_host_repo }}/postfixadmin/ruby/etc/systemd/system/{{ item }}"
-    dest: "/etc/systemd/system/{{ item }}"
-    owner: root
-    group: root
-    mode: "0644"
-  loop:
-    - postfixadmin-update.service
-    - postfixadmin-update.timer
+  ansible.builtin.include_role:
+    name: install_files
+  vars:
+    install_files_items:
+      - src: "{{ outside_host_repo }}/postfixadmin/ruby/etc/systemd/system/postfixadmin-update.service"
+        dest: /etc/systemd/system/postfixadmin-update.service
+      - src: "{{ outside_host_repo }}/postfixadmin/ruby/etc/systemd/system/postfixadmin-update.timer"
+        dest: /etc/systemd/system/postfixadmin-update.timer
 
 - name: Turn PostfixAdmin's weekly update on or off
   ansible.builtin.systemd_service:
