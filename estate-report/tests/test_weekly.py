@@ -59,8 +59,8 @@ class Verdict(unittest.TestCase):
     def test_the_subject_counts_what_is_under_investigation(self):
         weekly.issue("a")
         weekly.issue("b")
-        weekly.issues[0]["status"] = "runbook x; under investigation"
-        self.assertEqual(weekly.verdict_line(None), "needs attention (2, 1 under investigation)")
+        weekly.issues[0]["status"] = "with the service desk"
+        self.assertEqual(weekly.verdict_line(None), "needs attention (2, 1 with the service desk)")
 
     def test_claude_can_only_add_concern(self):
         self.assertEqual(weekly.verdict_line("needs attention"), "needs attention (Claude)")
@@ -79,12 +79,8 @@ class Schedule(unittest.TestCase):
 class FollowUp(unittest.TestCase):
     def setUp(self):
         self.dir = tempfile.TemporaryDirectory()
-        rules = os.path.join(self.dir.name, "rules.toml")
-        with open(rules, "w") as f:
-            f.write('[[rule]]\nname = "free-disk"\nalert = "Root filesystem nearly full"\n')
         self.saved = dict(weekly.CONF)
-        weekly.CONF.update(RUNBOOK_RULES=rules, STATE=os.path.join(self.dir.name, "s", "state.json"),
-                           RESPONDER_URL="responder", RUNBOOK_URL="runbook")
+        weekly.CONF.update(STATE=os.path.join(self.dir.name, "s", "state.json"), DESK_URL="desk")
         self.posted = []
         self.real = weekly.post_alert
         self.reply = 1
@@ -121,53 +117,51 @@ class FollowUp(unittest.TestCase):
 
     def test_at_most_three_are_investigated_in_order(self):
         items = weekly.follow_up(self.items("a", "b", "c", "d"), now=1000)
-        self.assertEqual([i["status"] for i in items][:3], ["under investigation"] * 3)
+        self.assertEqual([i["status"] for i in items][:3], ["with the service desk"] * 3)
         self.assertTrue(items[3]["status"].startswith("open – over"))
         self.assertEqual([a["annotations"]["summary"] for _, a in self.posted], ["- a", "- b", "- c"])
 
     def test_one_section_is_one_investigation(self):
         items = weekly.follow_up(self.items("n8n down", "probe n8n failing", section="hosts"), now=1000)
-        self.assertEqual([i["status"] for i in items], ["under investigation (with 1 more from hosts)"] * 2)
+        self.assertEqual([i["status"] for i in items], ["with the service desk (with 1 more from hosts)"] * 2)
         (_, alert), = self.posted
         self.assertEqual(alert["annotations"]["summary"], "- n8n down\n- probe n8n failing")
         self.assertEqual(alert["labels"]["key"], "hosts: n8n down and 1 more")
 
-    def test_a_runbook_match_goes_to_the_engine_and_is_investigated_too(self):
-        (i,) = weekly.follow_up(self.items("moby: root filesystem 91% full",
-                                           alert="Root filesystem nearly full",
+    def test_each_group_goes_to_the_desk_as_a_weekly_report_alert(self):
+        (i,) = weekly.follow_up(self.items("moby: root filesystem 91% full", alert="Root filesystem nearly full",
                                            labels={"instance": "moby.home:9100"}), now=1000)
-        self.assertEqual(i["status"], "runbook free-disk; under investigation")
-        url, alert = self.posted[0]
-        self.assertEqual((url, alert["labels"]["alertname"], alert["labels"]["instance"]),
-                         ("runbook", "Root filesystem nearly full", "moby.home:9100"))
-        self.assertEqual(self.posted[1][1]["labels"], {"alertname": "Weekly report", "key": f"s0: {i['key']}"})
+        self.assertEqual(i["status"], "with the service desk")
+        (url, alert), = self.posted
+        self.assertEqual(url, "desk")
+        self.assertEqual(alert["labels"], {"alertname": "Weekly report", "key": f"s0: {i['key']}", "severity": "warning"})
 
     def test_one_sent_recently_is_not_sent_again(self):
         weekly.follow_up(self.items("a"), now=1000)
         (i,) = weekly.follow_up(self.items("a"), now=1000 + 3600)
-        self.assertTrue(i["status"].startswith("under investigation since"))
+        self.assertTrue(i["status"].startswith("with the service desk since"))
         (i,) = weekly.follow_up(self.items("a"), now=1000 + 86400)
-        self.assertTrue(i["status"].startswith("investigated "))
+        self.assertTrue(i["status"].startswith("sent to the service desk "))
         (i,) = weekly.follow_up(self.items("a"), now=1000 + 7 * 86400)
-        self.assertEqual(i["status"], "under investigation")
+        self.assertEqual(i["status"], "with the service desk")
         self.assertEqual(len(self.posted), 2)
 
     def test_a_declined_or_unreachable_responder_leaves_it_open(self):
         self.reply = 0
         (i,) = weekly.follow_up(self.items("a"), now=1000)
-        self.assertEqual(i["status"], "open – the responder did not take it")
+        self.assertEqual(i["status"], "open – the service desk did not take it")
         self.reply = None
         (i,) = weekly.follow_up(self.items("a"), now=1000)
-        self.assertTrue(i["status"].startswith("open – the responder was not reached"))
+        self.assertTrue(i["status"].startswith("open – the service desk was not reached"))
 
     def test_a_shared_status_is_written_once(self):
         items = weekly.follow_up(self.items("a", "b", section="hosts") + [], now=1000)
         self.assertEqual(weekly.issue_lines(items),
-                         ["  ✗ a", "  ✗ b", "      → under investigation (with 1 more from hosts)"])
+                         ["  ✗ a", "  ✗ b", "      → with the service desk (with 1 more from hosts)"])
 
     def test_a_dry_run_sends_nothing_and_remembers_nothing(self):
         (i,) = weekly.follow_up(self.items("a"), now=1000, send=False)
-        self.assertEqual(i["status"], "open – would be investigated")
+        self.assertEqual(i["status"], "open – would go to the service desk")
         self.assertEqual(self.posted, [])
         self.assertFalse(os.path.exists(weekly.CONF["STATE"]))
 

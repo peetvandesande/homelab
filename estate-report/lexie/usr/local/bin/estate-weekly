@@ -13,10 +13,10 @@ issue. Claude then reads a summary of them, never addresses, client IPs or
 message details, and writes the interpretation at the top. It has no tools. If
 it cannot be reached the report still goes, with the issues and a note.
 
-"Needs attention" is followed up before the mail goes (follow_up): an issue that
-matches a runbook rule goes to the runbook engine, and up to INVESTIGATE_MAX go
-to the responder, which investigates read-only and reports as it does for
-alerts. The mail gives each issue its status and does not wait for the results.
+"Needs attention" is followed up before the mail goes (follow_up): up to
+INVESTIGATE_MAX groups go to the service desk, which opens a ticket for each and
+works it through its three lines (the runbook engine, the responder, the owner).
+The mail gives each issue its status and does not wait for the results.
 
   estate-weekly                 mail the report for the week that just ended
   estate-weekly --stdout        print it instead, and follow nothing up
@@ -37,7 +37,6 @@ import subprocess
 import sys
 import tempfile
 import time
-import tomllib
 import urllib.parse
 import urllib.request
 from email.message import EmailMessage
@@ -67,14 +66,11 @@ CONF = {
     # Hosts off by choice most of the time: shown, never an issue. hermes runs
     # only while a lab needs it.
     "IGNORE_HOSTS": "hermes",
-    # The follow-up. Both receivers bind lexie's LAN address only, and lexie's
-    # own name resolves to loopback on lexie, so they are reached by address;
-    # their certificates carry it as an IP SAN.
-    "RESPONDER_URL": "https://192.168.8.24:9095/alert",
-    "RESPONDER_TOKEN": "",
-    "RUNBOOK_URL": "https://192.168.8.24:9096/alert",
-    "RUNBOOK_TOKEN": "",
-    "RUNBOOK_RULES": "/etc/runbook/rules.toml",
+    # The follow-up. The service desk binds lexie's LAN address only, and lexie's
+    # own name resolves to loopback on lexie, so it is reached by address; its
+    # certificate carries it as an IP SAN.
+    "DESK_URL": "https://192.168.8.24:9097/alert",
+    "DESK_TOKEN": "",
     "STATE": "/var/lib/responder/estate-report/follow-up.json",
 }
 # report.env, then the responder's own settings for its token: the report runs
@@ -84,7 +80,7 @@ ENV_FILES = [os.environ.get("ESTATE_REPORT_ENV", "/etc/estate-report/report.env"
 
 INVESTIGATE_MAX = 3      # investigations per report, one per section, in report order
 REPEAT_SECONDS = 6 * 86400   # an issue sent this recently is not sent again
-INVESTIGATION = "Weekly report"   # the alert name the responder knows them by
+INVESTIGATION = "Weekly report"   # the alert name the service desk knows them by
 
 issues = []    # {"text", "key", "section", "alert", "labels", "status"}
 section = ""   # the section being built, which groups issues for investigation
@@ -825,8 +821,8 @@ def interpret(period):
 def verdict_line(claude_verdict, items=None):
     """The subject's verdict. The checks decide; Claude can only add concern."""
     items = issues if items is None else items
-    busy = sum("under investigation" in i["status"] for i in items)
-    extra = f", {busy} under investigation" if busy else ""
+    busy = sum(i["status"].startswith(("with the service desk", "sent to the service desk")) for i in items)
+    extra = f", {busy} with the service desk" if busy else ""
     if issues:
         return f"needs attention ({len(issues)}{extra})"
     if claude_verdict == "needs attention":
@@ -851,18 +847,9 @@ def fingerprint(key):
     return hashlib.sha256(key.encode()).hexdigest()[:16]
 
 
-def runbook_rules(path):
-    """{alert title: rule name} for the runbook engine's rules, or {} without them."""
-    try:
-        with open(path, "rb") as f:
-            return {r["alert"]: r["name"] for r in tomllib.load(f).get("rule", [])}
-    except (OSError, ValueError, KeyError):
-        return {}
-
-
 def post_alert(url, token, alert):
-    """One firing alert, in the Grafana webhook shape both receivers take.
-    Returns how many they queued."""
+    """One firing alert, in the Grafana webhook shape the service desk takes.
+    Returns how many it took."""
     body = json.dumps({"alerts": [dict(alert, status="firing")]}).encode()
     reply = get_json(url, data=body, timeout=30, headers={
         "Authorization": f"Bearer {token}", "Content-Type": "application/json"})
@@ -887,46 +874,33 @@ def save_state(path, state):
 def follow_up(items, now, send=True):
     """Give every item a status, and act on it unless send is False.
 
-    A runbook match goes to the runbook engine, which in shadow mode only
-    records what it would run, so the item is investigated as well. Then the
-    items are grouped by section, so that symptoms of one cause (a stack down:
-    its scrape jobs, its probes) are investigated together, and up to
-    INVESTIGATE_MAX groups go to the responder, one investigation each. An item
-    sent within REPEAT_SECONDS is not sent again, so a resend after a failed
-    mail does not start a second investigation."""
-    rules = runbook_rules(CONF["RUNBOOK_RULES"])
+    The items are grouped by section, so that symptoms of one cause (a stack
+    down: its scrape jobs, its probes) are one ticket, and up to INVESTIGATE_MAX
+    groups go to the service desk, which finds a runbook for them, asks the
+    responder, or hands them to the owner. An item sent within REPEAT_SECONDS is
+    not sent again, so a resend after a failed mail does not open a second
+    ticket."""
     state = load_state(CONF["STATE"])
     state = {k: v for k, v in state.items() if now - v < 30 * 86400}
-    notes, groups = {}, {}
+    groups = {}
     for i in items:
-        notes[id(i)] = []
-        rule = rules.get(i.get("alert") or "")
-        if rule:
-            labels = dict(i["labels"], alertname=i["alert"])
-            try:
-                if send:
-                    post_alert(CONF["RUNBOOK_URL"], CONF["RUNBOOK_TOKEN"],
-                               {"labels": labels, "fingerprint": fingerprint(i["key"])})
-                notes[id(i)].append(f"runbook {rule}")
-            except Exception as e:
-                notes[id(i)].append(f"runbook {rule} not reached ({type(e).__name__})")
         last = state.get(i["key"])
         if last and now - last < REPEAT_SECONDS:
             when = dt.datetime.fromtimestamp(last, ZoneInfo(CONF["REPORT_TZ"])).strftime("%a %-d %b %H:%M")
-            i["status"] = (f"under investigation since {when}" if now - last < 12 * 3600
-                           else f"investigated {when}")
+            i["status"] = (f"with the service desk since {when}" if now - last < 12 * 3600
+                           else f"sent to the service desk {when}")
         else:
             groups.setdefault(i.get("section") or "other", []).append(i)
     for n_group, (name, group) in enumerate(groups.items()):
         key = f"{name}: {group[0]['key']}" + (f" and {len(group) - 1} more" if len(group) > 1 else "")
         together = f" (with {len(group) - 1} more from {name})" if len(group) > 1 else ""
         if n_group >= INVESTIGATE_MAX:
-            status = f"open – over this report's {INVESTIGATE_MAX} investigations"
+            status = f"open – over this report's {INVESTIGATE_MAX} tickets"
         elif not send:
-            status = "open – would be investigated" + together
+            status = "open – would go to the service desk" + together
         else:
             alert = {
-                "labels": {"alertname": INVESTIGATION, "key": key},
+                "labels": {"alertname": INVESTIGATION, "key": key, "severity": "warning"},
                 "annotations": {
                     "summary": "\n".join(f"- {i['text']}" for i in group),
                     "description": "Raised by the weekly estate report, not by a Grafana rule: "
@@ -936,17 +910,15 @@ def follow_up(items, now, send=True):
                 "fingerprint": fingerprint("|".join(i["key"] for i in group)),
             }
             try:
-                if post_alert(CONF["RESPONDER_URL"], CONF["RESPONDER_TOKEN"], alert):
-                    status = "under investigation" + together
+                if post_alert(CONF["DESK_URL"], CONF["DESK_TOKEN"], alert):
+                    status = "with the service desk" + together
                     state.update({i["key"]: now for i in group})
                 else:
-                    status = "open – the responder did not take it"
+                    status = "open – the service desk did not take it"
             except Exception as e:
-                status = f"open – the responder was not reached ({type(e).__name__})"
+                status = f"open – the service desk was not reached ({type(e).__name__})"
         for i in group:
             i["status"] = status
-    for i in items:
-        i["status"] = "; ".join(notes[id(i)] + [i["status"]])
     if send:
         save_state(CONF["STATE"], state)
     return items
@@ -1026,8 +998,8 @@ def main():
     if len(items) > len(issues):
         head += ["", "CLAUDE'S CONCERN", f"  {items[-1]['status']}"]
     if items:
-        head += ["", "Investigations end on the phone as `Responder: Weekly report`, "
-                 "and are kept on lexie (responder/scripts/reports.sh)."]
+        head += ["", "Each one is a ticket in GLPI (itsm.sogode.com); anything the service desk "
+                 "cannot settle reaches the phone as a 🔧 ticket."]
     text = "\n".join(head + ["", "", "THE FIGURES", "", ""] + body).rstrip() + "\n"
     subject = f"Estate weekly: {verdict} – {period}"
     if args.stdout:

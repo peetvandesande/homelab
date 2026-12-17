@@ -1,7 +1,7 @@
 ---
-# The two Actions runners, the alert responder, the GitHub alerts poller and the
-# visitor count. Always run by a person: this restarts the runners, so it must not
-# run from a job on one of them. Forgejo must be up, since each runner registers
+# The two Actions runners, the alert responder, the runbook engine, the service desk, the
+# GitHub alerts poller and the visitor count. Always run by a person: this restarts the runners,
+# so it must not run from a job on one of them. Forgejo must be up, since each runner registers
 # with it. From infra/ansible:
 #
 #   ansible-playbook ci.yml --check --diff
@@ -13,6 +13,7 @@
   roles:
     - responder
     - runbook
+    - servicedesk
     - estate_report
     - github_alerts
     - web_visits

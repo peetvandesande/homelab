@@ -1,0 +1,36 @@
+[Unit]
+Description=Service desk (Grafana alerts -> GLPI tickets, worked through three lines)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=service-desk
+Group=service-desk
+# Reads the host key, which is root:tlscert 0640.
+SupplementaryGroups=tlscert
+# DESK_TOKEN, the model key, the peers' tokens and the Home Assistant webhook: root-only,
+# read by systemd before it drops to the account.
+EnvironmentFile=/etc/service-desk/service-desk.env
+# GLPI's login reaches the program as a credential, not a file the account can open.
+LoadCredential=glpi.json:/etc/service-desk/glpi.json
+# In an LXC with ifupdown network-online.target comes before eth0 has its address, and this
+# binds to it. "+" runs outside the sandbox below, which blocks the netlink socket "ip" needs.
+ExecStartPre=+/bin/sh -c 'n=0; while [ $n -lt 120 ]; do ip -4 addr show dev eth0 | grep -q "inet 192.168.8.24/" && exit 0; n=$((n+1)); sleep 0.5; done; echo "192.168.8.24 never appeared on eth0" >&2; exit 1'
+ExecStart=/usr/local/bin/service-desk
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+# Its database, and the metrics node-exporter reads through a link in its textfile directory.
+ReadWritePaths=/var/lib/service-desk /var/lib/service-desk-metrics
+# HTTPS in and out and nothing privileged: it has no SSH key and no sudo.
+CapabilityBoundingSet=
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+LockPersonality=yes
+
+[Install]
+WantedBy=multi-user.target

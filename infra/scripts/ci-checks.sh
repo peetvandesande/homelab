@@ -41,6 +41,7 @@ sys.exit(bad)'
 runbook_tests() { python3 -m unittest discover -s runbooks/tests -q; }
 offsite_tests() { python3 -m unittest discover -s offsite/tests -q; }
 report_tests() { python3 -m unittest discover -s estate-report/tests -q; }
+servicedesk_tests() { python3 -m unittest discover -s servicedesk/tests -q; }
 responder_tests() { python3 -m unittest discover -s responder/tests -q; }
 reboot_tests() { python3 -m unittest discover -s apt/tests -q; }
 glpi_agent_tests() { python3 -m unittest discover -s glpi-agent/tests -q; }
@@ -59,6 +60,7 @@ step "the runbook engine's tests pass" runbook_tests
 step "the off-site script's tests pass" offsite_tests
 step "the weekly report's tests pass" report_tests
 step "the responder's tests pass" responder_tests
+step "the service desk's tests pass" servicedesk_tests
 step "the security reboot's tests pass" reboot_tests
 step "the GitHub alerts poller's tests pass" github_alerts_tests
 step "the visitor count's tests pass" web_visits_tests
