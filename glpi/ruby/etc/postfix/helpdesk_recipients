@@ -1,4 +1,4 @@
 # Refused from any client not in helpdesk_clients.cidr. Mail to it opens a ticket
 # that AI reads, so nobody on the internet may write one. Read as texthash, so it
 # needs no postmap.
-helpdesk@itsm.sogode.com    REJECT This address accept on whitelist basis only.
+helpdesk@itsm.sogode.com    REJECT This address accepts on whitelist basis only.
