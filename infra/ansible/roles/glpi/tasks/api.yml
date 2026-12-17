@@ -166,7 +166,9 @@
       ansible.builtin.include_tasks: hl-ensure.yml
       vars:
         glpi_hl_path: /Dropdowns/ITILCategory
-        glpi_hl_items: "{{ glpi_change_categories | map('combine', glpi_change_visibility) | map('combine', {'parent': {'id': glpi_change_parent_id | int}}) | list }}"
+        glpi_hl_items: >-
+          {{ glpi_change_categories | map('combine', glpi_change_visibility)
+             | map('combine', {'parent': {'id': glpi_change_parent_id | int}}) | list }}
 
     # Kept apart from glpi_category_ids, which the tickets' categories are read from.
     - name: Keep its id

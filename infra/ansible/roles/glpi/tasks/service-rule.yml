@@ -3,7 +3,7 @@
 # through rule-parts.yml. Included from services.yml once per entry of
 # glpi_service_rules, with glpi_rule set.
 
-- name: "Make the {{ glpi_rule.collection | lower }} rule"
+- name: "Make the service rule for {{ glpi_rule.collection }}"
   ansible.builtin.include_tasks: hl-ensure.yml
   vars:
     glpi_hl_path: "/Rule/Collection/{{ glpi_rule.collection }}/Rule"
