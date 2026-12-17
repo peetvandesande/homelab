@@ -6,6 +6,10 @@
   check_mode: false
   failed_when: ('inet ' ~ outside_addr ~ '/') not in outside_host_dummy.stdout
 
+- name: Fetch the stacks ruby runs
+  ansible.builtin.include_tasks: stacks.yml
+  when: inventory_hostname == 'ruby'
+
 - name: Set up the blackbox exporter
   ansible.builtin.import_tasks: blackbox.yml
 

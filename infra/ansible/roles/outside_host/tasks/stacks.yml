@@ -1,0 +1,29 @@
+---
+# The stacks ruby runs come from their repositories on Forgejo, fetched here on the
+# computer that runs the playbook, with the person's own SSH key, the one they pull
+# homelab with. It runs before anything on ruby changes, so a failed fetch stops the
+# run early. Nothing is fetched by ruby, and nothing here runs on ruby.
+- name: Make the stacks' directory
+  ansible.builtin.file:
+    path: "{{ outside_host_stacks_dir }}"
+    state: directory
+    mode: "0700"
+  delegate_to: localhost
+  become: false
+  check_mode: false
+  changed_when: false
+
+- name: Fetch the stacks' main branches
+  ansible.builtin.git:
+    repo: "ssh://git@git.sogode.com/peet/{{ item }}.git"
+    dest: "{{ outside_host_stacks_dir }}/{{ item }}"
+    version: main
+    force: true
+  loop:
+    - roundcube
+    - postfixadmin
+    - sogode-website
+  delegate_to: localhost
+  become: false
+  check_mode: false
+  changed_when: false

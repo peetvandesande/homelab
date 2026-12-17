@@ -1,7 +1,7 @@
 ---
 # PostfixAdmin on ruby: the Docker stack of the postfixadmin repository, behind
-# ruby's nginx and on ruby's own MariaDB. Files come from a checkout of it beside
-# this one, so pull both first.
+# ruby's nginx and on ruby's own MariaDB. Files come from its main branch, fetched
+# by stacks.yml.
 - name: Create PostfixAdmin's directories
   ansible.builtin.file:
     path: "{{ outside_host_postfixadmin_dir }}/{{ item.path }}"

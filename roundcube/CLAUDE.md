@@ -2,8 +2,8 @@
 
 Webmail at `https://mail.peetvandesande.com/`, on ruby, for the mailboxes ruby
 holds. Roundcube and its MariaDB run in Docker in `/opt/roundcube`. The stack is a
-repository of its own, `peet/roundcube` on Forgejo, checked out beside this one
-at `~/projects/roundcube`; what surrounds it on ruby is here.
+repository of its own, `peet/roundcube` on Forgejo; the playbook fetches its `main`
+branch itself, so no clone is needed. What surrounds it on ruby is here.
 
 | Part | Where |
 |---|---|
@@ -19,11 +19,12 @@ Dovecot and PostfixAdmin use ruby's own MariaDB, not this one.
 
 ## Deploying
 
-Run by a person, as everything on ruby is. **Pull both repositories first**: the
-stack is copied from the checkout, not fetched by ruby.
+Run by a person, as everything on ruby is. The playbook fetches the stack
+repository's `main` from Forgejo itself, so a change deploys only once it is pushed to
+that `main`.
 
 ```sh
-git -C ~/projects/homelab pull && git -C ~/projects/roundcube pull
+git -C ~/projects/homelab pull
 cd ~/projects/homelab/infra/ansible
 ansible-playbook -i inventory/outside.yml outside.yml --ask-become-pass --limit ruby
 ```
