@@ -192,6 +192,13 @@ class Prom:
                        data=urllib.parse.urlencode(params).encode())
         return [(x["metric"], float(x["value"][1])) for x in res["data"]["result"]]
 
+    def samples(self, expr, at):
+        """[(metric, [(epoch, value)])] for a range selector ending at `at`: raw samples."""
+        res = get_json(f"{self.url}/api/v1/query",
+                       data=urllib.parse.urlencode({"query": expr, "time": at}).encode())
+        return [(x["metric"], [(float(t), float(v)) for t, v in x["values"]])
+                for x in res["data"]["result"]]
+
 
 def loki_lines(selector, since, until, page=5000):
     """(epoch, labels, line) for a stream selector, oldest first, paged forwards."""
@@ -385,7 +392,139 @@ def over_schedule(hours, scheduled):
     return hours > scheduled + float(CONF["SCHEDULE_SLACK_HOURS"])
 
 
-def lab_section(prom, window):
+# ---------------------------------------------------------------- planned patching
+
+PATCH_ACTIONS = ("patch:security", "reboot:security")   # reboot:security is the older name
+PATCH_CAP = 30 * 60   # a window excuses at most this long, however long it really took
+# The OVH servers' node names in older action-log entries. The report cannot read
+# glpi/services.json (inventory_name) on lexie, so they are a constant here.
+VPS_NAMES = {"vps-5ca50660": "ruby", "vps-25b6f22d": "jennie"}
+# Probes of a service that runs on one host only, by their service label. n8n and
+# git reach their origins through ruby, so a moby or forgejo window does not excuse
+# them: they stay unplanned until their probes name the origin.
+SERVICE_HOSTS = {"glpi": "glpi", "roundcube": "ruby", "postfixadmin": "ruby"}
+OUTCOMES = ("succeeded", "failed", "refused", "shadow", "unfinished")
+
+
+def patch_windows(since, until):
+    """Patch windows from the action log: [{"host", "start", "end", "outcome"}].
+
+    A started line is paired with its finished line by id. A window is capped at
+    PATCH_CAP from its start. An unfinished one has no end and excuses nothing."""
+    started, finished = {}, {}
+    for t, _, line in loki_lines('{identifier="homelab-action"}', since, until):
+        try:
+            e = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if e.get("action") not in PATCH_ACTIONS:
+            continue
+        (started if e.get("phase") == "started" else finished)[e.get("id")] = (t, e)
+    out = []
+    for i, (t, e) in started.items():
+        name = e.get("targets", "").strip()
+        host = VPS_NAMES.get(name, name)
+        if i in finished:
+            tf, f = finished[i]
+            out.append({"host": host, "start": t, "end": min(tf, t + PATCH_CAP),
+                        "outcome": f.get("outcome", "?")})
+        else:
+            out.append({"host": host, "start": t, "end": None, "outcome": "unfinished"})
+    return sorted(out, key=lambda w: w["start"])
+
+
+def affected_selectors(host):
+    """The selectors a window on `host` takes down. lenora runs every guest and
+    Prometheus itself, so its window affects every series. Any other host affects its
+    own scrapes and the probes that name it, matched by labels, never by role: every
+    blackbox series carries role=prometheus."""
+    if not re.fullmatch(r"[a-z0-9-]+", host):
+        return []
+    if host == "lenora":
+        return ["up", "probe_success"]
+    sels = [f'up{{instance=~"{host}[.]home:.*"}}',
+            f'probe_success{{instance=~"(https?://)?{host}[.:/].*"}}']
+    sels += [f'probe_success{{{label}="{host}"}}' for label in ("subject", "vantage", "peer")]
+    sels += [f'probe_success{{service="{s}"}}' for s, h in SERVICE_HOSTS.items() if h == host]
+    return sels
+
+
+def planned_down(prom, windows):
+    """{series: planned down samples}. Each succeeded window fetches raw samples for its
+    own span only, never the week, and a down sample is counted once however many
+    windows cover it."""
+    seen = set()
+    for w in windows:
+        span = int(w["end"] - w["start"]) if w["end"] else 0
+        if w["outcome"] != "succeeded" or span <= 0:
+            continue
+        for sel in affected_selectors(w["host"]):
+            for m, points in prom.samples(f"{sel}[{span}s]", at=w["end"]):
+                key = series_key(m)
+                seen.update((key, t) for t, v in points if v == 0)
+    return collections.Counter(key for key, _ in seen)
+
+
+def patch_line(windows, error):
+    """The line on planned patching in the hosts section, repeated as the summary note."""
+    if error:
+        return (f"Patch windows: the action log could not be read ({error}), so the figures "
+                "below are not adjusted for planned patching.")
+    outcomes = list(OUTCOMES) + sorted({w["outcome"] for w in windows} - set(OUTCOMES))
+    parts = []
+    for o in outcomes:
+        hosts = sorted({w["host"] for w in windows if w["outcome"] == o})
+        count = sum(w["outcome"] == o for w in windows)
+        if count:
+            parts.append(f"{count} {o}" + (f" ({', '.join(hosts)})" if hosts else ""))
+    excused = sum(w["end"] - w["start"] for w in windows
+                  if w["outcome"] == "succeeded" and w["end"]) / 60
+    return f"Patch windows: {'; '.join(parts) or 'none'}; {excused:.0f} min excused as planned."
+
+
+# ---------------------------------------------------------------- hosts and services
+
+def series_key(m):
+    """A series' labels without its name, so a raw range and an aggregate match."""
+    return tuple(sorted((k, v) for k, v in m.items() if k != "__name__"))
+
+
+Figures = collections.namedtuple("Figures", "up unplanned planned")
+
+
+def week_figures(prom, selector, W, mins, planned, filt=""):
+    """[(labels, Figures)] for each series of `selector` over the week. `up` takes the
+    planned down samples out of both the down and the total samples. With no planned
+    windows it is today's average, so a quiet week reads exactly as before."""
+    counts = {series_key(m): v for m, v in prom.q(f"count_over_time({selector}[{W}])")}
+    out = []
+    for m, avg in prom.q(f"avg_over_time({selector}[{W}]){filt}"):
+        k = series_key(m)
+        total = counts.get(k, 0)
+        if total <= 0:
+            continue
+        down = (1 - avg) * total
+        p = planned.get(k, 0)
+        if p and total > p:
+            up = 1 - max(down - p, 0) / (total - p)
+        elif p:
+            up = 1.0   # every sample was planned: nothing left to judge
+        else:
+            up = avg
+        out.append((m, Figures(up, max(down - p, 0) / total * mins, p / total * mins)))
+    return out
+
+
+def mean_figures(figs):
+    n_ = len(figs)
+    return Figures(*(sum(f[i] for f in figs) / n_ for i in range(3)))
+
+
+def fmt_min(x):
+    return f"{x:.0f}" if x >= 1 else "–"
+
+
+def lab_section(prom, window, planned, patch_text):
     W = f"{int(window)}s"
     mins = window / 60
     prev = prom.at - window
@@ -403,8 +542,9 @@ def lab_section(prom, window):
     pattern = "|".join(names).replace("\\", "\\\\") or "^$"   # PromQL strings escape \\
     skip = f'instance!~"({pattern})(:.*)?"'
 
-    avail = {short(m["instance"]): v for m, v in prom.q(
-        f'avg_over_time(up{{{HOST_JOBS}}}[{W}]) and on (instance) up{{{HOST_JOBS}}}')}
+    hosts = {short(m["instance"]): f for m, f in week_figures(
+        prom, f"up{{{HOST_JOBS}}}", W, mins, planned,
+        filt=f" and on (instance) up{{{HOST_JOBS}}}")}
     boots = {short(m["instance"]): v for m, v in prom.q(
         f'changes(node_boot_time_seconds{{{HOST_JOBS}}}[{W}])')}
     disk_expr = ('100 * (1 - node_filesystem_avail_bytes{%s,mountpoint="/"}'
@@ -412,31 +552,36 @@ def lab_section(prom, window):
     disk = {short(m["instance"]): v for m, v in prom.q(disk_expr)}
     disk_before = {short(m["instance"]): v for m, v in prom.q(disk_expr, at=prev)}
     rows = []
-    for h in sorted(avail):
-        down = (1 - avail[h]) * mins
+    for h in sorted(hosts):
+        up, unplanned, plan = hosts[h]
         growth = disk.get(h, 0) - disk_before.get(h, disk.get(h, 0))
-        rows.append([h, f"{100 * avail[h]:.2f}%", f"{down:.0f}" if down >= 1 else "–",
+        rows.append([h, f"{100 * up:.2f}%", fmt_min(unplanned), fmt_min(plan),
                      n(int(boots.get(h, 0))), f"{disk.get(h, 0):.0f}%", f"{growth:+.1f}"])
-        if avail[h] < 0.99 and h not in quiet:
-            issue(f"{h}: scraped only {100 * avail[h]:.1f}% of the week ({down:.0f} min down)")
+        if up < 0.99 and h not in quiet:
+            issue(f"{h}: scraped only {100 * up:.1f}% of the week ({unplanned:.0f} min down)")
         if disk.get(h, 0) > 85:
             issue(f"{h}: root filesystem {disk[h]:.0f}% full", alert="Root filesystem nearly full",
                   labels={"instance": f"{h}.home:9100"})
         if h in quiet:
-            note(f"  host {h}: off by choice, up {100 * avail[h]:.0f}% of the week")
+            note(f"  host {h}: off by choice, up {100 * up:.0f}% of the week")
             continue
-        note(f"  host {h}: up {100 * avail[h]:.2f}%, {int(boots.get(h, 0))} reboots, "
+        note(f"  host {h}: up {100 * up:.2f}%, {int(boots.get(h, 0))} reboots, "
              f"disk {disk.get(h, 0):.0f}% ({growth:+.1f} points on last week)")
-    out.append(f"Hosts ({len(avail)})")
-    out += table(rows, ["Host", "Up", "Min down", "Reboots", "Disk /", "Change"])
-    if "ruby" not in avail or "jennie" not in avail:
+    out.append(f"Hosts ({len(hosts)})")
+    out += table(rows, ["Host", "Up", "Unplanned", "Planned", "Reboots", "Disk /", "Change"])
+    out += ["", patch_text]
+    note(patch_text)
+    if "ruby" not in hosts or "jennie" not in hosts:
         issue("ruby or jennie is missing from Prometheus (outside-node job)")
 
+    jobs = collections.defaultdict(list)
+    for m, f in week_figures(prom, f'up{{job!~"node|outside-node",{skip}}}', W, mins, planned,
+                             filt=" and on (instance, job) up"):
+        jobs[m["job"]].append(f)
     rows = []
     scheduled = scheduled_jobs()
-    for m, v in sorted(prom.q(f'avg by (job) (avg_over_time(up{{job!~"node|outside-node",{skip}}}[{W}]) and on (instance, job) up)'),
-                       key=lambda x: x[0]["job"]):
-        job = m["job"]
+    for job in sorted(jobs):
+        v = mean_figures(jobs[job]).up
         known = job in ignore
         if job in scheduled:
             # Days aligned to UTC midnight, which sally's night window sits inside.
@@ -453,14 +598,21 @@ def lab_section(prom, window):
             issue(f"scrape job {job}: up {100 * v:.1f}% of the week")
     out += ["", "Scrape jobs"] + table(rows, ["Job", "Up", ""])
 
+    lan = collections.defaultdict(list)
+    for m, f in week_figures(prom, f'probe_success{{job="blackbox",{skip}}}', W, mins, planned,
+                             filt=" and on (instance, job) probe_success"):
+        lan[m.get("kind", "?")].append(f)
     rows = []
-    for m, v in sorted(prom.q(f'avg by (kind) (avg_over_time(probe_success{{job="blackbox",{skip}}}[{W}]) and on (instance, job) probe_success)'),
-                       key=lambda x: x[0].get("kind", "")):
-        rows.append([f"LAN: {m.get('kind', '?')}", f"{100 * v:.2f}%", f"{(1 - v) * mins:.0f}"])
-    for m, v in sorted(prom.q(f'avg by (subject, check) (avg_over_time(probe_success{{job=~"outside-.*",job!="outside-node"}}[{W}]) and on (instance, job) probe_success)'),
-                       key=lambda x: (x[0].get("subject", ""), x[0].get("check", ""))):
-        rows.append([f"outside: {m.get('subject', '?')} {m.get('check', '')}".rstrip(),
-                     f"{100 * v:.2f}%", f"{(1 - v) * mins:.0f}"])
+    for kind in sorted(lan):
+        f = mean_figures(lan[kind])
+        rows.append([f"LAN: {kind}", f"{100 * f.up:.2f}%", f"{f.unplanned:.0f}"])
+    outside = collections.defaultdict(list)
+    for m, f in week_figures(prom, 'probe_success{job=~"outside-.*",job!="outside-node"}', W, mins,
+                             planned, filt=" and on (instance, job) probe_success"):
+        outside[(m.get("subject", "?"), m.get("check", ""))].append(f)
+    for subject, check in sorted(outside):
+        f = mean_figures(outside[(subject, check)])
+        rows.append([f"outside: {subject} {check}".rstrip(), f"{100 * f.up:.2f}%", f"{f.unplanned:.0f}"])
     for r in rows:
         if float(r[1][:-1]) < 99:
             issue(f"probe {r[0]}: {r[1]} success over the week")
@@ -958,12 +1110,22 @@ def main():
     def web():
         return web_section(web_stats(since, until), web_stats(*prev))
 
+    # Planned patching is read from the action log. If that cannot be read, the
+    # figures are not adjusted and the report says so; it still goes.
+    windows, planned, patch_error = [], collections.Counter(), ""
+    try:
+        windows = patch_windows(since, until)
+        planned = planned_down(prom, windows)
+    except Exception as e:
+        patch_error = f"{type(e).__name__}: {str(e)[:200]}"
+    patch_text = patch_line(windows, patch_error)
+
     body = []
     for name, fn in (
         ("incidents", lambda: incident_section(since, until)),
         ("actions", lambda: actions_section(since, until)),
         ("backups", lambda: backup_section(prom)),
-        ("hosts", lambda: lab_section(prom, until - since)),
+        ("hosts", lambda: lab_section(prom, until - since, planned, patch_text)),
         ("mail", mail),
         ("web", web),
     ):

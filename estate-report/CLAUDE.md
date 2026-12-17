@@ -31,7 +31,8 @@ The previous Monday-to-Monday week:
   host, its lock renewal, restore test and stored size.
 - **Hosts and services** – Prometheus: every host including ruby and jennie
   (`outside-node`), scrape jobs, probes, certificates, failed or stuck units,
-  patching, ZFS, WAN, Grafana's own alerting.
+  patching, ZFS, WAN, Grafana's own alerting. Availability leaves out planned
+  patching (below).
 - **Mail and web on ruby** – from ruby's logs in Loki: Postfix from the
   journal, rspamd and nginx from files (`alloy/CLAUDE.md`, "ruby and jennie").
 
@@ -96,7 +97,8 @@ merged by it (`responder/CLAUDE.md` invariant 9).
    the issues. A failure to send retries every 30 minutes, twelve times, then
    the unit fails and `systemd unit failed` reports it.
 5. **Thresholds match the alert rules where one exists** – certificates at 7
-   days (lab) and 14 (public), availability below 99% of the week. Hosts off
+   days (lab) and 14 (public), availability below 99% of the week, adjusted for
+   planned patching. Hosts off
    by choice (`IGNORE_HOSTS`, hermes) and jobs known down (`IGNORE_JOBS`, none today)
    are shown but never an issue, and are excluded from job and probe averages.
    A job whose target is on only part of the day (`SCHEDULED_JOBS`, sally at 5
@@ -106,6 +108,38 @@ merged by it (`responder/CLAUDE.md` invariant 9).
    back; the Healthchecks.io heartbeat, not this mail, reports outages.
    Delivery is through ruby's submission port over the tunnel, as a dedicated
    account.
+
+## Planned patching
+
+The Hosts table has **Unplanned** and **Planned** minutes beside **Up**, and
+Up is the adjusted figure the 99% threshold uses. The scrape jobs and the LAN
+and outside probes are adjusted the same way.
+
+- **Which windows count.** Pairs of `started` and `finished` lines in the action
+  log, by id, for `patch:security` and the older `reboot:security`. Only a
+  `succeeded` window is planned. It is capped at 30 minutes from its start.
+  Failed, refused, shadow and unfinished windows excuse nothing. `targets` is
+  the host; the OVH servers' older node names (`vps-5ca50660`, `vps-25b6f22d`)
+  are a constant in the script, since `glpi/services.json` is not on lexie.
+- **Which samples a window explains.** lenora's window affects every `up` and
+  `probe_success` series, since every guest and Prometheus runs there. Any other
+  host's affects its own `up` series and the probes whose `instance`, `subject`,
+  `vantage` or `peer` names it, plus probes whose `service` label runs only on
+  that host (`SERVICE_HOSTS`: glpi, roundcube and postfixadmin). Probes are never
+  matched by `role`, which every blackbox series carries as `prometheus`.
+- **Not excused, deliberately.** n8n and git probes reach their origins through
+  ruby, so a moby or forgejo window does not excuse them; those minutes stay
+  unplanned until the probes name their origin.
+- **Arithmetic.** Availability is `1 - (down - planned) / (samples - planned)`
+  per series. Samples missing because Prometheus was down are neither. Each
+  window fetches its own raw span, never the week, and a sample covered by
+  several windows is counted once. With no planned windows the figures are
+  exactly the plain averages.
+- **Unreadable.** If the action log cannot be read, or Prometheus fails while
+  the windows are being counted, the figures are not adjusted and the hosts
+  section says so. That is not an issue, and the report still goes.
+- **The line.** One line under the Hosts table, repeated as a summary note,
+  lists the windows by outcome with host names.
 
 ## The old report on ruby
 
