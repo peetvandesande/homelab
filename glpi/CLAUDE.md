@@ -143,16 +143,16 @@ rights, the account's profile and groups, and the entity's autoclose.
 | | |
 |---|---|
 | Groups | `Line 1 – Triage`, `Line 2 – Investigation` (the `service-desk` account), `Line 3 – Owner` (`peet`) |
-| Profile `Service desk` | Central interface. Tickets: create, update (which is also solve), see all, assign; followups and tasks, public and private; computers, network equipment, appliances and software read-only; knowledge base read; put a service level on a ticket; **nothing** in setup or administration. |
+| Profile `Service desk` | Central interface. Tickets: create, update (which is also solve), see all, assign; changes: see all, create, update, so the desk can open and close a patching change; followups and tasks, public and private; computers, network equipment, appliances and software read-only; knowledge base read; put a service level on a ticket; **nothing** in setup or administration. |
 | Account `service-desk` | That profile alone and by default – GLPI's rules add Self-Service to every new account, and `ensure.php` takes it off. Password generated once into `/etc/glpi-homelab/service-desk-password`. |
-| Categories | `Alert` with ten children (Availability, Capacity, Certificates, Backups, DNS, Network, Security and patching, Monitoring, Mail, Application). The owner's own categories are not touched. |
+| Categories | `Alert` with ten children (Availability, Capacity, Certificates, Backups, DNS, Network, Security and patching, Monitoring, Mail, Application). `Standard change` (changes only) with one child, `Security patching`, which the owner has pre-approved, so a change in it needs no approval step. The owner's own categories are not touched. |
 | Request type | `Monitoring` |
 | SLM `Lab` | Time to resolve: Critical 4 h, High 24 h, Medium 3 days, Low 14 days. The service desk may put one on a ticket (without that right the API accepts the field and ignores it). |
 | Entity | A solved ticket closes itself after 7 days. |
 
 `/etc/glpi-homelab/service-desk.json` (root, 0600) is what the lexie side reads:
 the URL, the client id and secret, the account's login, and the ids of the
-groups (`line1`..`line3`), the categories (by name, plus `category_alert`), the
+groups (`line1`..`line3`), the categories (by name, plus `category_alert` and `change_category`), the
 SLAs (by name), the request type and the owner's user. It is rewritten when an id
 changes, so it never needs reading from GLPI at run time.
 
@@ -166,8 +166,9 @@ Without one GLPI mails them nothing. Every ticket event also had GLPI's
 collector reads: a copy of every new ticket, followup and solution landed there,
 and GLPI's own mail came back through the collector (it refuses it, but only
 after fetching it). The role deletes that recipient from the events in
-`glpi_admin_mail_events`; requesters and observers (the people who write in) are
-still told. The helpdesk mailbox therefore no longer sees notifications, only
+`glpi_admin_mail_events`, for tickets and for changes (the desk opens and closes a
+change every night, and its mail would come back through the collector too).
+Requesters and observers (the people who write in) are still told. The helpdesk mailbox therefore no longer sees notifications, only
 the mail people send it.
 
 **The API cannot link an asset to a ticket** (GLPI 11.0.13, API 2.3 has a schema
@@ -188,7 +189,7 @@ one), and a host to `hosts` if it is new. A host is `name`, optionally
 (the host it is a guest of) and `manual` (`Computer` or `NetworkEquipment`) for
 what no agent reports. `python3 -m unittest discover -s glpi/tests` checks it. A
 name may not contain a newline, `<`, `>`, `&` or `"`, and must be unique: the
-ticket rule below reads it out of text.
+ticket and change rules below read it out of text.
 
 **What the role owns**, and what it leaves alone:
 
@@ -199,7 +200,7 @@ ticket rule below reads it out of text.
 | Hosts | Looked up by `inventory_name`, else `name`, in computers and then network equipment. One that is `manual` and absent is made, with a comment saying the role did. One that is not manual and absent is only reported (a debug line naming it) and linked on a later run. The role never changes or deletes an asset. |
 | Links | Appliance to host, through the API. Added when missing, removed when a service no longer lists the host – but only a link to a host the list names; a link a person made to anything else stays. |
 | Impact relations | `depends_on`: the dependency impacts the service. A host impacts each service it hosts. `runs_on`: the hypervisor impacts the guest. Both ends must be objects the role manages; any other relation is left alone, and one between two managed objects that the list no longer implies is removed. |
-| Ticket rule | `Service from the alert text`, below. |
+| Ticket and change rules | `Service from the alert text`, below. |
 
 Impact relations go through `ensure.php impact`, not SQL: the API has no route
 for them, and `ImpactRelation` checks both ends exist and are of an enabled
@@ -211,11 +212,16 @@ graph, so the role writes none.
 **The ticket rule** (a `RuleTicket`, on creation) matches a `Service: <name>`
 line in the ticket's content and runs `assign_appliance` with `regex_result`, so
 the appliance of that exact name (case-insensitive) is linked to the ticket. The
-line works as plain text, as HTML (`<p>Service: DNS</p>`) and as GLPI's escaped
+**change rule** (a `RuleChange`, on creation) does the same for a change. The role
+keeps both in `glpi_service_rules`, one rule per collection, and `tasks/service-rule.yml`
+makes each. GLPI 11.0.13's source has both collections, the `content` criterion and
+`assign_appliance` for changes as for tickets.
+
+The line works as plain text, as HTML (`<p>Service: DNS</p>`) and as GLPI's escaped
 HTML (`&lt;p&gt;Service: DNS&lt;/p&gt;`): the name ends at a newline, `<` or `&`,
 which is why names may not contain them. A ticket with no such line, or naming
-no appliance, is untouched. `service-desk` opens the ticket and the rule links
-it; the account needs no right on appliances beyond reading them.
+no appliance, is untouched, and the same is true of a change. `service-desk` opens
+the ticket and the rule links it; the account needs no right on appliances beyond reading them.
 
 **If the agent reports a hand-made host.** GLPI matches an inventory to an
 asset by its import rules (`resources/Rules/RuleImportAsset.xml`), in ranking

@@ -1,12 +1,13 @@
 ---
-# Makes one kind of part of the ticket rule – its criteria or its actions – exactly
-# what glpi_ticket_rule lists. Included once per kind, with glpi_part set to
-# `Criteria` or `Action`, and glpi_rule_id set. A part that differs is deleted and
-# made again, so a rule edited in the UI goes back to what the role says.
+# Makes one kind of part of a service rule – its criteria or its actions – exactly
+# what glpi_rule lists. Included from service-rule.yml once per kind, with glpi_part
+# set to `Criteria` or `Action`, and glpi_rule and glpi_rule_id set. A part that
+# differs is deleted and made again, so a rule edited in the UI goes back to what
+# the role says.
 
 - name: "Read the rule's {{ glpi_part }}"
   ansible.builtin.uri:
-    url: "{{ glpi_api }}/Rule/Collection/Ticket/Rule/{{ glpi_rule_id }}/{{ glpi_part }}"
+    url: "{{ glpi_api }}/Rule/Collection/{{ glpi_rule.collection }}/Rule/{{ glpi_rule_id }}/{{ glpi_part }}"
     ca_path: /etc/homelab-tls/root_ca.crt
     headers: "{{ glpi_hl_headers }}"
     status_code: [200, 206]
@@ -20,7 +21,7 @@
     glpi_part_same: "{{ glpi_part_want == glpi_part_have }}"
   vars:
     glpi_part_fields: "{{ ['criteria', 'condition', 'pattern'] if glpi_part == 'Criteria' else ['action_type', 'field', 'value'] }}"
-    glpi_part_want_rows: "{{ glpi_ticket_rule['criteria' if glpi_part == 'Criteria' else 'actions'] }}"
+    glpi_part_want_rows: "{{ glpi_rule['criteria' if glpi_part == 'Criteria' else 'actions'] }}"
     glpi_part_want: >-
       {{ glpi_part_want_rows | map('dict2items') | map('selectattr', 'key', 'in', glpi_part_fields)
          | map('items2dict') | map('to_json') | sort }}
@@ -31,7 +32,7 @@
 
 - name: "Delete what differs of the rule's {{ glpi_part }}"
   ansible.builtin.uri:
-    url: "{{ glpi_api }}/Rule/Collection/Ticket/Rule/{{ glpi_rule_id }}/{{ glpi_part }}/{{ item.id }}"
+    url: "{{ glpi_api }}/Rule/Collection/{{ glpi_rule.collection }}/Rule/{{ glpi_rule_id }}/{{ glpi_part }}/{{ item.id }}"
     ca_path: /etc/homelab-tls/root_ca.crt
     method: DELETE
     headers: "{{ glpi_hl_headers }}"
@@ -45,14 +46,14 @@
 
 - name: "Make the rule's {{ glpi_part }}"
   ansible.builtin.uri:
-    url: "{{ glpi_api }}/Rule/Collection/Ticket/Rule/{{ glpi_rule_id }}/{{ glpi_part }}"
+    url: "{{ glpi_api }}/Rule/Collection/{{ glpi_rule.collection }}/Rule/{{ glpi_rule_id }}/{{ glpi_part }}"
     ca_path: /etc/homelab-tls/root_ca.crt
     method: POST
     headers: "{{ glpi_hl_headers }}"
     body_format: json
     body: "{{ item }}"
     status_code: [201]
-  loop: "{{ glpi_ticket_rule['criteria' if glpi_part == 'Criteria' else 'actions'] }}"
+  loop: "{{ glpi_rule['criteria' if glpi_part == 'Criteria' else 'actions'] }}"
   changed_when: true
   no_log: true
   when: glpi_rule_id | int > 0 and not glpi_part_same
