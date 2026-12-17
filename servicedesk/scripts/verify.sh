@@ -11,6 +11,8 @@ cd "$(dirname "$0")/.." || exit 1
 source ../ca/scripts/verify-lib.sh
 # shellcheck disable=SC1091
 source ../../homelab-private/responder/secrets.env
+# shellcheck disable=SC1091
+source ../../homelab-private/servicedesk-patch/secrets.env   # PATCH_KEY: navidrome's window is opened with its token
 HOST=192.168.8.24
 URL="https://$HOST:9097"
 R="ssh -n -o BatchMode=yes root@$HOST"
@@ -81,6 +83,32 @@ send resolved "inj$fp" "systemd unit failed" lexie warning "$inj"
 sleep 150
 [[ $(metric 'service_desk_runbooks_total{outcome="succeeded"}') -eq $runs_before ]] \
   && pass "no runbook ran for an alert that asked for one" || bad "no runbook ran for an alert that asked for one" "a runbook ran"
+
+echo "== a patch window for navidrome opens, pauses, and closes once monitoring is back"
+patch_token=$(printf '%s:navidrome' "$PATCH_KEY" | openssl dgst -sha256 | awk '{print $NF}')
+# patch <path> <json>: the body, then the status code on the last line
+patch() {
+  printf 'header = "Authorization: Bearer %s"\n' "$patch_token" | curl -sS --cacert "$CA_ROOT" -K - --max-time 60 \
+    -w '\n%{http_code}' -X POST -d "$2" "$URL$1" 2>/dev/null
+}
+windows_open_before=$(metric 'service_desk_change_windows_open')
+open_reply=$(patch /change/open '{"host":"navidrome","packages":[],"reboot_allowed":false,"reason":"verify.sh: a test window"}')
+open_code=${open_reply##*$'\n'}
+change=$(printf '%s' "$open_reply" | sed -n 's/.*"change":\([0-9]*\).*/\1/p')
+[[ $open_code == 200 && -n $change ]] && pass "the window opens (200, change $change)" || bad "the window opens" "$open_code"
+if [[ $open_code == 200 ]]; then
+  open_now() { [[ $(metric 'service_desk_change_windows_open') -gt $windows_open_before ]]; }
+  wait_for 60 open_now && pass "the desk counts it as open" || bad "the desk counts it as open" "gauge unchanged"
+  close_reply=$(patch /change/close "{\"host\":\"navidrome\",\"change\":$change,\"outcome\":\"succeeded\",\"detail\":\"verify.sh\"}")
+  [[ ${close_reply##*$'\n'} == 200 && $close_reply == *verifying* ]] && pass "the close is accepted and verifies" \
+    || bad "the close is accepted and verifies" "${close_reply##*$'\n'}"
+  verified() { [[ $(metric 'service_desk_changes_total{outcome="succeeded"}') -gt ${verified_before:-0} ]]; }
+  verified_before=$(metric 'service_desk_changes_total{outcome="succeeded"}')
+  wait_for 300 verified && pass "once navidrome is back the change is closed" \
+    || bad "once navidrome is back the change is closed" "not verified within 5 minutes"
+  [[ $(metric 'service_desk_change_windows_open') -le $windows_open_before ]] && pass "no window is left open" \
+    || bad "no window is left open" "still open"
+fi
 
 if ((full)); then
   echo "== an unmatched alert reaches line 3 (spends money, pushes to the phone once)"

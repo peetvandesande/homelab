@@ -314,6 +314,15 @@ there, not here.
     fake the heartbeat), so it is substituted from that file like the
     webhook id.
 
+### Patch windows: silences
+
+The service desk pauses a host's alerts while it patches it: one silence per label, each with
+`heartbeat != "true"`, so the heartbeat is never silenced and the check-in keeps coming. Lenora's window
+is `alertname =~ ".+"` on its own silence, for every guest. The desk makes these with its own service
+account, `service-desk` (Editor), which the `servicedesk` role creates in Grafana's API the first time
+and keeps the token for in `/etc/service-desk`. Nothing here provisions the account. `servicedesk/CLAUDE.md`,
+"Patch windows", has the matching rules.
+
 ## Retiring an alert rule
 
 Deleting a rule from a file here does not delete it from Grafana, which keeps a
