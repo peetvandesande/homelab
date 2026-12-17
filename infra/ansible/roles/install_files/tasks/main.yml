@@ -9,6 +9,8 @@
 #     install_files_items: [{src: ..., dest: ...}]
 #
 # install_files_result then says whether a file was changed, until the next include.
+# role_path in the list means this role, not the caller's; both are in roles/, so a path
+# built as role_path/../.. is the same.
 # Not for files that need validate, backup or no_log: those stay with copy.
 - name: Read what the host has
   ansible.builtin.shell:
