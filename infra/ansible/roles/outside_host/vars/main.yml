@@ -36,15 +36,6 @@ outside_host_stacks_dir: "{{ lookup('ansible.builtin.env', 'HOME') }}/.cache/hom
 outside_host_roundcube_repo: "{{ outside_host_stacks_dir }}/roundcube"
 outside_host_roundcube_dir: /opt/roundcube
 outside_host_roundcube_update: true
-# The install it replaced, removed wherever it is still found. Never the
-# directory above.
-outside_host_roundcube_retired:
-  - /opt/roundcubemail-1.7.2
-  - /opt/roundcubemail-1.7.7
-  - /opt/roundcube-data
-  - /var/www/roundcube
-  - /etc/systemd/system/roundcube-gc.timer
-  - /etc/systemd/system/roundcube-gc.service
 # PostfixAdmin, likewise. The weekly update goes on once the move has settled.
 outside_host_postfixadmin_repo: "{{ outside_host_stacks_dir }}/postfixadmin"
 outside_host_postfixadmin_dir: /opt/postfixadmin

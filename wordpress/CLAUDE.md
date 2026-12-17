@@ -44,28 +44,21 @@ that `main`.
 ```sh
 git -C ~/projects/homelab pull
 cd ~/projects/homelab/infra/ansible
-ansible-playbook -i inventory/outside.yml outside.yml --ask-become-pass --limit ruby
+ansible-playbook -i inventory/outside.yml outside.yml --ask-become-pass --limit ruby --tags wordpress
 ```
+
+`--tags wordpress` runs this part alone, with the firewall it needs. Leave it off to converge all of ruby.
 
 `--check --diff` first shows what would change. The compose file is checked and the
 images pulled before anything stops. A change to `theme/` or `content/` alone needs
 no restart; one to `nginx/` or `php/` recreates the containers, as they mount single
 files. There is no update timer: the owner chose to leave it off.
 
-## The first move
+## The old stack
 
-While `docker-compose.yml` is still in `/opt/wordpress-sogode`, the playbook moves
-the hand-made stack aside. In order:
-
-1. Copies of the old `nginx/` and `update.sh` go to `retired-2026-12/`.
-2. The new files are installed and the new images pulled, while the old stack serves.
-3. The database is dumped to `backups/premove-*.sql.gz`, from its own container.
-4. The old stack is stopped with its own compose file, without `-v`.
-5. The old files move to `retired-2026-12/`, `docker-compose.yml` last.
-6. The new stack starts.
-
-`docker-compose.yml` is the mark that the move is not finished, so a run that stopped
-halfway can simply be run again. Once it has gone, the move never runs again.
+The hand-made stack was replaced on 16 December 2026, and the tasks that did it are
+gone from the playbook. The old files are in `/opt/wordpress-sogode/retired-2026-12/`
+and the database as it was then in `backups/premove-*.sql.gz`.
 
 ## Rolling back
 
@@ -94,9 +87,8 @@ docker-compose.yml up -d`. Restore the dump only if the database itself is wrong
    `WPNET` names it, so the container may call sogode.com on ruby's public address
    (wp-cron, Site Health). A second network would have no name in the firewall, and
    `docker-dns-sync` gives a container with two addresses no name. Compose cannot
-   change a network's subnet under running containers, which is why the first move
-   takes the old stack down before the new one starts. It stays inside 172.16.0.0/16,
-   the range ruby's firewall gives containers.
+   change a network's subnet under running containers: the stack has to come down
+   first. It stays inside 172.16.0.0/16, the range ruby's firewall gives containers.
 5. **The database owns content, and a deploy never touches it.** Pages, posts and
    media are in the two volumes. `content/` reaches ruby with a deploy, but nothing
    loads it into WordPress: that is a separate, manual step.
@@ -104,5 +96,4 @@ docker-compose.yml up -d`. Restore the dump only if the database itself is wrong
    `DBPASS` and `WEB_PORT`. The database keeps the password it was made with, so a
    new file would lock WordPress out of its own database. The playbook refuses to run
    without one, and keeps it `root:docker` 0640.
-7. **The volumes are never removed.** Nothing here runs `down -v` or removes a volume;
-   the first move only stops the old stack.
+7. **The volumes are never removed.** Nothing here runs `down -v` or removes a volume.

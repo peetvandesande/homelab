@@ -12,9 +12,8 @@ branch itself, so no clone is needed. What surrounds it on ruby is here.
 | The container's submission port on dummy0 | `wireguard/ruby/services/etc/postfix/master.cf` |
 | What installs all of it | `infra/ansible/roles/outside_host/tasks/roundcube.yml` |
 
-It replaced a hand-unpacked install on 14 December 2026, which
-`tasks/roundcube_retired.yml` removes; its last database is in
-`/opt/roundcube/backups/old-install.sql.gz`. Postfix,
+It replaced a hand-unpacked install on 14 December 2026, since removed; its last
+database is in `/opt/roundcube/backups/old-install.sql.gz`. Postfix,
 Dovecot and PostfixAdmin use ruby's own MariaDB, not this one.
 
 ## Deploying
@@ -26,8 +25,10 @@ that `main`.
 ```sh
 git -C ~/projects/homelab pull
 cd ~/projects/homelab/infra/ansible
-ansible-playbook -i inventory/outside.yml outside.yml --ask-become-pass --limit ruby
+ansible-playbook -i inventory/outside.yml outside.yml --ask-become-pass --limit ruby --tags roundcube
 ```
+
+`--tags roundcube` runs this part alone, with Postfix's services and the jails it needs. Leave it off to converge all of ruby.
 
 ## Updating
 

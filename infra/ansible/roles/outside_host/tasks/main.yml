@@ -1,52 +1,116 @@
 ---
+# Every part has a tag, so `--tags wordpress` runs that part alone. An include needs
+# its tags twice: on itself, to be reached, and under apply, for the tasks inside.
 - name: Refuse a host whose identity does not match
   ansible.builtin.command: ip -4 addr show dev dummy0
   register: outside_host_dummy
   changed_when: false
   check_mode: false
   failed_when: ('inet ' ~ outside_addr ~ '/') not in outside_host_dummy.stdout
+  tags: always
 
 - name: Fetch the stacks ruby runs
-  ansible.builtin.include_tasks: stacks.yml
+  ansible.builtin.include_tasks:
+    file: stacks.yml
+    apply:
+      tags: [roundcube, postfixadmin, wordpress]
   when: inventory_hostname == 'ruby'
+  tags: [roundcube, postfixadmin, wordpress]
 
 - name: Set up the blackbox exporter
   ansible.builtin.import_tasks: blackbox.yml
+  tags: blackbox
 
 - name: Set up node-exporter
   ansible.builtin.import_tasks: node_exporter.yml
+  tags: node_exporter
 
 - name: Set up log shipping
   ansible.builtin.import_tasks: alloy.yml
+  tags: alloy
 
 - name: Set up the tunnel's DNS overrides
   ansible.builtin.import_tasks: bind.yml
+  tags: bind
 
-- name: Set up what only ruby runs
-  ansible.builtin.include_tasks: ruby.yml
+# The WordPress and calendar containers need its rules loaded before they start.
+- name: Set up ruby's firewall
+  ansible.builtin.include_tasks:
+    file: firewall.yml
+    apply:
+      tags: [firewall, wordpress, cal]
   when: inventory_hostname == 'ruby'
+  tags: [firewall, wordpress, cal]
+
+- name: Set up ruby's estate report
+  ansible.builtin.include_tasks:
+    file: estate_report.yml
+    apply:
+      tags: [estate_report]
+  when: inventory_hostname == 'ruby'
+  tags: [estate_report]
+
+- name: Publish ruby's sites
+  ansible.builtin.include_tasks:
+    file: sites.yml
+    apply:
+      tags: [sites]
+  when: inventory_hostname == 'ruby'
+  tags: [sites]
+
+- name: Set up the container name sync
+  ansible.builtin.include_tasks:
+    file: docker_dns.yml
+    apply:
+      tags: [docker_dns]
+  when: inventory_hostname == 'ruby'
+  tags: [docker_dns]
+
+- name: Set up ruby's mail services
+  ansible.builtin.include_tasks:
+    file: mail.yml
+    apply:
+      tags: [mail, roundcube]
+  when: inventory_hostname == 'ruby'
+  tags: [mail, roundcube]
 
 - name: Set up Roundcube on ruby
-  ansible.builtin.include_tasks: roundcube.yml
+  ansible.builtin.include_tasks:
+    file: roundcube.yml
+    apply:
+      tags: [roundcube]
   when: inventory_hostname == 'ruby'
-
-- name: Remove the Roundcube that ran on ruby itself
-  ansible.builtin.include_tasks: roundcube_retired.yml
-  when: inventory_hostname == 'ruby'
+  tags: [roundcube]
 
 - name: Set up PostfixAdmin on ruby
-  ansible.builtin.include_tasks: postfixadmin.yml
+  ansible.builtin.include_tasks:
+    file: postfixadmin.yml
+    apply:
+      tags: [postfixadmin]
   when: inventory_hostname == 'ruby'
+  tags: [postfixadmin]
 
 - name: Set up WordPress on ruby
-  ansible.builtin.include_tasks: wordpress.yml
+  ansible.builtin.include_tasks:
+    file: wordpress.yml
+    apply:
+      tags: [wordpress]
   when: inventory_hostname == 'ruby'
+  tags: [wordpress]
 
 - name: Set up the booking calendar on ruby
-  ansible.builtin.include_tasks: cal.yml
+  ansible.builtin.include_tasks:
+    file: cal.yml
+    apply:
+      tags: [cal]
   when: inventory_hostname == 'ruby'
+  tags: [cal]
 
 # Last, as it stops the run while a new key's record is not yet public.
 - name: Set up ruby's DKIM keys
-  ansible.builtin.include_tasks: dkim.yml
+  ansible.builtin.include_tasks:
+    file: dkim.yml
+    apply:
+      tags: [dkim]
   when: inventory_hostname == 'ruby'
+  tags: [dkim]

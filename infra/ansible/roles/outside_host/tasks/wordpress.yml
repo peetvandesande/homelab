@@ -43,45 +43,6 @@
     group: docker
     mode: "0640"
 
-# Its presence says the first move has not finished: docker-compose.yml is moved last.
-- name: Find out whether the old stack is still in place
-  ansible.builtin.stat:
-    path: "{{ outside_host_wordpress_dir }}/docker-compose.yml"
-  register: outside_host_wordpress_old
-
-# Before anything replaces them, and never overwritten: a run that stopped halfway
-# cannot copy the new files over the old ones.
-- name: Keep copies of the old nginx files and update.sh
-  when: outside_host_wordpress_old.stat.exists and not ansible_check_mode
-  block:
-    - name: Create the retired directory
-      ansible.builtin.file:
-        path: "{{ outside_host_wordpress_dir }}/retired-2026-12"
-        state: directory
-        owner: root
-        group: root
-        mode: "0700"
-
-    # Each copy is made under a .partial name and renamed when whole, so a run that
-    # stopped halfway leaves nothing that looks like a finished copy.
-    - name: Copy the old nginx directory and update.sh aside
-      ansible.builtin.shell:
-        cmd: |
-          set -euo pipefail
-          cd {{ outside_host_wordpress_dir }}
-          if [ ! -e retired-2026-12/nginx ]; then
-            rm -rf retired-2026-12/nginx.partial
-            mkdir retired-2026-12/nginx.partial
-            cp -a nginx/. retired-2026-12/nginx.partial/
-            mv retired-2026-12/nginx.partial retired-2026-12/nginx
-          fi
-          if [ ! -e retired-2026-12/update.sh ]; then
-            cp -a update.sh retired-2026-12/update.sh.partial
-            mv retired-2026-12/update.sh.partial retired-2026-12/update.sh
-          fi
-        executable: /bin/bash
-      changed_when: false
-
 - name: Create the stack's directories
   ansible.builtin.file:
     path: "{{ outside_host_wordpress_dir }}/{{ item.path }}"
@@ -199,70 +160,7 @@
   when: not ansible_check_mode
   changed_when: false
 
-# The first move. The new network has a fixed subnet, which Compose cannot change under
-# running containers, so the old stack comes down first. Its volumes stay. A run that
-# stopped halfway can be run again: the dump is kept if the database is already down,
-# and each step skips what an earlier run has done.
-- name: Take the old stack down and move its files aside
-  when: outside_host_wordpress_old.stat.exists
-  block:
-    - name: Dump the old database, from its own container
-      ansible.builtin.shell:
-        cmd: |
-          set -euo pipefail
-          cd {{ outside_host_wordpress_dir }}
-          umask 077
-          user=$(sed -n 's/^DBUSER=//p' .env | head -n 1)
-          name=$(sed -n 's/^DBNAME=//p' .env | head -n 1)
-          pass=$(sed -n 's/^DBPASS=//p' .env | head -n 1)
-          if [ -z "$(docker compose -f docker-compose.yml ps -q --status running db)" ]; then
-            # An earlier run dumped and then stopped the stack. Its dump is the one to keep.
-            ls backups/premove-*.sql.gz >/dev/null 2>&1 ||
-              { echo 'db is not running and no dump from this move exists' >&2; exit 1; }
-            echo "kept an earlier dump"
-            exit 0
-          fi
-          dump=backups/premove-$(date +%F-%H%M%S).sql.gz
-          part=$dump.partial
-          trap 'rm -f -- "$part"' EXIT
-          # The password goes in on stdin, not in a command line.
-          printf '%s\n' "$pass" | docker compose -f docker-compose.yml exec -T db sh -c \
-            'IFS= read -r MYSQL_PWD && export MYSQL_PWD && exec mariadb-dump -u "$1" --single-transaction --no-tablespaces "$2"' \
-            sh "$user" "$name" | gzip > "$part"
-          [ "$(gzip -dc "$part" | grep -c 'CREATE TABLE')" -gt 0 ] ||
-            { echo 'the dump has no tables' >&2; exit 1; }
-          mv -- "$part" "$dump"
-          echo "dumped $dump"
-        executable: /bin/bash
-      when: not ansible_check_mode
-      register: outside_host_wordpress_dump
-      changed_when: "'dumped' in outside_host_wordpress_dump.stdout"
-
-    - name: Stop the old stack, keeping its volumes
-      ansible.builtin.command:
-        cmd: docker compose -f docker-compose.yml down
-        chdir: "{{ outside_host_wordpress_dir }}"
-      when: not ansible_check_mode
-      changed_when: true
-
-    - name: Move the old files into retired-2026-12
-      ansible.builtin.shell:
-        cmd: |
-          set -euo pipefail
-          cd {{ outside_host_wordpress_dir }}
-          # docker-compose.yml goes last, as the mark that the move is not yet finished.
-          for p in docker-compose.yml.old .git .gitignore setup.sh restore.sh wordpress app-backup mariadb-backup README.md LICENSE docker-compose.yml; do
-            [ -e "$p" ] || continue
-            [ ! -e "retired-2026-12/$p" ] || { echo "retired-2026-12/$p already exists" >&2; exit 1; }
-            mv -- "$p" retired-2026-12/
-            echo "moved $p"
-          done
-        executable: /bin/bash
-      when: not ansible_check_mode
-      register: outside_host_wordpress_move
-      changed_when: "'moved' in outside_host_wordpress_move.stdout"
-
-# A changed single file needs a new container. A first move has none to recreate.
+# A changed single file needs a new container.
 - name: Start the stack and wait until it is healthy
   ansible.builtin.command:
     argv: >-

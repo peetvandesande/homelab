@@ -1,47 +1,4 @@
 ---
-# Checked before it is installed; ruby has no provider firewall, so this file is
-# the only filtering it has. Run with --check --diff first: anything changed by
-# hand on ruby and not brought back here shows up as a difference.
-- name: Install the firewall
-  ansible.builtin.copy:
-    src: "{{ outside_host_repo }}/wireguard/ruby/nftables.conf"
-    dest: /etc/nftables.conf
-    owner: root
-    group: root
-    mode: "0755"
-    validate: nft -c -f %s
-  notify: Load the firewall
-
-- name: Create the report's settings directory
-  ansible.builtin.file:
-    path: /etc/estate-report
-    state: directory
-    owner: root
-    group: root
-    mode: "0755"
-
-- name: Install the estate report
-  ansible.builtin.copy:
-    src: "{{ outside_host_repo }}/{{ item.src }}"
-    dest: "{{ item.dest }}"
-    owner: root
-    group: root
-    mode: "{{ item.mode }}"
-  loop:
-    - { src: estate-report/root/usr/local/bin/estate-report, dest: /usr/local/bin/estate-report, mode: "0755" }
-    - { src: ca/rootca/certs/root.crt, dest: /etc/estate-report/lab-root.crt, mode: "0644" }
-    - { src: estate-report/root/etc/systemd/system/estate-report.service, dest: /etc/systemd/system/estate-report.service, mode: "0644" }
-    - { src: estate-report/root/etc/systemd/system/estate-report.timer, dest: /etc/systemd/system/estate-report.timer, mode: "0644" }
-  loop_control:
-    label: "{{ item.dest }}"
-
-- name: Keep the report's timer on
-  ansible.builtin.systemd_service:
-    name: estate-report.timer
-    enabled: true
-    state: started
-    daemon_reload: true
-
 # The public sites: each reverse-proxies a lab service over wg1, with a Let's
 # Encrypt certificate, and verifies the origin against the lab root. Listing a
 # site in outside_host_vhosts publishes it; its public name must already point
@@ -133,13 +90,3 @@
     cmd: certbot delete -n --cert-name {{ item }}
     removes: "/etc/letsencrypt/renewal/{{ item }}.conf"
   loop: "{{ outside_host_retired_vhosts }}"
-
-# Names the containers in BIND's docker.local zone. The unit is ruby's own.
-- name: Install the container name sync
-  ansible.builtin.copy:
-    src: "{{ outside_host_repo }}/outside/usr/local/bin/docker-dns-sync.sh"
-    dest: /usr/local/bin/docker-dns-sync.sh
-    owner: root
-    group: root
-    mode: "0755"
-  notify: Restart the container name sync
