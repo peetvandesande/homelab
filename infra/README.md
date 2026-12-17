@@ -623,7 +623,7 @@ access the automation does not have.
 | `forgejo/SMTP_PASSWD` | Mailbox on ruby – *person* | `infra/ansible/apps.yml` |
 | `forgejo/RUNNER_LEXIE_SECRET` | Generate 40 hex characters | `infra/ansible/apps.yml`, then `infra/ansible/ci.yml` |
 | `grafana-admin/GRAFANA_PASSWORD` | Grafana | `infra/ansible/monitoring.yml` |
-| `grafana/viewer-token` | Grafana service account | Nothing; read at use |
+| `grafana/GRAFANA_TOKEN` | New token on Grafana's `claude-readonly` service account, then delete the old | `infra/ansible/ci.yml` (lexie) |
 | `grafana/HA_WEBHOOK_ID`, `responder/HA_WEBHOOK_ID` | Home Assistant automation | `infra/ansible/monitoring.yml`, `infra/ansible/ci.yml` |
 | `grafana/HEALTHCHECKS_PING_URL` | Healthchecks.io – *person* | `infra/ansible/monitoring.yml` |
 | `responder/RESPONDER_TOKEN` | Generate new | `infra/ansible/ci.yml` |

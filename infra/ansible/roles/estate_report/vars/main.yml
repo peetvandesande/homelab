@@ -4,7 +4,10 @@ estate_report_private: >-
   {{ lookup('ansible.builtin.env', 'HOMELAB_PRIVATE')
      | default(lookup('ansible.builtin.env', 'HOME') ~ '/projects/homelab-private', true) }}
 estate_report_secrets: "{{ lookup('ansible.builtin.file', estate_report_private ~ '/estate-report/secrets.env') }}"
-estate_report_grafana: "{{ lookup('ansible.builtin.file', estate_report_private ~ '/grafana-viewer-token') }}"
+# Grafana's read-only token.
+estate_report_grafana: >-
+  GRAFANA_TOKEN={{ lookup('ansible.builtin.file', estate_report_private ~ '/grafana/secrets.env')
+     | regex_search("(?m)^GRAFANA_TOKEN='?(.*?)'?$", '\1') | first }}
 # The service desk's token, so the report can hand it what needs attention.
 estate_report_desk: >-
   DESK_TOKEN={{ lookup('ansible.builtin.file', estate_report_private ~ '/responder/secrets.env')
