@@ -3,20 +3,22 @@
 sogode.com's WordPress on ruby: a container on `localhost:19080` behind ruby's
 nginx. The vhost file also carries social.sogode.com, a static site whose
 root is `/var/www/social.sogode.com`, and short links on sogode.com that
-redirect to YouTube, Outlook bookings and documents under social's `/docs/`.
+redirect to YouTube, cal.sogode.com and documents under social's `/docs/`.
 
 ```
 ruby/etc/nginx/sites-available/sogode.com   the vhost, as live on ruby
-scripts/install-ruby.sh                     sudo ~/homelab/wordpress/scripts/install-ruby.sh
 ```
 
 The file was taken from ruby on 30 October 2026. Since then: the login
 restriction; social.sogode.com on IPv6, which its AAAA already promised; the
 HTTP redirect keeps the path; uploads up to 500M; the short links restored
 from the 3 August version; and the mta-sts and marketing server blocks
-removed, as none of those names has a DNS record. Edit it here, not on ruby: the install replaces the live
-file whole (showing the diff and keeping a dated backup), so a hand edit on
-ruby is lost at the next install.
+removed, as none of those names has a DNS record. Edit it here, not on ruby: the
+playbook below replaces the live file whole, so a hand edit on ruby is lost at the
+next run. It then checks, from ruby's public address, that the front page answers and
+that logins are refused. If nginx rejects the file, the run stops before the reload and
+the site stays up on the old configuration, but the file has to be fixed before nginx
+next restarts.
 
 ## The stack
 

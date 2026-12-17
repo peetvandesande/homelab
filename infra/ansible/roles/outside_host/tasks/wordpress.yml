@@ -135,3 +135,48 @@
   when: not ansible_check_mode
   register: outside_host_wordpress_up
   changed_when: outside_host_wordpress_up.stderr is regex('(Created|Recreated|Started)')
+
+# Only now, so a stack that did not start leaves the site as it was.
+- name: Install sogode.com's site
+  ansible.builtin.include_role:
+    name: install_files
+    apply:
+      notify: Reload nginx
+  vars:
+    install_files_items:
+      - src: "{{ outside_host_repo }}/wordpress/ruby/etc/nginx/sites-available/sogode.com"
+        dest: /etc/nginx/sites-available/sogode.com
+
+- name: Reload nginx before asking it
+  ansible.builtin.meta: flush_handlers
+
+# From ruby's public address, which nginx treats as the internet: logins are for the home
+# LAN and the VPN only. Asked again for a while, as a reload returns before it is done.
+- name: Check that the internet gets the site, but not its logins
+  ansible.builtin.command:
+    argv:
+      - curl
+      - --silent
+      - --output
+      - /dev/null
+      - --max-time
+      - "10"
+      - --interface
+      - "{{ outside_host_public_address }}"
+      - --resolve
+      - "sogode.com:443:{{ outside_host_public_address }}"
+      - --write-out
+      - "%{http_code}"
+      - "https://sogode.com{{ item.path }}"
+  loop:
+    - { path: /, code: "200" }
+    - { path: /wp-login.php, code: "403" }
+    - { path: /xmlrpc.php, code: "403" }
+  loop_control:
+    label: "{{ item.path }}"
+  when: not ansible_check_mode
+  register: outside_host_wordpress_answer
+  until: outside_host_wordpress_answer.stdout == item.code
+  retries: 10
+  delay: 1
+  changed_when: false
