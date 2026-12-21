@@ -109,6 +109,10 @@ so this depends on wg1 like the public side does. The password lives in
 `homelab-private/forgejo/secrets.env` (`SMTP_PASSWD=`) and in the mailbox; change both
 together, then `apps.yml`. Not hermes: it delivers nothing outside the labs.
 
+**`homelab-bot` gets no notification mail.** Its address, `homelab-bot@noreply.home`,
+does not exist, so each one bounced on ruby. The `forgejo` role turns them off in
+Forgejo's database, as there is no API for it; other accounts keep their own setting.
+
 ## Actions
 
 Forgejo Actions is on (Forgejo's default; `app.ini` says nothing). The one

@@ -172,3 +172,28 @@
   retries: 24
   delay: 5
   check_mode: false
+
+# The account automation works as has an address nobody reads, at a domain that does
+# not exist, so every notification to it bounced on ruby. Forgejo has no command or
+# API for this setting, only the account's own settings page. After the health check,
+# because the table exists only once Forgejo has started.
+- name: Send no notification mail to the automation account
+  ansible.builtin.command:
+    argv:
+      - runuser
+      - -u
+      - postgres
+      - --
+      - psql
+      - -d
+      - forgejo
+      - -v
+      - ON_ERROR_STOP=1
+      - -tAc
+      - >-
+        update "user" set email_notifications_preference = 'disabled'
+        where lower_name = 'homelab-bot' and email_notifications_preference <> 'disabled'
+        returning name
+    chdir: /
+  register: forgejo_bot_mail
+  changed_when: "'homelab-bot' in forgejo_bot_mail.stdout_lines"
