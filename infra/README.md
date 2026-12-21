@@ -210,7 +210,8 @@ after the table was numbered.
   has the order and the person-run steps between them.
 - **GLPI agent**, outside the task list: on every `FLEET` host by `fleet.yml`
   (7 December 2026). pistis, lenora, talos and lexie need a person's
-  `fleet.yml --limit`, and ruby and jennie `outside.yml` – `glpi-agent/CLAUDE.md`.
+  `fleet.yml --limit`, ruby and jennie `outside.yml`, and sally `sally.yml`
+  – `glpi-agent/CLAUDE.md`.
 - **daedalus**, outside the task list: a disposable Windows 11 VM for building
   MSIs with WiX, reinstalled from scratch by one `-replace` (12 December 2026).
   Two PRs – its install media on lenora, then the guest – `daedalus/CLAUDE.md`,

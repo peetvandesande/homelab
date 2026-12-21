@@ -95,9 +95,13 @@ glpi_settings:
 #   - the APIs. The classic REST API (apirest.php) is off: the owner turned it
 #     off in the UI on 20 November 2026 and the role used to turn it back on.
 #     Automation uses the high-level API at /api.php, which needs OAuth clients
-#     (below) and no login by password.
+#     (below) and no login by password;
+#   - vm_as_computer: off, or every VM and container an agent sees becomes a
+#     computer of its own. The guests report themselves, so each was in twice, and
+#     a recreated container left its old record behind.
 glpi_checked_settings:
   - { context: inventory, name: enabled_inventory, value: "1" }
+  - { context: inventory, name: vm_as_computer, value: "0" }
   - { context: core, name: enable_hlapi, value: "1" }
   - { context: core, name: enable_api, value: "0" }
   - { context: core, name: enable_api_login_credentials, value: "0" }

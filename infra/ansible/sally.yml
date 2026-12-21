@@ -1,0 +1,16 @@
+---
+# sally, the backup server. Always run by a person, and never from CI: nothing
+# automated may reach the backups. Only what is safe there is here; the proxy's
+# certificate, the power schedule and the backup set-up stay with sally/scripts.
+#
+# sally must be on, and Bitwarden asks for approval once per run. From infra/ansible:
+#
+#   ansible-playbook -i inventory/sally.yml sally.yml --check --diff
+#   ansible-playbook -i inventory/sally.yml sally.yml
+- name: The backup server
+  hosts: backup
+  gather_facts: false
+  force_handlers: true
+  roles:
+    # The GLPI agent, as on the fleet: inventory to glpi.home.
+    - glpi_agent

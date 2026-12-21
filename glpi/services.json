@@ -22,7 +22,7 @@
     {"name": "jennie", "inventory_name": "vps-25b6f22d"},
     {"name": "router", "manual": "NetworkEquipment"},
     {"name": "ont", "manual": "NetworkEquipment"},
-    {"name": "sally", "manual": "Computer"}
+    {"name": "sally"}
   ],
   "services": [
     {
@@ -321,7 +321,7 @@
       "type": "Automation",
       "criticality": "low",
       "summary": "Sends each host's hardware and software inventory to GLPI once a day.",
-      "hosts": ["lenora", "themis", "delphi", "pythia", "prometheus", "grafana", "pistis", "loki", "lexie", "moby", "jellyfin", "navidrome", "forgejo", "glpi", "hermes", "metis", "talos", "ruby", "jennie"],
+      "hosts": ["lenora", "themis", "delphi", "pythia", "prometheus", "grafana", "pistis", "loki", "lexie", "moby", "jellyfin", "navidrome", "forgejo", "glpi", "hermes", "metis", "talos", "ruby", "jennie", "sally"],
       "depends_on": ["glpi"],
       "jobs": [],
       "probes": [],

@@ -8,6 +8,10 @@ reach of anything automated that could destroy backups.
 it. `scripts/backups.sh` sets up retention, the token and the storage; the
 nightly jobs belong to the `lenora` role (`infra/ansible/platform.yml`). `root/`
 mirrors the files this repo owns on the host, and `lenora/` those on lenora.
+The GLPI agent comes from `infra/ansible/sally.yml`, run by a person like the rest.
+
+**Upgrades** are by hand, while no task is running: `apt-get dist-upgrade`, then a
+reboot if it brought a kernel. Nothing automated can do it.
 
 ## How a night goes
 

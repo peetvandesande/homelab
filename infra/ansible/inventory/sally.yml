@@ -1,0 +1,18 @@
+---
+# sally, which only a person runs against: sally.yml says how. Kept apart from
+# fleet.py so nothing that targets the fleet can ever reach the backups.
+all:
+  children:
+    backup:
+      hosts:
+        sally:
+          ansible_host: 192.168.8.22
+      vars:
+        # Root's key is in the owner's Bitwarden vault, and each use needs its
+        # pop-up approved. Replaces ansible.cfg's ssh_args for this host only.
+        ansible_ssh_args: >-
+          -o BatchMode=yes -o ConnectTimeout=60 -o StrictHostKeyChecking=yes
+          -o UserKnownHostsFile=known_hosts -o GlobalKnownHostsFile=/dev/null
+          -o HostKeyAlgorithms=ssh-ed25519 -o IdentityAgent=~/.bitwarden-ssh-agent.sock
+          -o IdentitiesOnly=yes -o IdentityFile=~/.ssh/sally.pub
+          -o ControlMaster=auto -o ControlPath=/tmp/.infra-%C -o ControlPersist=60s
