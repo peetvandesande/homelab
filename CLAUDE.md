@@ -88,7 +88,8 @@ gitignored `secrets.env` files, those copies live in `~/projects/homelab-private
 WireGuard keys and filled configs, the Orange WAN credentials, and the mail
 passwords for Forgejo and both n8n stacks, Grafana's and the responder's alerting
 secrets, and the CA's passphrases – each in `<service>/secrets.env` there,
-read by that service's deploy script.
+read by that service's deploy script. Jellyfin's API key is there too, for use by hand
+(`jellyfin/CLAUDE.md`, "API key").
 
 ## Autonomy programme
 
