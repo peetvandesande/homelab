@@ -197,7 +197,7 @@ glpi_change_patching: Security patching
 glpi_change_pull: Routine repository change
 glpi_change_categories:
   - { name: "{{ glpi_change_patching }}", comment: "Pre-approved by the owner on 17 December 2026 under apt/CLAUDE.md, so no approval step" }
-  - { name: "{{ glpi_change_pull }}", comment: "Pre-approved by the owner under infra/README.md, Changing main: a change that is not material merges once its checks pass, so no approval step" }
+  - { name: "{{ glpi_change_pull }}", comment: "Pre-approved by the owner under infra/README.md, Changing main: not material, so no approval step" }
 # A change, not a ticket or a request: the tickets keep their own categories.
 glpi_change_visibility:
   is_change_visible: true
