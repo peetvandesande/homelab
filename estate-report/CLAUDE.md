@@ -53,13 +53,16 @@ Mail, web, disk and off-site storage are compared with the week before.
 Before the mail goes, `follow_up` acts on every issue, then on Claude's concern
 if it saw something the checks did not:
 
-1. **One ticket per issue, via the service desk**, at most five per report, in
+1. **One ticket per issue, via the service desk**, however many there are, in
    report order, Claude's concern last. Until 24 December 2026 a section's issues
    shared one ticket, which then could not be solved until the last of them was:
    lenora's reboot, metis's reboot and lexie's pending upgrades were one. Now each
    is solved by itself, and the desk says on each which others came from the same
-   report, since a stack that is down is a scrape job, a probe and a webhook. Five,
-   because the desk investigates six tickets a day and Monday's alerts need one. Each
+   report, since a stack that is down is a scrape job, a probe and a webhook. The
+   report sets no limit (it had one of three until then): an issue with no ticket
+   is a problem nobody is tracking. What a bad week costs is bounded by the desk,
+   which investigates six tickets a day and hands the rest to the owner as they
+   are, each with one push. Each
    goes to the service desk's `/alert` as an alert named `Weekly report`, its `key`
    the section and the issue's key (the text with free-standing numbers taken out,
    so it is the same next week), with the `instance` and unit `name` where the check

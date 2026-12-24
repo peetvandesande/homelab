@@ -117,16 +117,12 @@ class FollowUp(unittest.TestCase):
         self.assertEqual(weekly.issue_key("scrape job n8n: up 94.7% of the week"),
                          "scrape job n8n: up N% of the week")
 
-    def test_at_most_five_become_tickets_in_order(self):
-        items = weekly.follow_up(self.items("a", "b", "c", "d", "e", "f"), now=1000)
-        self.assertEqual([i["status"] for i in items][:5], ["with the service desk"] * 5)
-        self.assertTrue(items[5]["status"].startswith("open – over this report's 5 tickets"))
-        self.assertEqual([a["annotations"]["summary"] for _, a in self.posted], ["a", "b", "c", "d", "e"])
-
-    def test_one_already_sent_does_not_count_towards_the_five(self):
-        weekly.follow_up(self.items("a"), now=1000)
-        items = weekly.follow_up(self.items("a", "b", "c", "d", "e", "f"), now=1000 + 3600)
-        self.assertEqual([i["status"] for i in items][1:], ["with the service desk"] * 5)
+    def test_every_issue_becomes_a_ticket_however_many_there_are(self):
+        texts = [f"problem {chr(97 + n)}" for n in range(12)]
+        items = weekly.follow_up(self.items(*texts), now=1000)
+        self.assertEqual([i["status"] for i in items], ["with the service desk"] * 12)
+        self.assertEqual([a["annotations"]["summary"] for _, a in self.posted], texts)
+        self.assertEqual(len({a["fingerprint"] for _, a in self.posted}), 12)
 
     def test_each_issue_of_a_section_is_its_own_ticket(self):
         items = weekly.follow_up(self.items("lenora: reboot required", "metis: reboot required", section="hosts"), now=1000)
