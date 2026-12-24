@@ -30,6 +30,7 @@ Success means all four of these:
 | Desired state | Changes only through Git and CI; runbooks do operational acts live and log each one |
 | Runbooks go live together | On 16 December 2026 the owner decided every listed runbook acts from day one, overriding shadow-first and one at a time. Safeguards instead: exact allowlists, a forced command and exact sudoers on each host, at most three runs per runbook, host and unit in 24 hours, the action log first, and `mode = "shadow"` to switch one off – `runbooks/CLAUDE.md` |
 | Merging | The agent merges its own changes when checks pass |
+| Every pull request has a change | `change-merge` on lexie opens one in GLPI for any pull request that names none. A change that is not material is a standard change, marked `Change type: standard` in the pull request: no approval, merged by whoever opened it once its checks pass. Any other waits for the owner's approval there (decided 24 December 2026) – `servicedesk/CLAUDE.md`, "Every pull request has a change" |
 | A change that waits for the owner | Is approved in GLPI: the change lists the pull request, the pull request names the change, and the owner's approval merges it, through `change-merge` on lexie (decided 24 December 2026) – `servicedesk/CLAUDE.md`, "Merging on approval" |
 | Git home | Forgejo primary, mirrored to GitHub, with a separate deploy runner acting only on `main` |
 | Restarts | Staggered service restarts by runbook, DNS hosts one at a time |
@@ -69,6 +70,12 @@ request that names the change, is merged by `change-merge` on lexie as soon as t
 approves the change there and the checks have passed – `servicedesk/CLAUDE.md`, "Merging on
 approval". The owner's approval in GLPI is the person; the protection of `main` is unchanged.
 
+Every pull request has a change in GLPI: `change-merge` opens one within a minute and writes its
+address into the pull request's description. A change that need not wait for a person is a standard
+change, and says so with a line of its own in that description, `Change type: standard`; nobody is
+asked, and the change is closed when the pull request is merged. Without that line the owner is asked
+for approval on the change, and the approval merges it.
+
 ## Landing a change
 
 Every change, to a guest or anything else, follows these steps. Push to Forgejo
@@ -97,11 +104,13 @@ Then, in the Forgejo web UI at `https://git.sogode.com/peet/homelab`:
 1. Open **Pull requests**, then **New pull request**, with `main` as the base and your
    branch as the compare. Forgejo also offers a link right after the push.
 2. Give it a title and a short description: what changed and what the runner will do
-   on merge.
+   on merge. Unless the change exposes a service or touches an outward-facing path, add
+   the line `Change type: standard`.
 3. Wait for `checks / checks (push)` to pass. If the branch is behind `main`, use
    **Update branch** and wait for the checks again.
 4. Merge with **Rebase and merge**, and tick **Delete branch after merge**. If the
-   change exposes a service or touches an outward-facing path, wait for the owner.
+   change exposes a service or touches an outward-facing path, wait for the owner, who
+   is asked for approval on its change in GLPI.
 
 Or do the same from the terminal, through Forgejo's API. Create an access token in
 Forgejo (Settings, Applications) with the `write:repository` scope, and put it in

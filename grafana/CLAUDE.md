@@ -143,11 +143,14 @@ alert tries again.
 unit is not active (NoData alerts too), and `service-desk-ai-failing`, a warning at three
 failed first-line model calls in a row. Neither is sent to the desk.
 
-`change-merge.yaml` has one rule, `change-merge-stuck`, a warning when a change approved in
+`change-merge.yaml` has two rules. `change-merge-stuck` is a warning when a change approved in
 GLPI has waited two hours for its pull request to merge, or `change-merge` on lexie has not read
 both GLPI and Forgejo for fifteen minutes (`servicedesk/CLAUDE.md`, "Merging on approval"). The two
 conditions are added, not joined with `or`: both carry the same labels, and `or` keeps the left
 side alone. NoData is OK, because the rule is provisioned before a person has installed the program.
+`change-merge-unrecorded` is a warning when a pull request has been open for fifteen minutes with no
+open change in GLPI that lists it ("Every pull request has a change" there); it is multiplied by
+`change_merge_live`, so shadow mode, which opens no change on purpose, is quiet.
 
 `backup.yaml` covers the backups to sally (`sally/CLAUDE.md`): its two staleness
 rules treat NoData as alerting, so it must follow the first backup job.

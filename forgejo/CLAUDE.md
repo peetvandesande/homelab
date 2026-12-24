@@ -110,7 +110,8 @@ so this depends on wg1 like the public side does. The password lives in
 together, then `apps.yml`. Not hermes: it delivers nothing outside the labs.
 
 **`change-bot`** is the account `change-merge` on lexie merges with, when the owner approves a
-change in GLPI. It is a collaborator on `peet/homelab` with Write, which a merge needs, and a person
+change in GLPI, and writes the address of the change it opens for a pull request into that pull
+request's description. It is a collaborator on `peet/homelab` with Write, which both need, and a person
 makes it and its token – `servicedesk/CLAUDE.md`, "Merging on approval". Like `homelab-bot` below,
 its address does not exist and the role turns its notification mail off.
 

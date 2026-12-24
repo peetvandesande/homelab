@@ -3,6 +3,7 @@
 GLPI and Forgejo are local HTTP servers, the action log is a script that writes its arguments to a
 file, and the clock is moved by hand.
 """
+import datetime
 import importlib.machinery
 import importlib.util
 import json
@@ -70,11 +71,17 @@ class Glpi(Web):
     def __init__(self):
         super().__init__()
         self.changes = {}
+        self.create_reply = self.ask_reply = None   # a (status, body) GLPI answers with instead
 
-    def add(self, number=4, content=None, status=1):
-        self.changes[number] = {"id": number, "name": "Update a thing", "is_deleted": False, "global_validation": 1,
-                                "content": content, "status": {"id": status}, "validations": [], "followups": []}
+    def add(self, number=4, content=None, status=1, **more):
+        self.changes[number] = dict({"id": number, "name": "Update a thing", "is_deleted": False, "global_validation": 1,
+                                     "content": content, "status": {"id": status}, "validations": [], "followups": []}, **more)
         return self.changes[number]
+
+    def only(self):
+        """The one change there is."""
+        (change,) = self.changes.values()
+        return change
 
     def ask(self, number=4, kind="User", who=OWNER, status=2):
         """An approval request. GLPI works out the change's global status from them."""
@@ -100,13 +107,29 @@ class Glpi(Web):
     def answer(self, method, path, body, query):
         if path == "/token":
             return 200, {"access_token": "t", "expires_in": 3600}
+        public = lambda c: {k: v for k, v in c.items() if k not in ("validations", "followups")}
         if path == "/Assistance/Change" and method == "GET":
-            return 206, [{k: v for k, v in c.items() if k not in ("validations", "followups")}
-                         for c in self.changes.values() if c["status"]["id"] not in (5, 6)]
-        found = re.fullmatch(r"/Assistance/Change/(\d+)/Timeline/(Validation|Followup)", path)
+            start = int(dict(urllib.parse.parse_qsl(query)).get("start", 0))
+            return 206, [public(c) for c in self.changes.values() if c["status"]["id"] not in (5, 6, 8, 13, 14)][start:]
+        if path == "/Assistance/Change" and method == "POST":
+            if self.create_reply:
+                return self.create_reply
+            number = max(self.changes, default=40) + 1
+            self.add(number, **body)
+            return 201, {"id": number}
+        found = re.fullmatch(r"/Assistance/Change/(\d+)(?:/Timeline/(Validation|Followup))?", path)
         if not found or int(found.group(1)) not in self.changes:
             return 404, None
         c = self.changes[int(found.group(1))]
+        if not found.group(2):
+            if method == "PATCH":
+                c["status"] = {"id": body["status"]}
+            return 200, public(c)
+        if found.group(2) == "Validation" and method == "POST":
+            if self.ask_reply:
+                return self.ask_reply
+            self.ask(c["id"], body["requested_approver_type"], body["requested_approver_id"])
+            return 201, {"id": c["validations"][-1]["id"]}
         if found.group(2) == "Validation":
             return 200, [{"type": "Validation", "item": dict(v)} for v in c["validations"]]
         c["followups"].append(body["content"])
@@ -123,12 +146,12 @@ class Forgejo(Web):
         super().__init__()
         self.main = "m1"
         self.pulls, self.diffs, self.checks = {}, {}, {}
-        self.merge_reply, self.update_reply = (200, None), (200, None)
+        self.merge_reply, self.update_reply, self.edit_reply = (200, None), (200, None), None
 
     def add(self, number=131, body="Change: https://itsm.example/front/change.form.php?id=4", head="h1", checks="success", **more):
         self.pulls[number] = dict({"number": number, "title": "glpi-agent: 1.22", "body": body, "state": "open", "merged": False,
                                    "draft": False, "html_url": f"https://git.example/{REPO}/pulls/{number}", "merge_base": self.main,
-                                   "additions": 3, "deletions": 1, "changed_files": 2,
+                                   "additions": 3, "deletions": 1, "changed_files": 2, "user": {"login": "homelab-bot"},
                                    "head": {"ref": "branch", "sha": head, "repo": {"full_name": REPO}},
                                    "base": {"ref": "main", "sha": self.main, "repo": {"default_branch": "main"}}}, **more)
         self.diffs[number] = diff()
@@ -152,11 +175,19 @@ class Forgejo(Web):
         comment = re.fullmatch(rf"/repos/{REPO}/issues/(\d+)/comments", path)
         if comment:
             return 201, {"id": 1}
+        if path == f"/repos/{REPO}/pulls":
+            asked = dict(urllib.parse.parse_qsl(query))
+            return 200, [p for p in self.pulls.values() if p["state"] == asked["state"]] if asked.get("page", "1") == "1" else []
         found = re.fullmatch(rf"/repos/{REPO}/pulls/(\d+)(\.diff|/merge|/update)?", path)
         if not found or int(found.group(1)) not in self.pulls:
             return 404, {"message": "not found"}
         number, tail = int(found.group(1)), found.group(2)
         p = self.pulls[number]
+        if method == "PATCH":
+            if self.edit_reply:
+                return self.edit_reply
+            p.update(body)
+            return 201, p
         if tail == ".diff":
             return 200, self.diffs[number]
         if tail == "/update":
@@ -232,11 +263,14 @@ class Base(unittest.TestCase):
 _real_http = cm.http
 
 
-class Merging(Base):
+class Wired(Base):
     def setUp(self):
         super().setUp()
         cm.http = lambda method, url, *a, **kw: _real_http(method, url.replace("https://git.example", self.f.url), *a, **kw)
         self.addCleanup(lambda: setattr(cm, "http", _real_http))
+
+
+class Merging(Wired):
 
     def test_an_approved_change_merges_its_pull_request_at_the_approved_commit(self):
         self.approved_change()
@@ -312,7 +346,7 @@ class Merging(Base):
         self.assertEqual(len(self.merges()), 1)
 
     def test_a_pull_request_it_must_not_merge_is_left_with_the_reason(self):
-        cases = [("closed", dict(state="closed")), ("a draft", dict(draft=True)), ("a draft", dict(title="WIP: later")),
+        cases = [("closed without being merged, so I have cancelled this change", dict(state="closed")), ("a draft", dict(draft=True)), ("a draft", dict(title="WIP: later")),
                  ("from a fork", dict(head={"ref": "b", "sha": "h1", "repo": {"full_name": "responder-bot/homelab"}})),
                  ("not into the main branch", dict(base={"ref": "other", "sha": "m1", "repo": {"default_branch": "main"}}))]
         for reason, pull in cases:
@@ -349,7 +383,9 @@ class Merging(Base):
             self.g.answer_all()
             self.run_once()
             self.assertEqual(self.g.changes[4]["followups"], [])
-        self.assertEqual([c for c in self.f.calls], [])
+        # Forgejo is asked for its pull requests and nothing more: none is read, and nothing is written
+        self.assertEqual({(c[0], c[1]) for c in self.f.calls}, {("GET", f"/api/v1/repos/{REPO}/pulls")})
+        self.assertEqual(list(self.g.changes), [4])
 
     def test_a_link_glpis_editor_made_is_read(self):
         url = f"https://git.example/{REPO}/pulls/131"
@@ -359,7 +395,7 @@ class Merging(Base):
         self.assertEqual(len(self.merges()), 1)
 
     def test_a_change_that_is_over_merges_nothing(self):
-        for status in (5, 6, 13, 14, 15):
+        for status in (5, 6, 8, 13, 14):
             self.approved_change()
             self.g.changes[4]["status"] = {"id": status}
             self.run_once()
@@ -467,12 +503,39 @@ class Merging(Base):
         self.assertIn("I would rebase it onto main", self.g.said())
         self.assertEqual((self.recorded(), self.metric("live")), ("", 0))
 
-    def test_a_pull_request_someone_merged_by_hand_is_left_alone(self):
-        self.approved_change(merged=True, state="closed")
+    def test_a_pull_request_someone_merged_by_hand_puts_its_change_in_review(self):
+        self.approved_change(merged=True, state="closed", merged_by={"login": "peet"})
         self.run_once()
         self.run_once()
         self.assertEqual(self.merges(), [])
-        self.assertEqual(self.g.said().count("already merged"), 1)
+        self.assertEqual(self.g.said().count("was merged in Forgejo by peet, not on an approval here"), 1)
+        self.assertEqual(self.g.changes[4]["status"], {"id": 8})
+
+    def test_a_change_that_only_lists_a_merged_or_closed_pull_request_is_told_and_left(self):
+        for pull, said in ((dict(merged=True, state="closed"), "does not name this change, so I leave the change as it is"),
+                           (dict(state="closed"), "is closed, so I will not merge it")):
+            with self.subTest(pull=pull):
+                self.g.changes.clear()
+                self.m.state["changes"].clear()
+                self.approved_change(body="No change named.", **pull)
+                self.run_once()
+                self.assertIn(said, self.g.said())
+                self.assertEqual(self.g.changes[4]["status"], {"id": 1})
+
+    def test_a_merge_on_approval_puts_the_change_in_review(self):
+        self.approved_change()
+        self.run_once()
+        self.assertIn("This change is now in review, for you to close", self.g.said())
+        self.assertEqual(self.g.changes[4]["status"], {"id": 8})
+
+    def test_a_status_glpi_refuses_does_not_undo_the_merge_or_repeat_it(self):
+        self.approved_change()
+        real = self.g.answer
+        self.g.answer = lambda method, path, body, query: (400, {"title": "no"}) if method == "PATCH" else real(method, path, body, query)
+        for _ in range(3):
+            self.run_once()
+        self.assertEqual(len(self.merges()), 1)
+        self.assertEqual(self.g.said().count("Merged pull request"), 1)
 
     def test_glpi_or_forgejo_down_is_tried_again_and_shows_in_the_metrics(self):
         self.approved_change()
@@ -519,6 +582,239 @@ class Merging(Base):
         self.run_once()
         self.run_once(7200)
         self.assertEqual((self.metric("approved_waiting"), self.metric("oldest_approved_seconds")), (1, 7200))
+
+
+class Recording(Wired):
+    """Every pull request has a change: one that names none is given one."""
+
+    link = "Change: https://itsm.example/front/change.form.php?id=41"
+
+    def opened(self):
+        return self.g.to("POST", "/Assistance/Change")
+
+    def asked(self):
+        return self.g.to("POST", "/Assistance/Change/41/Timeline/Validation")
+
+    def test_a_pull_request_with_no_change_is_given_one_and_the_owner_is_asked(self):
+        self.f.add(body="Fix a thing.\n\n🤖 Generated")
+        self.run_once()
+        change = self.g.only()
+        self.assertEqual(change["name"], "glpi-agent: 1.22 (peet/homelab#131)")
+        self.assertIn(f"Pull request: https://git.example/{REPO}/pulls/131</p>", change["content"])
+        self.assertIn("opened by homelab-bot from branch branch", change["content"])
+        self.assertIn("A normal change: it waits for peet's approval here", change["content"])
+        self.assertNotIn("category", change)
+        self.assertEqual(self.f.pulls[131]["body"], f"Fix a thing.\n\n🤖 Generated\n\n{self.link}\n")
+        self.assertEqual((self.metric("changes_opened_total"), self.metric("pulls_without_change")), (1, 0))
+        self.run_once()                           # GLPI now lists it: what an approval merges, and the request
+        self.assertIn("When peet approves this change I will merge pull request peet/homelab#131", self.g.said(41))
+        (ask,) = self.asked()
+        self.assertEqual((ask[2]["requested_approver_type"], ask[2]["requested_approver_id"]), ("User", OWNER))
+        self.assertEqual(self.merges(), [])
+
+    def test_its_approval_merges_the_pull_request_and_the_change_goes_to_review(self):
+        self.f.add(body="")
+        self.run_once()
+        self.assertEqual(self.f.pulls[131]["body"], self.link + "\n")
+        self.run_once()
+        self.run_once()
+        self.assertEqual(self.merges(), [])
+        self.g.answer_all(41)
+        self.run_once()
+        self.assertEqual(self.merges()[0][2]["head_commit_id"], "h1")
+        self.assertIn("trigger=GLPI change 41 approved by peet", self.recorded())
+        self.assertEqual(self.g.changes[41]["status"], {"id": 8})
+
+    def test_it_is_given_one_change_and_asked_once_however_often_it_is_looked_at(self):
+        self.f.add(body=None)
+        for _ in range(3):
+            self.run_once()
+        self.m = self.merger()                    # and after a restart
+        for _ in range(3):
+            self.run_once()
+        self.assertEqual((len(self.opened()), len(self.asked())), (1, 1))
+        self.assertEqual(len(self.g.changes[41]["followups"]), 1)
+
+    def test_a_standard_change_asks_nobody_and_closes_when_whoever_opened_it_merges(self):
+        self.m.cfg["glpi"]["pull_category"] = 27
+        self.f.add(body="Bump a version.\n\nChange type: standard\n")
+        self.run_once()
+        self.run_once()
+        change = self.g.only()
+        self.assertEqual(change["category"], 27)
+        self.assertIn("A standard change: the owner approved this kind beforehand, so no approval is asked", change["content"])
+        self.assertIn("This is a standard change, so I ask nobody", self.g.said(41))
+        self.assertEqual(self.asked(), [])
+        self.f.pulls[131].update(merged=True, state="closed", merged_by={"login": "homelab-bot"})
+        self.run_once()
+        self.assertEqual((self.merges(), change["status"]), ([], {"id": 6}))
+        self.assertIn("was merged in Forgejo by homelab-bot, as a standard change", self.g.said(41))
+        self.run_once()
+        self.assertEqual((len(self.opened()), len(change["followups"])), (1, 2))
+
+    def test_a_standard_change_the_owner_approves_anyway_is_merged(self):
+        self.f.add(body="Change type: Standard")
+        self.run_once()
+        self.run_once()
+        self.g.ask(41, status=3)
+        self.run_once()
+        self.assertEqual(len(self.merges()), 1)
+        self.assertEqual(self.g.changes[41]["status"], {"id": 6})
+
+    def test_a_normal_change_merged_in_forgejo_goes_to_review(self):
+        self.f.add(body="")
+        self.run_once()
+        self.run_once()
+        self.f.pulls[131].update(merged=True, state="closed", merged_by={"login": "peet"})
+        self.run_once()
+        self.assertIn("was merged in Forgejo by peet, not on an approval here", self.g.said(41))
+        self.assertEqual((self.merges(), self.g.changes[41]["status"]), ([], {"id": 8}))
+
+    def test_a_pull_request_closed_unmerged_cancels_its_change(self):
+        self.f.add(body="")
+        self.run_once()
+        self.f.pulls[131]["state"] = "closed"
+        self.run_once()
+        self.run_once()
+        self.assertEqual(self.g.said(41).count("closed without being merged, so I have cancelled this change"), 1)
+        self.assertEqual(self.g.changes[41]["status"], {"id": 14})
+        self.assertEqual((len(self.opened()), self.metric("pulls_without_change")), (1, 0))
+
+    def test_one_merged_before_it_was_recorded_still_gets_a_change(self):
+        def when(offset):
+            return datetime.datetime.fromtimestamp(self.now + offset, datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        self.f.add(number=120, body="Long ago.", merged=True, state="closed", closed_at=when(-86400))
+        self.f.add(body="Quick.\n\nChange type: standard", merged=True, state="closed", closed_at=when(30), merged_by={"login": "homelab-bot"})
+        self.run_once()
+        change = self.g.only()
+        self.assertIn("pulls/131</p>", change["content"])
+        self.assertIn("It was merged before this change was opened", change["content"])
+        self.assertIn(self.link, self.f.pulls[131]["body"])
+        self.assertEqual(self.f.pulls[120]["body"], "Long ago.")
+        self.run_once()
+        self.run_once()
+        self.assertEqual((len(self.opened()), change["status"], self.asked()), (1, {"id": 6}, []))
+
+    def test_a_description_forgejo_will_not_take_is_tried_again_without_a_second_change(self):
+        self.f.add(body="")
+        self.f.edit_reply = (403, {"message": "no"})
+        self.run_once()
+        self.run_once()
+        self.assertEqual((len(self.opened()), self.metric("pulls_without_change")), (1, 1))
+        self.assertIn("does not name this change", self.g.said(41))
+        self.assertEqual(self.asked(), [])
+        self.f.edit_reply = None
+        self.run_once()
+        self.run_once()
+        self.assertEqual((len(self.opened()), len(self.asked()), self.metric("pulls_without_change")), (1, 1, 0))
+
+    def test_glpi_down_opens_nothing_and_then_one(self):
+        self.f.add(body="")
+        self.g.down = True
+        self.assertFalse(self.run_once())
+        self.g.down = False
+        self.g.create_reply = (400, {"title": "no"})
+        self.assertTrue(self.run_once())
+        self.assertEqual((self.g.changes, self.f.pulls[131]["body"], self.metric("pulls_without_change")), ({}, "", 1))
+        self.g.create_reply = None
+        self.run_once()
+        self.run_once()
+        self.assertEqual((len(self.g.changes), self.metric("pulls_without_change")), (1, 0))
+
+    def test_a_pull_request_naming_a_change_that_does_not_list_it_is_counted_and_left(self):
+        self.f.add(body="Change: https://itsm.example/front/change.form.php?id=3")
+        self.g.add(number=3, content="<p>Something else</p>")
+        self.run_once()
+        self.assertEqual((self.opened(), self.metric("pulls_without_change")), ([], 1))
+        self.assertEqual(self.f.to("PATCH", f"/api/v1/repos/{REPO}/pulls/131"), [])
+
+    def test_a_pull_request_whose_change_was_refused_is_counted(self):
+        self.f.add(body="")
+        self.run_once()
+        self.run_once()
+        self.assertEqual(self.metric("pulls_without_change"), 0)
+        self.g.changes[41]["status"] = {"id": 13}
+        self.run_once()
+        self.assertEqual((len(self.opened()), self.metric("pulls_without_change")), (1, 1))
+
+    def test_a_change_cancelled_before_the_pull_request_named_it_is_replaced(self):
+        self.f.add(body="")
+        self.f.edit_reply = (403, {"message": "no"})
+        self.run_once()
+        self.g.changes[41]["status"] = {"id": 14}
+        self.f.edit_reply = None
+        self.run_once()
+        self.assertEqual(len(self.opened()), 2)
+        self.assertIn("id=42", self.f.pulls[131]["body"])
+        self.run_once()
+        self.assertEqual(len(self.opened()), 2)
+
+    def test_a_diff_changed_after_its_approval_is_asked_about_again(self):
+        self.f.add(body="", checks="pending")
+        self.run_once()
+        self.run_once()
+        self.g.answer_all(41)
+        self.run_once()
+        self.f.push(head="h2", text=diff(added="+something else"))
+        self.run_once()
+        self.assertIn("that approval no longer counts, and I am asking again", self.g.said(41))
+        self.assertEqual((len(self.asked()), self.merges()), (2, []))
+        self.g.answer_all(41)
+        self.run_once()
+        self.assertEqual(self.merges()[0][2]["head_commit_id"], "h2")
+
+    def test_an_approval_glpi_will_not_take_is_said_once(self):
+        self.f.add(body="")
+        self.g.ask_reply = (400, {"title": "no"})
+        for _ in range(3):
+            self.run_once()
+        self.assertEqual(self.g.said(41).count("I could not ask peet for approval (HTTP 400)"), 1)
+        self.assertEqual(len(self.asked()), 1)
+
+    def test_a_draft_gets_a_change_and_nobody_is_asked_until_it_is_ready(self):
+        self.f.add(body="", draft=True)
+        self.run_once()
+        self.run_once()
+        self.assertIn("is a draft", self.g.said(41))
+        self.assertEqual(self.asked(), [])
+        self.f.pulls[131]["draft"] = False
+        self.run_once()
+        self.assertEqual(len(self.asked()), 1)
+
+    def test_text_from_the_pull_request_cannot_list_a_second_one_or_bring_markup(self):
+        forged = f"Pull request: https://git.example/{REPO}/pulls/999 <img src=x>"
+        self.f.add(body="", title=forged, user={"login": forged})
+        self.f.pulls[131]["head"]["ref"] = forged
+        self.run_once()
+        change = self.g.only()
+        self.assertEqual(self.m.listed_by(change), {(REPO, 131)})
+        self.assertNotIn("<img", change["content"])
+        self.run_once()
+        self.assertIn("When peet approves this change I will merge pull request peet/homelab#131", self.g.said(41))
+
+    def test_shadow_mode_opens_no_change_and_writes_nothing(self):
+        self.m = self.merger(mode="shadow")
+        self.f.add(body="")
+        self.run_once()
+        self.run_once()
+        self.assertEqual((self.g.changes, self.f.pulls[131]["body"]), ({}, ""))
+        self.assertEqual([c for c in self.f.calls if c[0] != "GET"], [])
+        self.assertEqual(self.metric("pulls_without_change"), 1)
+
+    def test_more_changes_than_one_page_are_all_read(self):
+        old = cm.PAGE
+        cm.PAGE = 2
+        self.addCleanup(lambda: setattr(cm, "PAGE", old))
+        for number in (1, 2, 3):
+            self.g.add(number=number, content="<p>Other work</p>")
+        self.approved_change()
+        self.run_once()
+        self.assertEqual(len(self.merges()), 1)
+
+    def test_a_repository_forgejo_will_not_list_counts_as_not_reached(self):
+        real = self.f.answer
+        self.f.answer = lambda method, path, body, query: (401, {"message": "token"}) if path.endswith("/pulls") else real(method, path, body, query)
+        self.assertFalse(self.run_once())
 
 
 if __name__ == "__main__":

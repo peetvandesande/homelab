@@ -66,11 +66,15 @@ without asking.
    `FORGEJO_TOKEN` in `~/projects/homelab-private/forgejo-automation.env`,
    passed via `GIT_CONFIG_*` http.extraHeader and `curl -K -`, never argv or
    output. `--cacert ca/rootca/certs/root.crt`.
-3. Open the PR by API, wait for `checks / checks (push)`, then merge
-   (`{"Do":"rebase","delete_branch_after_merge":true}`) – **unless** it is
-   material: exposes a service, touches an outward-facing path, or changes
-   ruby, jennie, the router or a reboot/act-on-its-own policy. Those are opened
-   and left for the owner. Never force-push; never push to GitHub.
+3. Open the PR by API. Every PR has a change in GLPI: `change-merge` opens it
+   within a minute and writes a `Change:` line into the description, so leave
+   that line alone. If the PR is **not material**, put `Change type: standard`
+   on a line of its own in the description, wait for `checks / checks (push)`,
+   then merge (`{"Do":"rebase","delete_branch_after_merge":true}`). If it is
+   **material** – exposes a service, touches an outward-facing path, or changes
+   ruby, jennie, the router or a reboot/act-on-its-own policy – leave that line
+   out and leave the PR: the owner is asked for approval on its change in GLPI,
+   and the approval merges it. Never force-push; never push to GitHub.
 4. Confirm the runner applied it (the host's state, not just a green run).
 
 ## Secrets

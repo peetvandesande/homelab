@@ -59,6 +59,9 @@ read_at=$($R "sed -n 's/^change_merge_last_success_timestamp_seconds //p' /var/l
 [[ -n $read_at && $(( $(date +%s) - $(printf '%.0f' "${read_at:-0}") )) -lt 180 ]] \
   && pass "change-merge read GLPI and Forgejo in the last three minutes" \
   || bad "change-merge read GLPI and Forgejo in the last three minutes" "journalctl -u change-merge on lexie"
+without=$($R "sed -n 's/^change_merge_pulls_without_change //p' /var/lib/change-merge-metrics/change-merge.prom")
+[[ $without == 0 ]] && pass "every open pull request has an open change" \
+  || bad "every open pull request has an open change" "${without:-no metric}; journalctl -u change-merge on lexie names them"
 mode=$($R "sed -n 's/^change_merge_live //p' /var/lib/change-merge-metrics/change-merge.prom")
 pass "change-merge is $([[ $mode == 1 ]] && echo live || echo in shadow mode)"
 

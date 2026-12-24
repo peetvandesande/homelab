@@ -245,8 +245,8 @@ account on :9097: it turns Grafana alerts into GLPI tickets and works each throu
 runbook engine, a small model, the responder and then the owner. Built but not yet
 receiving Grafana's alerts.
 
-**Lexie also runs `change-merge`**, as its own `change-merge` account: it merges the pull
-  request a GLPI change lists once the owner has approved the change, and holds the one Forgejo
+**Lexie also runs `change-merge`**, as its own `change-merge` account: it opens a GLPI change for every
+  pull request, merges the pull request once the owner has approved its change, and holds the one Forgejo
   token on lexie that can write to this repository. `servicedesk/CLAUDE.md`, "Merging on approval".
 
 **Lexie also runs the runbook engine**, as a `runbook` account that matches

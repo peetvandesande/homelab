@@ -143,16 +143,16 @@ rights, the account's profile and groups, and the entity's autoclose.
 | | |
 |---|---|
 | Groups | `Line 1 – Triage`, `Line 2 – Investigation` (the `service-desk` account), `Line 3 – Owner` (`peet`) |
-| Profile `Service desk` | Central interface. Tickets: create, update (which is also solve), see all, assign; changes: see all, create, update, so the desk can open and close a patching change, and ask for an approval, which is the least right that shows approvals to `change-merge` (it cannot answer one); followups and tasks, public and private; computers, network equipment, appliances and software read-only; knowledge base read; put a service level on a ticket; **nothing** in setup or administration. |
+| Profile `Service desk` | Central interface. Tickets: create, update (which is also solve), see all, assign; changes: see all, create, update, so the desk can open and close a patching change, and ask for an approval, as `change-merge` does of the owner on a change it opens, which is also the least right that shows it the approvals (it cannot answer one); followups and tasks, public and private; computers, network equipment, appliances and software read-only; knowledge base read; put a service level on a ticket; **nothing** in setup or administration. |
 | Account `service-desk` | That profile alone and by default – GLPI's rules add Self-Service to every new account, and `ensure.php` takes it off. Password generated once into `/etc/glpi-homelab/service-desk-password`. |
-| Categories | `Alert` with ten children (Availability, Capacity, Certificates, Backups, DNS, Network, Security and patching, Monitoring, Mail, Application). `Standard change` (changes only) with one child, `Security patching`, which the owner has pre-approved, so a change in it needs no approval step. The owner's own categories are not touched. |
+| Categories | `Alert` with ten children (Availability, Capacity, Certificates, Backups, DNS, Network, Security and patching, Monitoring, Mail, Application). `Standard change` (changes only) with two children, `Security patching` and `Routine repository change`, kinds the owner has pre-approved, so a change in either needs no approval step. The owner's own categories are not touched. |
 | Request type | `Monitoring` |
 | SLM `Lab` | Time to resolve: Critical 4 h, High 24 h, Medium 3 days, Low 14 days. The service desk may put one on a ticket (without that right the API accepts the field and ignores it). |
 | Entity | A solved ticket closes itself after 7 days. |
 
 `/etc/glpi-homelab/service-desk.json` (root, 0600) is what the lexie side reads:
 the URL, the client id and secret, the account's login, and the ids of the
-groups (`line1`..`line3`), the categories (by name, plus `category_alert` and `change_category`), the
+groups (`line1`..`line3`), the categories (by name, plus `category_alert`, `change_category` and `pull_category`), the
 SLAs (by name), the request type and the owner's user. It is rewritten when an id
 changes, so it never needs reading from GLPI at run time.
 

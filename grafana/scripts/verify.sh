@@ -107,6 +107,7 @@ RULE_UIDS=(
   systemd-unit-activating systemd-unit-failed textfile-collector-error
   # change-merge.yaml
   change-merge-stuck
+  change-merge-unrecorded
   # backup.yaml
   backup-restore-test-stale backup-stale ovh-backup-stale sally-certificate-expiring
   sally-pool-unhealthy sally-tasks-failed sally-on-too-long

@@ -241,7 +241,7 @@
       "name": "Service desk",
       "type": "Automation",
       "criticality": "medium",
-      "summary": "Turns every Grafana alert into a GLPI ticket and works it through a runbook, an AI investigation and the owner. Merges a change's pull request once the owner approves the change.",
+      "summary": "Turns every Grafana alert into a GLPI ticket and works it through a runbook, an AI investigation and the owner. Opens a change for every pull request, and merges the pull request once the owner approves the change.",
       "hosts": ["lexie"],
       "depends_on": ["glpi", "responder", "runbooks", "home-assistant", "forgejo"],
       "jobs": [],
