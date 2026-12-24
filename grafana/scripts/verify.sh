@@ -105,6 +105,8 @@ RULE_UIDS=(
   # homelab.yaml, group fleet
   disk-low host-down mailcow-container-down memory-low service-target-down
   systemd-unit-activating systemd-unit-failed textfile-collector-error
+  # change-merge.yaml
+  change-merge-stuck
   # backup.yaml
   backup-restore-test-stale backup-stale ovh-backup-stale sally-certificate-expiring
   sally-pool-unhealthy sally-tasks-failed sally-on-too-long

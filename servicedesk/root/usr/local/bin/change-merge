@@ -1,0 +1,414 @@
+#!/usr/bin/env python3
+"""change-merge: merge the pull request a GLPI change lists, once the owner has approved the change.
+
+Managed from homelab/servicedesk. Standard library only.
+
+A change in GLPI names one pull request on a line of its own:
+
+  Pull request: https://git.sogode.com/peet/homelab/pulls/131
+
+and the pull request's description names the change back:
+
+  Change: https://itsm.sogode.com/front/change.form.php?id=4
+
+Every minute this reads the open changes. For one that lists a pull request it says on the change
+what an approval will merge, and when every approval on the change is accepted, one of them asked
+of the owner, it merges that pull request through Forgejo's API. Forgejo's own protection of main
+still decides: the checks must have passed on a branch that is up to date, and this never forces.
+
+It is its own account and its own program because the token it holds can write to the repository
+the estate is deployed from. The service desk, which reads alert text and talks to models, never
+sees that token, and nothing can ask this program to merge: it reads GLPI and decides for itself.
+
+What stops a merge nobody approved:
+  - only an approval asked of the owner counts, and GLPI lets only the person asked answer one;
+  - the pull request must name the change, so a change edited to list another one merges nothing;
+  - the approval covers the diff as it was when it was given: if the diff changes afterwards, that
+    approval no longer counts and a new one is needed. A rebase onto main does not change the diff.
+"""
+import hashlib
+import html
+import json
+import os
+import re
+import subprocess
+import sys
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+
+EVERY = 60                 # seconds between looks at GLPI
+ACCEPTED = 3               # a validation's status, and a change's global one
+OVER = {5, 6, 13, 14, 15}  # solved, closed, in review, cancelled, refused: nothing is merged for these
+RETRY_MAX = 3600           # a merge Forgejo refuses is tried again, less and less often, up to hourly
+MAX_DIFF = 5 * 1024 * 1024
+ACTION = "merge:pull-request"
+TAGS = re.compile(r"<[^>]*>")
+REPO = r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+"
+
+
+class Unreachable(Exception):
+    """A peer did not answer: a network error, a timeout, a 429 or a 5xx. The next run tries again."""
+
+
+class HttpError(Exception):
+    def __init__(self, status, body=""):
+        super().__init__(f"HTTP {status}: {body[:200]}")
+        self.status, self.body = status, body
+
+
+def log(*message):
+    print(*message, file=sys.stderr, flush=True)
+
+
+def http(method, url, body=None, headers=None, form=None, raw=False, timeout=30):
+    """Parsed JSON, or text when raw. Raises Unreachable or HttpError, nothing else."""
+    head, data = dict(headers or {}), None
+    if form is not None:
+        data = urllib.parse.urlencode(form).encode()
+        head["Content-Type"] = "application/x-www-form-urlencoded"
+    elif body is not None:
+        data = json.dumps(body).encode()
+        head["Content-Type"] = "application/json"
+    request = urllib.request.Request(url, data=data, method=method, headers=head)
+    try:
+        with urllib.request.urlopen(request, timeout=timeout) as reply:
+            got = reply.read(MAX_DIFF + 1)
+    except urllib.error.HTTPError as error:
+        text = error.read(500).decode("utf-8", "replace")
+        if error.code == 429 or error.code >= 500:
+            raise Unreachable(f"HTTP {error.code}: {text[:200]}") from None
+        raise HttpError(error.code, text) from None
+    except (urllib.error.URLError, OSError) as error:
+        raise Unreachable(str(error)[:200]) from None
+    if raw:
+        return got.decode("utf-8", "replace")
+    try:
+        return json.loads(got) if got.strip() else None
+    except ValueError:
+        raise HttpError(200, "not JSON") from None
+
+
+def esc(text):
+    return html.escape(str(text), quote=False).replace("\n", "<br>")
+
+
+def one_line(text, limit=200):
+    return " ".join(str(text).split())[:limit]
+
+
+def plain(content):
+    """A GLPI body as one line of text: tags out, entities read."""
+    return " ".join(html.unescape(TAGS.sub(" ", str(content or ""))).split())
+
+
+def patch_id(diff, head):
+    """What an approval covers: the files and the lines added and removed, and nothing a rebase
+    moves (blob ids, line numbers, context). A diff too big to read, or with binary files, whose
+    content a text diff does not show, is tied to its commit instead."""
+    if len(diff) > MAX_DIFF or "\nGIT binary patch" in diff or re.search(r"^Binary files ", diff, re.M):
+        return "commit:" + head
+    kept = [line for line in diff.splitlines()
+            if line[:1] in "+-" or line.startswith(("diff --git ", "rename ", "new file", "deleted file", "old mode", "new mode"))]
+    return hashlib.sha256("\n".join(kept).encode()).hexdigest()[:20]
+
+
+class Merger:
+    """All the logic; main() only loops. Tests drive run() against local servers with a clock they move."""
+
+    def __init__(self, config, clock=time.time):
+        self.cfg, self.clock = config, clock
+        self.token, self.expires = None, 0
+        self.owner_name, self.owner = next(iter(config["glpi"]["users"].items()))
+        self.repos = set(config["repos"])
+        self.live = config.get("mode", "live") == "live"
+        self.listed = re.compile(r"Pull request:\s*" + re.escape(config["forgejo_url"]) + rf"/({REPO})/pulls/([0-9]{{1,9}})(?![0-9A-Za-z/])")
+        self.state = self.load()
+
+    # ---- what is remembered: per change, what was said and what an approval covered
+
+    def load(self):
+        try:
+            with open(self.cfg["state"]) as f:
+                state = json.load(f)
+        except (OSError, ValueError):
+            state = {}
+        state.setdefault("changes", {})
+        state.setdefault("counters", {})
+        return state
+
+    def save(self):
+        path = self.cfg["state"]
+        with open(path + ".tmp", "w") as f:
+            json.dump(self.state, f)
+        os.replace(path + ".tmp", path)
+
+    def count(self, name):
+        self.state["counters"][name] = self.state["counters"].get(name, 0) + 1
+
+    # ---- peers
+
+    def login(self):
+        c = self.cfg["glpi"]
+        try:
+            data = http("POST", c["url"] + "/token", form={
+                "grant_type": "password", "scope": "api", "client_id": c["client_id"],
+                "client_secret": c["client_secret"], "username": c["username"], "password": c["password"]})
+        except HttpError as error:
+            raise Unreachable(f"GLPI refused the login: {error}") from None
+        self.token, self.expires = data["access_token"], self.clock() + int(data.get("expires_in", 3600))
+
+    def glpi(self, method, path, body=None):
+        for attempt in (1, 2):
+            if not self.token or self.clock() >= self.expires - 60:
+                self.login()
+            try:
+                return http(method, self.cfg["glpi"]["url"] + path, body, {"Authorization": f"Bearer {self.token}"})
+            except HttpError as error:
+                # GLPI answers a token it does not accept with 400 "Invalid OAuth token", an expired one with 401.
+                stale = error.status == 401 or (error.status == 400 and "oauth token" in str(error).lower())
+                if not stale or attempt == 2:
+                    raise
+                self.token = None
+
+    def forgejo(self, method, path, body=None, raw=False):
+        return http(method, f"{self.cfg['forgejo_url']}/api/v1{path}", body,
+                    {"Authorization": f"token {self.cfg['forgejo_token']}"}, raw=raw)
+
+    def tell(self, number, s, key, text):
+        """A followup on the change, once for each thing worth saying. True if it was new."""
+        if key in s["said"]:
+            return False
+        self.glpi("POST", f"/Assistance/Change/{number}/Timeline/Followup", {"content": esc(text), "is_private": False})
+        s["said"] = (s["said"] + [key])[-40:]
+        return True
+
+    def action(self, env, *args):
+        """Write to the audit trail. Raises if it could not be written, and the caller then does not act."""
+        result = subprocess.run([self.cfg["action_log"], *args], env=dict(os.environ, **env), capture_output=True, text=True, timeout=30)
+        if result.returncode:
+            raise RuntimeError(f"the action log could not be written: {one_line(result.stderr)}")
+        return result.stdout.strip()
+
+    # ---- one look at GLPI
+
+    def run(self):
+        """One pass. True if GLPI and Forgejo both answered."""
+        ok = True
+        try:
+            self.step()
+        except Unreachable as error:
+            ok = False
+            log(f"not reached, trying again in a minute: {one_line(error)}")
+        finally:
+            self.save()
+        self.write_metrics(ok)
+        return ok
+
+    def step(self):
+        query = urllib.parse.quote("status.id!=5;status.id!=6", safe=";=!:")
+        open_now = set()
+        for item in self.glpi("GET", f"/Assistance/Change?filter={query}&limit=200") or []:
+            if item.get("is_deleted") or (item.get("status") or {}).get("id") in OVER:
+                continue
+            open_now.add(str(item["id"]))
+            try:
+                self.change(item)
+            except Unreachable:
+                raise
+            except Exception as error:  # one bad change never stops the rest
+                log(f"change {item['id']}: {one_line(error)}")
+        for key in [k for k in self.state["changes"] if k not in open_now]:
+            del self.state["changes"][key]
+
+    def change(self, item):
+        number = int(item["id"])
+        listed = {(m.group(1), int(m.group(2))) for m in self.listed.finditer(plain(item.get("content")))}
+        if not listed:
+            self.state["changes"].pop(str(number), None)   # not a change this program has anything to do with
+            return
+        s = self.state["changes"].setdefault(str(number), {"said": []})
+        if s.get("done"):
+            if s.get("note"):   # the merge happened and GLPI has not been told yet
+                self.tell(number, s, "merged", s["note"])
+                del s["note"]
+            return
+        if len(listed) > 1:
+            return self.tell(number, s, "several", "This change lists more than one pull request, so I will merge none of them. List one.")
+        repo, pr = listed.pop()
+        name = f"{repo}#{pr}"
+        if repo not in self.repos:
+            return self.tell(number, s, f"repo:{repo}", f"I do not merge in {repo}, so pull request {name} is left for a person.")
+        try:
+            p = self.forgejo("GET", f"/repos/{repo}/pulls/{pr}")
+        except HttpError as error:
+            return self.tell(number, s, f"unread:{name}:{error.status}", f"I cannot read pull request {name} (HTTP {error.status}), so I will not merge it.")
+        problem = self.unfit(p, repo, name, number, s)
+        if problem:
+            return self.tell(number, s, *problem)
+        head = p["head"]["sha"]
+        plan = f"{name}@{patch_id(self.forgejo('GET', f'/repos/{repo}/pulls/{pr}.diff', raw=True), head)}"
+        if s.get("plan") != plan:
+            late = bool(s.get("approved"))
+            if late:   # what was approved is no longer what would be merged
+                s["void"] = sorted(set(s.get("void", [])) | set(s.get("counted", [])))
+                s.pop("approved", None), s.pop("approved_at", None), s.pop("counted", None)
+            s.update(plan=plan, tries=0, retry_at=0)
+            self.tell(number, s, f"plan:{plan}", (
+                f"When {self.owner_name} approves this change I will merge pull request {name}, “{one_line(p.get('title'), 120)}”: "
+                f"commit {head[:10]}, {p.get('changed_files', '?')} file(s), +{p.get('additions', '?')} -{p.get('deletions', '?')}. "
+                "The approval must be asked of them by name. It covers this diff: if the diff changes afterwards I will ask for approval again."
+                + (" The diff has changed since it was approved, so that approval no longer counts. Ask for approval again." if late else "")))
+        counted = self.approvals(item, number, s)
+        if not counted:
+            return
+        if not s.get("approved"):
+            s.update(approved=True, approved_at=self.clock(), counted=counted)
+        self.merge(number, s, p, repo, pr, name)
+
+    def unfit(self, p, repo, name, number, s):
+        """(key, text) for a pull request this must not merge, or None."""
+        if p.get("merged"):
+            s["done"] = True
+            return f"merged-already:{name}", f"Pull request {name} is already merged, so there is nothing for me to do."
+        if p.get("state") != "open":
+            return f"closed:{name}", f"Pull request {name} is closed, so I will not merge it."
+        if p.get("draft") or str(p.get("title", "")).upper().startswith(("WIP:", "[WIP]", "DRAFT:")):
+            return f"draft:{name}", f"Pull request {name} is a draft. I will go on when it is ready."
+        base, head = p.get("base") or {}, p.get("head") or {}
+        if base.get("ref") != ((base.get("repo") or {}).get("default_branch") or "main"):
+            return f"base:{name}", f"Pull request {name} is not into the main branch, so I will not merge it."
+        if ((head.get("repo") or {}).get("full_name")) != repo:
+            return f"fork:{name}", f"Pull request {name} comes from a fork, where the checks never ran. A person pushes it to {repo} first."
+        link = self.cfg["change_url"].format(id=number)
+        if not re.search(r"Change:\s*" + re.escape(link) + r"(?![0-9])", str(p.get("body") or "")):
+            return f"unnamed:{name}", (f"Pull request {name} does not name this change, so I will not merge it. "
+                                       f"Add this line to its description and I will go on: Change: {link}")
+        return None
+
+    def approvals(self, item, number, s):
+        """The ids of the approvals that count, or [] while the change is not approved: every approval
+        on it accepted, and at least one of them asked of the owner by name and not spent on an earlier diff."""
+        if item.get("global_validation") != ACCEPTED:
+            return []
+        listed = [e.get("item") if isinstance(e.get("item"), dict) else e
+                  for e in self.glpi("GET", f"/Assistance/Change/{number}/Timeline/Validation") or [] if isinstance(e, dict)]
+        if not listed or any(v.get("status") != ACCEPTED for v in listed):
+            return []
+        return [v["id"] for v in listed if v.get("requested_approver_type") == "User"
+                and v.get("requested_approver_id") == self.owner and v.get("id") not in s.get("void", [])]
+
+    def merge(self, number, s, p, repo, pr, name):
+        head, base = p["head"]["sha"], p["base"]["ref"]
+        if self.clock() < s.get("retry_at", 0):
+            return
+        checks = (self.forgejo("GET", f"/repos/{repo}/commits/{head}/status") or {}).get("state") or "pending"
+        if checks in ("failure", "error"):
+            return self.tell(number, s, f"failed:{head}", f"Approved, but the checks failed on commit {head[:10]} of pull request {name}, so I will not merge it.")
+        tip = ((self.forgejo("GET", f"/repos/{repo}/branches/{urllib.parse.quote(base, safe='')}") or {}).get("commit") or {}).get("id")
+        if p.get("merge_base") != tip:
+            return self.catch_up(number, s, repo, pr, name, head)
+        if checks != "success":
+            return self.tell(number, s, f"waiting:{head}", f"Approved. I am waiting for the checks on commit {head[:10]} of pull request {name}.")
+        if not self.live:
+            return self.tell(number, s, f"shadow:{head}", f"Shadow mode: I would merge pull request {name} at commit {head[:10]} now, and have not.")
+        env = {"ACTION_ACTOR": "change-merge", "ACTION_TRIGGER": f"GLPI change {number} approved by {self.owner_name}",
+               "ACTION_COMMIT": head, "ACTION_URL": str(p.get("html_url") or "")}
+        action_id = self.action(env, "start", f"--action={ACTION}", f"--targets={name}")
+        try:
+            self.forgejo("POST", f"/repos/{repo}/pulls/{pr}/merge", {"Do": "rebase", "delete_branch_after_merge": True, "head_commit_id": head})
+        except (HttpError, Unreachable) as error:
+            self.action(env, "end", action_id, f"--action={ACTION}", "failed", f"--detail={one_line(error)}")
+            if isinstance(error, Unreachable):
+                raise
+            s["tries"] = s.get("tries", 0) + 1
+            s["retry_at"] = self.clock() + min(EVERY * 2 ** s["tries"], RETRY_MAX)
+            if self.tell(number, s, f"refused:{head}:{error.status}", f"Forgejo refused to merge pull request {name} ({one_line(error.body) or error.status}). "
+                         "I will keep trying, up to hourly, while this change stays approved."):
+                self.count("refused")
+            return
+        self.action(env, "end", action_id, f"--action={ACTION}", "succeeded", f"--detail=change {number}")
+        s.update(done=True, note=(
+            f"Merged pull request {name} at commit {head[:10]}, on {self.owner_name}'s approval. The runner applies what it can reach, "
+            "and its run names the playbook for any host it cannot. This change stays open for you to review and close."))
+        self.count("merged")
+        log(f"change {number}: merged {name} at {head}")
+        try:   # the pull request says why it was merged; the merge stands without it
+            self.forgejo("POST", f"/repos/{repo}/issues/{pr}/comments",
+                         {"body": f"Merged on {self.owner_name}'s approval of change {number}: {self.cfg['change_url'].format(id=number)}"})
+        except (HttpError, Unreachable) as error:
+            log(f"change {number}: could not comment on {name}: {one_line(error)}")
+        self.tell(number, s, "merged", s["note"])
+        del s["note"]
+
+    def catch_up(self, number, s, repo, pr, name, head):
+        """main has moved since the branch was cut, and Forgejo merges only a branch that is up to date:
+        rebase it once, and let the checks run again. The diff, which is what was approved, stays the same."""
+        if not self.live:
+            return self.tell(number, s, f"shadow-behind:{head}", f"Shadow mode: pull request {name} is behind main. I would rebase it onto main and wait for its checks, and have not.")
+        if s.get("caught_up") == head:
+            return
+        s["caught_up"] = head
+        try:
+            self.forgejo("POST", f"/repos/{repo}/pulls/{pr}/update?style=rebase")
+        except HttpError as error:
+            return self.tell(number, s, f"behind:{head}", f"Approved, but pull request {name} is behind main and Forgejo could not rebase it "
+                             f"({one_line(error.body) or error.status}). It needs a person; I will go on when it is up to date.")
+        self.tell(number, s, f"rebased:{head}", f"Approved. main has moved, so I have rebased pull request {name} onto it and am waiting for its checks. The diff is the same.")
+
+    # ---- metrics
+
+    def write_metrics(self, ok):
+        path = self.cfg.get("prom")
+        if not path:
+            return
+        now = self.clock()
+        if ok:
+            self.state["last_success"] = now
+        waiting = [now - s["approved_at"] for s in self.state["changes"].values() if s.get("approved") and not s.get("done")]
+        counters = self.state["counters"]
+        rows = [("merged_total", "counter", "Pull requests merged on an approved change.", counters.get("merged", 0)),
+                ("refused_total", "counter", "Merges Forgejo refused, counted once for each commit and reason.", counters.get("refused", 0)),
+                ("approved_waiting", "gauge", "Approved changes whose pull request is not merged yet.", len(waiting)),
+                ("oldest_approved_seconds", "gauge", "How long the oldest of those has been approved.", max(waiting, default=0)),
+                ("live", "gauge", "1 when it merges, 0 in shadow mode.", int(self.live)),
+                ("last_success_timestamp_seconds", "gauge", "When GLPI and Forgejo were last both read.", self.state.get("last_success", 0)),
+                ("metrics_timestamp_seconds", "gauge", "When these metrics were written.", now)]
+        out = []
+        for name, kind, help_, value in rows:
+            out += [f"# HELP change_merge_{name} {help_}", f"# TYPE change_merge_{name} {kind}", f"change_merge_{name} {value:.12g}"]
+        try:
+            with open(path + ".tmp", "w") as f:
+                f.write("\n".join(out) + "\n")
+            os.chmod(path + ".tmp", 0o644)
+            os.replace(path + ".tmp", path)
+        except OSError as error:   # metrics never stop it
+            log(f"could not publish {path}: {error}")
+
+
+def load_config(env=os.environ):
+    with open(os.path.join(env["CREDENTIALS_DIRECTORY"], "glpi.json")) as f:
+        glpi = json.load(f)
+    return {"glpi": glpi, "forgejo_url": env.get("FORGEJO_URL", "https://git.sogode.com").rstrip("/"),
+            "forgejo_token": env["FORGEJO_TOKEN"], "repos": env.get("CHANGE_MERGE_REPOS", "peet/homelab").split(),
+            "mode": env.get("CHANGE_MERGE_MODE", "live"),
+            "change_url": "https://itsm.sogode.com/front/change.form.php?id={id}",
+            "state": env.get("CHANGE_MERGE_STATE", "/var/lib/change-merge/state.json"),
+            "prom": env.get("CHANGE_MERGE_PROM", "/var/lib/change-merge-metrics/change-merge.prom"),
+            "action_log": "/usr/local/bin/action-log"}
+
+
+def main():
+    merger = Merger(load_config())
+    log(f"change-merge started, {'live' if merger.live else 'shadow'}, for {', '.join(sorted(merger.repos))}")
+    while True:
+        try:
+            merger.run()
+        except Exception as error:  # a bug in one pass must not stop the next
+            log(f"pass failed: {one_line(error)}")
+        time.sleep(EVERY)
+
+
+if __name__ == "__main__":
+    main()

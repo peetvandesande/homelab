@@ -45,6 +45,23 @@ $R 'runuser -u service-desk -- sudo -n true' >/dev/null 2>&1 && bad "service-des
 $R 'test -L /var/lib/node_exporter/textfile/service-desk.prom' && pass "metrics are linked into the textfile collector" \
   || bad "metrics are linked into the textfile collector" "no link"
 
+echo "== change-merge"
+[[ $($R 'systemctl is-active change-merge') == active ]] && pass "change-merge active" || bad "change-merge active" "not active"
+[[ $($R 'stat -c "%U:%G %a" /etc/change-merge/change-merge.env') == "root:root 600" ]] \
+  && pass "its Forgejo token is root-only" || bad "its Forgejo token is root-only" "check /etc/change-merge"
+for account in service-desk responder forgejo-runner change-merge; do
+  $R "runuser -u $account -- cat /etc/change-merge/change-merge.env" >/dev/null 2>&1 \
+    && bad "$account cannot read the Forgejo token" "it can" || pass "$account cannot read the Forgejo token"
+done
+$R 'runuser -u change-merge -- sudo -n true' >/dev/null 2>&1 && bad "change-merge has no sudo" "it has" || pass "change-merge has no sudo"
+# It reads GLPI and Forgejo every minute, so a login or a token either refuses shows here within two.
+read_at=$($R "sed -n 's/^change_merge_last_success_timestamp_seconds //p' /var/lib/change-merge-metrics/change-merge.prom" | cut -d. -f1)
+[[ -n $read_at && $(( $(date +%s) - $(printf '%.0f' "${read_at:-0}") )) -lt 180 ]] \
+  && pass "change-merge read GLPI and Forgejo in the last three minutes" \
+  || bad "change-merge read GLPI and Forgejo in the last three minutes" "journalctl -u change-merge on lexie"
+mode=$($R "sed -n 's/^change_merge_live //p' /var/lib/change-merge-metrics/change-merge.prom")
+pass "change-merge is $([[ $mode == 1 ]] && echo live || echo in shadow mode)"
+
 echo "== endpoint"
 c=$(code "$URL/health" wrong); [[ $c == 401 ]] && pass "a wrong token is refused (401)" || bad "a wrong token is refused" "$c"
 c=$(code "$URL/health"); [[ $c == 200 ]] && pass "/health answers 200" || bad "/health answers 200" "$c"

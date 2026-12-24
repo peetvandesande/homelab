@@ -143,6 +143,12 @@ alert tries again.
 unit is not active (NoData alerts too), and `service-desk-ai-failing`, a warning at three
 failed first-line model calls in a row. Neither is sent to the desk.
 
+`change-merge.yaml` has one rule, `change-merge-stuck`, a warning when a change approved in
+GLPI has waited two hours for its pull request to merge, or `change-merge` on lexie has not read
+both GLPI and Forgejo for fifteen minutes (`servicedesk/CLAUDE.md`, "Merging on approval"). The two
+conditions are added, not joined with `or`: both carry the same labels, and `or` keeps the left
+side alone. NoData is OK, because the rule is provisioned before a person has installed the program.
+
 `backup.yaml` covers the backups to sally (`sally/CLAUDE.md`): its two staleness
 rules treat NoData as alerting, so it must follow the first backup job.
 `sally-on-too-long` fires when sally has been on for 7 hours on end, two past
@@ -154,7 +160,7 @@ stale backup, overdue lock renewal or restore test, a lock running short,
 storage near the included 1 TB, and a night that changed over a tenth of a
 host's data, which is what mass encryption looks like.
 
-Seventy-two rules in all, and **a new one goes in `verify.sh`'s `RULE_UIDS`** — the
+Seventy-three rules in all, and **a new one goes in `verify.sh`'s `RULE_UIDS`** — the
 same requirement as `DASHBOARD_UIDS`, and for the same reason: a rule absent
 from the list is not asserted, so a provisioning error would drop it silently.
 `verify.sh` cross-checks the list against the uids in the provisioned files, so

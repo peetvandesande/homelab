@@ -1,0 +1,67 @@
+# change-merge on lexie (homelab/servicedesk), which merges the pull request a GLPI change lists once the
+# owner has approved the change. Managed from homelab/grafana. It goes to the service desk like any alert.
+apiVersion: 1
+
+groups:
+  - orgId: 1
+    name: change-merge
+    folder: Homelab
+    interval: 1m
+    rules:
+      - uid: change-merge-stuck
+        title: "Approved change is not being merged"
+        condition: B
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "A change approved in GLPI has waited over two hours for its merge, or change-merge cannot read GLPI and Forgejo"
+          description: >-
+            change-merge says on the change itself why it is waiting: checks that failed or never ran, a branch
+            Forgejo could not rebase onto main, or a merge Forgejo refused. If the change says nothing new,
+            change-merge has not read both GLPI and Forgejo for fifteen minutes: journalctl -u change-merge on
+            lexie says why, and a revoked or expired Forgejo token is the likely cause. Nothing is merged while
+            this fires. servicedesk/CLAUDE.md, Merging on approval. No data means it is not installed yet.
+        noDataState: OK
+        execErrState: Alerting
+        isPaused: false
+        data:
+          - refId: A
+            relativeTimeRange:
+              from: 600
+              to: 0
+            datasourceUid: "@@PROM_DS_UID@@"
+            model:
+              editorMode: code
+              # Added, not joined with "or": both sides carry the same labels, and "or" would keep the left alone.
+              expr: >-
+                max((time() - change_merge_last_success_timestamp_seconds{job="node"} > bool 900)
+                + (change_merge_oldest_approved_seconds{job="node"} > bool 7200))
+              instant: true
+              intervalMs: 1000
+              maxDataPoints: 43200
+              refId: A
+          - refId: B
+            relativeTimeRange:
+              from: 600
+              to: 0
+            datasourceUid: __expr__
+            model:
+              type: threshold
+              expression: A
+              refId: B
+              datasource:
+                type: __expr__
+                uid: __expr__
+              conditions:
+                - type: query
+                  operator:
+                    type: and
+                  query:
+                    params: [B]
+                  reducer:
+                    type: last
+                    params: []
+                  evaluator:
+                    type: gt
+                    params: [0]
