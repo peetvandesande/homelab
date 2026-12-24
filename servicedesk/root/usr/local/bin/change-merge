@@ -16,6 +16,16 @@ what an approval will merge, and when every approval on the change is accepted, 
 of the owner, it merges that pull request through Forgejo's API. Forgejo's own protection of main
 still decides: the checks must have passed on a branch that is up to date, and this never forces.
 
+Every pull request has a change. One that names none gets one from this program, which writes both
+lines itself and asks the owner for approval. A pull request whose description has the line
+
+  Change type: standard
+
+is a standard change: the owner approved that kind beforehand, so no approval is asked, whoever
+opened it merges it once its checks pass, and the change is closed when it is merged. A change
+follows its pull request to the end: merged, it goes to review or is closed; closed unmerged, it
+is cancelled.
+
 It is its own account and its own program because the token it holds can write to the repository
 the estate is deployed from. The service desk, which reads alert text and talks to models, never
 sees that token, and nothing can ask this program to merge: it reads GLPI and decides for itself.
@@ -26,6 +36,7 @@ What stops a merge nobody approved:
   - the approval covers the diff as it was when it was given: if the diff changes afterwards, that
     approval no longer counts and a new one is needed. A rebase onto main does not change the diff.
 """
+import datetime
 import hashlib
 import html
 import json
@@ -40,12 +51,15 @@ import urllib.request
 
 EVERY = 60                 # seconds between looks at GLPI
 ACCEPTED = 3               # a validation's status, and a change's global one
-OVER = {5, 6, 13, 14, 15}  # solved, closed, in review, cancelled, refused: nothing is merged for these
+CLOSED, REVIEW, CANCELLED = 6, 8, 14
+OVER = {5, 6, 8, 13, 14}   # applied, closed, in review, refused, cancelled: nothing is merged for these
+PAGE = 200                 # changes read from GLPI at a time
 RETRY_MAX = 3600           # a merge Forgejo refuses is tried again, less and less often, up to hourly
 MAX_DIFF = 5 * 1024 * 1024
 ACTION = "merge:pull-request"
 TAGS = re.compile(r"<[^>]*>")
 REPO = r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+"
+STANDARD = re.compile(r"^\s*Change type:\s*standard\s*$", re.I | re.M)
 
 
 class Unreachable(Exception):
@@ -98,6 +112,20 @@ def one_line(text, limit=200):
     return " ".join(str(text).split())[:limit]
 
 
+def quiet(text, limit=120):
+    """Text from a pull request for a change's description, where it must not read as a second
+    "Pull request:" line: that would leave the change listing two, and nothing would be merged."""
+    return one_line(text, limit).replace("Pull request:", "Pull request")
+
+
+def stamp(text):
+    """Forgejo's time as seconds, or 0."""
+    try:
+        return datetime.datetime.fromisoformat(str(text).replace("Z", "+00:00")).timestamp()
+    except ValueError:
+        return 0
+
+
 def plain(content):
     """A GLPI body as one line of text: tags out, entities read."""
     return " ".join(html.unescape(TAGS.sub(" ", str(content or ""))).split())
@@ -124,7 +152,10 @@ class Merger:
         self.repos = set(config["repos"])
         self.live = config.get("mode", "live") == "live"
         self.listed = re.compile(r"Pull request:\s*" + re.escape(config["forgejo_url"]) + rf"/({REPO})/pulls/([0-9]{{1,9}})(?![0-9A-Za-z/])")
+        self.names = re.compile(r"Change:\s*" + re.escape(config["change_url"].format(id="")) + r"([0-9]{1,9})(?![0-9])")
+        self.lists, self.would = {}, set()
         self.state = self.load()
+        self.state.setdefault("since", self.clock())   # pull requests closed before this began are not recorded
 
     # ---- what is remembered: per change, what was said and what an approval covered
 
@@ -135,6 +166,7 @@ class Merger:
         except (OSError, ValueError):
             state = {}
         state.setdefault("changes", {})
+        state.setdefault("pulls", {})
         state.setdefault("counters", {})
         return state
 
@@ -207,11 +239,14 @@ class Merger:
         return ok
 
     def step(self):
-        query = urllib.parse.quote("status.id!=5;status.id!=6", safe=";=!:")
+        changes = self.open_changes()
+        self.lists = {}   # (repository, pull request) -> the open changes that list it
+        for item in changes:
+            for key in self.listed_by(item):
+                self.lists.setdefault(key, set()).add(int(item["id"]))
+        self.record()
         open_now = set()
-        for item in self.glpi("GET", f"/Assistance/Change?filter={query}&limit=200") or []:
-            if item.get("is_deleted") or (item.get("status") or {}).get("id") in OVER:
-                continue
+        for item in changes:
             open_now.add(str(item["id"]))
             try:
                 self.change(item)
@@ -219,21 +254,151 @@ class Merger:
                 raise
             except Exception as error:  # one bad change never stops the rest
                 log(f"change {item['id']}: {one_line(error)}")
-        for key in [k for k in self.state["changes"] if k not in open_now]:
+        for key in [k for k in self.state["changes"] if k not in open_now and not self.state["changes"][k].get("new")]:
             del self.state["changes"][key]
+        for s in self.state["changes"].values():
+            s.pop("new", None)   # opened in this pass, so GLPI's list did not have it yet
+
+    def open_changes(self):
+        query = urllib.parse.quote(";".join(f"status.id!={status}" for status in sorted(OVER)), safe=";=!:")
+        found = []
+        seen = set()
+        for start in range(0, 20 * PAGE, PAGE):
+            got = self.glpi("GET", f"/Assistance/Change?filter={query}&limit={PAGE}&start={start}") or []
+            fresh = [item for item in got if item["id"] not in seen]
+            if not fresh:   # the end, or a server that pays no heed to start and sends the first page again
+                break
+            seen.update(item["id"] for item in fresh)
+            found += [item for item in fresh if not item.get("is_deleted") and (item.get("status") or {}).get("id") not in OVER]
+        return found
+
+    def listed_by(self, item):
+        return {(m.group(1), int(m.group(2))) for m in self.listed.finditer(plain(item.get("content")))}
+
+    # ---- every pull request has a change
+
+    def record(self):
+        """Open a change for each pull request that names none, and write its address into the pull request."""
+        without = []
+        for repo in sorted(self.repos):
+            for p in self.pulls(repo):
+                name = f"{repo}#{p.get('number')}"
+                try:
+                    covered = self.recorded(repo, p, name)
+                except Unreachable:
+                    raise
+                except Exception as error:  # one bad pull request never stops the rest
+                    covered = False
+                    log(f"{name}: {one_line(error)}")
+                if not covered and p.get("state") == "open":
+                    without.append(name)
+        if without != self.state.get("without", []):
+            log("open with no open change: " + (", ".join(without) or "none"))
+        self.state["without"] = without
+
+    def pulls(self, repo):
+        """The open pull requests, and those closed since this began recording: one merged before
+        its change was opened still gets one."""
+        try:
+            found = []
+            for page in range(1, 21):
+                got = self.forgejo("GET", f"/repos/{repo}/pulls?state=open&limit=50&page={page}") or []
+                found += got
+                if not got:
+                    break
+            closed = self.forgejo("GET", f"/repos/{repo}/pulls?state=closed&sort=recentupdate&limit=50") or []
+        except HttpError as error:
+            raise Unreachable(f"Forgejo refused to list the pull requests of {repo}: {error}") from None
+        return found + [p for p in closed if stamp(p.get("closed_at")) > self.state["since"]]
+
+    def recorded(self, repo, p, name):
+        """True if this pull request has an open change, or is closed and had one. Opens one if it names none."""
+        number, is_open = int(p["number"]), p.get("state") == "open"
+        listing = self.lists.get((repo, number), set())
+        named = {int(n) for n in self.names.findall(str(p.get("body") or ""))}
+        if named:
+            self.state["pulls"].pop(name, None)
+            return not is_open or bool(named & listing)
+        if not self.live:
+            if name not in self.would:
+                log(f"shadow mode: I would open a change for pull request {name}, and have not")
+                self.would.add(name)
+            return False
+        known = (self.state["pulls"].get(name) or {}).get("change")
+        if known and is_open and known not in listing and self.gone(known):
+            known = None   # its change was closed or cancelled before the pull request named it: it gets a new one
+        if not known:
+            known = self.open_change(repo, p, name)
+            self.state["pulls"][name] = {"change": known}
+            self.state["changes"][str(known)] = {"said": [], "mine": True, "new": True}
+            self.count("opened")
+            self.save()   # before anything else can fail: a pull request is given one change, not one a minute
+            self.lists.setdefault((repo, number), set()).add(known)
+            log(f"change {known}: opened for {name}")
+        # The pull request is read again, so that a description edited a moment ago is not written over.
+        body = str((self.forgejo("GET", f"/repos/{repo}/pulls/{number}") or {}).get("body") or "")
+        if not self.names.search(body):
+            link = f"Change: {self.cfg['change_url'].format(id=known)}\n"
+            self.forgejo("PATCH", f"/repos/{repo}/pulls/{number}", {"body": (body.rstrip() + "\n\n" if body.strip() else "") + link})
+        return True
+
+    def gone(self, number):
+        try:
+            item = self.glpi("GET", f"/Assistance/Change/{number}") or {}
+        except HttpError as error:
+            if error.status == 404:
+                return True
+            raise
+        return bool(item.get("is_deleted")) or (item.get("status") or {}).get("id") in OVER
+
+    def standard(self, p):
+        return bool(STANDARD.search(str(p.get("body") or "")))
+
+    def open_change(self, repo, p, name):
+        """Only the first line is read back, and by this program alone. The rest is for people."""
+        standard = self.standard(p)
+        title = quiet(p.get("title") or "untitled", 150)
+        rows = [f"Pull request: {self.cfg['forgejo_url']}/{repo}/pulls/{p['number']}",
+                f"“{title}”, opened by {quiet((p.get('user') or {}).get('login') or 'someone', 40)} "
+                f"from branch {quiet((p.get('head') or {}).get('ref') or 'unknown', 80)}."]
+        if p.get("merged"):
+            rows.append("It was merged before this change was opened.")
+        elif p.get("state") != "open":
+            rows.append("It was closed before this change was opened.")
+        elif standard:
+            rows.append("A standard change: the owner approved this kind beforehand, so no approval is asked. "
+                        "Whoever opened it merges it once its checks pass, and I close this change then.")
+        else:
+            rows.append(f"A normal change: it waits for {self.owner_name}'s approval here, and I merge it on that approval once its checks have passed.")
+        rows.append("Opened by change-merge, because every pull request has a change.")
+        fields = {"name": f"{title} ({name})", "content": "".join(f"<p>{esc(row)}</p>" for row in rows)}
+        category = self.cfg["glpi"].get("pull_category")
+        if standard and category:
+            fields["category"] = int(category)
+        return int(self.glpi("POST", "/Assistance/Change", fields)["id"])
+
+    def ask(self, number, s, p, name):
+        """Ask the owner to approve a change this program opened. GLPI lets only them answer."""
+        try:
+            self.glpi("POST", f"/Assistance/Change/{number}/Timeline/Validation", {
+                "requested_approver_type": "User", "requested_approver_id": self.owner,
+                "submission_comment": esc(f"Approve to merge pull request {name}, “{one_line(p.get('title'), 120)}”, once its checks have passed.")})
+        except HttpError as error:
+            self.tell(number, s, f"unasked:{s.get('plan')}", f"I could not ask {self.owner_name} for approval (HTTP {error.status}). "
+                      "Ask them by name under Approvals, and I will go on from there.")
+        s["asked"] = True
+
+    # ---- one change
 
     def change(self, item):
         number = int(item["id"])
-        listed = {(m.group(1), int(m.group(2))) for m in self.listed.finditer(plain(item.get("content")))}
+        listed = self.listed_by(item)
         if not listed:
             self.state["changes"].pop(str(number), None)   # not a change this program has anything to do with
             return
         s = self.state["changes"].setdefault(str(number), {"said": []})
         if s.get("done"):
-            if s.get("note"):   # the merge happened and GLPI has not been told yet
-                self.tell(number, s, "merged", s["note"])
-                del s["note"]
-            return
+            return self.finish(number, s)
         if len(listed) > 1:
             return self.tell(number, s, "several", "This change lists more than one pull request, so I will merge none of them. List one.")
         repo, pr = listed.pop()
@@ -244,22 +409,29 @@ class Merger:
             p = self.forgejo("GET", f"/repos/{repo}/pulls/{pr}")
         except HttpError as error:
             return self.tell(number, s, f"unread:{name}:{error.status}", f"I cannot read pull request {name} (HTTP {error.status}), so I will not merge it.")
-        problem = self.unfit(p, repo, name, number, s)
+        if p.get("merged") or p.get("state") != "open":
+            return self.over(number, s, p, name)
+        problem = self.unfit(p, repo, name, number)
         if problem:
             return self.tell(number, s, *problem)
         head = p["head"]["sha"]
         plan = f"{name}@{patch_id(self.forgejo('GET', f'/repos/{repo}/pulls/{pr}.diff', raw=True), head)}"
         if s.get("plan") != plan:
-            late = bool(s.get("approved"))
+            late, asking = bool(s.get("approved")), bool(s.get("mine")) and not self.standard(p)
             if late:   # what was approved is no longer what would be merged
                 s["void"] = sorted(set(s.get("void", [])) | set(s.get("counted", [])))
-                s.pop("approved", None), s.pop("approved_at", None), s.pop("counted", None)
+                s.pop("approved", None), s.pop("approved_at", None), s.pop("counted", None), s.pop("asked", None)
             s.update(plan=plan, tries=0, retry_at=0)
             self.tell(number, s, f"plan:{plan}", (
                 f"When {self.owner_name} approves this change I will merge pull request {name}, “{one_line(p.get('title'), 120)}”: "
                 f"commit {head[:10]}, {p.get('changed_files', '?')} file(s), +{p.get('additions', '?')} -{p.get('deletions', '?')}. "
-                "The approval must be asked of them by name. It covers this diff: if the diff changes afterwards I will ask for approval again."
-                + (" The diff has changed since it was approved, so that approval no longer counts. Ask for approval again." if late else "")))
+                "The approval must be asked of them by name. It covers this diff: if the diff changes afterwards it needs approving again."
+                + (" This is a standard change, so I ask nobody: whoever opened the pull request merges it once its checks pass."
+                   if s.get("mine") and not asking else "")
+                + (" The diff has changed since it was approved, so that approval no longer counts"
+                   + (", and I am asking again." if asking else ". Ask for approval again.") if late else "")))
+        if self.live and s.get("mine") and not s.get("asked") and not self.standard(p):
+            return self.ask(number, s, p, name)
         counted = self.approvals(item, number, s)
         if not counted:
             return
@@ -267,13 +439,42 @@ class Merger:
             s.update(approved=True, approved_at=self.clock(), counted=counted)
         self.merge(number, s, p, repo, pr, name)
 
-    def unfit(self, p, repo, name, number, s):
-        """(key, text) for a pull request this must not merge, or None."""
+    def names_this(self, p, number):
+        return str(number) in self.names.findall(str(p.get("body") or ""))
+
+    def over(self, number, s, p, name):
+        """The pull request was merged or closed in Forgejo, and not by this program. If it names this
+        change, the change follows it; a change that merely lists it is only told."""
+        named = self.names_this(p, number)
         if p.get("merged"):
-            s["done"] = True
-            return f"merged-already:{name}", f"Pull request {name} is already merged, so there is nothing for me to do."
-        if p.get("state") != "open":
-            return f"closed:{name}", f"Pull request {name} is closed, so I will not merge it."
+            who, standard = quiet((p.get("merged_by") or {}).get("login") or "someone", 40), self.standard(p)
+            s.update(done=True, note=f"Pull request {name} was merged in Forgejo by {who}" + (
+                ". It does not name this change, so I leave the change as it is." if not named else
+                ", as a standard change, which needs no approval. I have closed this change." if standard else
+                ", not on an approval here. This change is now in review, for you to close."))
+            if named:
+                s["end"] = CLOSED if standard else REVIEW
+            return self.finish(number, s)
+        if not named:
+            return self.tell(number, s, f"closed:{name}", f"Pull request {name} is closed, so I will not merge it.")
+        s.update(done=True, end=CANCELLED, note=f"Pull request {name} was closed without being merged, so I have cancelled this change.")
+        return self.finish(number, s)
+
+    def finish(self, number, s):
+        """Say what is still unsaid about a pull request that is merged or closed, then give the change
+        its last status. Either can fail and is done on a later pass."""
+        if s.get("note"):
+            self.tell(number, s, "over", s["note"])
+            del s["note"]
+        if s.get("end"):
+            try:
+                self.glpi("PATCH", f"/Assistance/Change/{number}", {"status": s["end"]})
+            except HttpError as error:
+                log(f"change {number}: GLPI refused status {s['end']}: {one_line(error)}")
+            del s["end"]
+
+    def unfit(self, p, repo, name, number):
+        """(key, text) for an open pull request this must not merge, or None."""
         if p.get("draft") or str(p.get("title", "")).upper().startswith(("WIP:", "[WIP]", "DRAFT:")):
             return f"draft:{name}", f"Pull request {name} is a draft. I will go on when it is ready."
         base, head = p.get("base") or {}, p.get("head") or {}
@@ -282,7 +483,7 @@ class Merger:
         if ((head.get("repo") or {}).get("full_name")) != repo:
             return f"fork:{name}", f"Pull request {name} comes from a fork, where the checks never ran. A person pushes it to {repo} first."
         link = self.cfg["change_url"].format(id=number)
-        if not re.search(r"Change:\s*" + re.escape(link) + r"(?![0-9])", str(p.get("body") or "")):
+        if not self.names_this(p, number):
             return f"unnamed:{name}", (f"Pull request {name} does not name this change, so I will not merge it. "
                                        f"Add this line to its description and I will go on: Change: {link}")
         return None
@@ -329,9 +530,11 @@ class Merger:
                 self.count("refused")
             return
         self.action(env, "end", action_id, f"--action={ACTION}", "succeeded", f"--detail=change {number}")
-        s.update(done=True, note=(
+        standard = self.standard(p)
+        s.update(done=True, end=CLOSED if standard else REVIEW, note=(
             f"Merged pull request {name} at commit {head[:10]}, on {self.owner_name}'s approval. The runner applies what it can reach, "
-            "and its run names the playbook for any host it cannot. This change stays open for you to review and close."))
+            "and its run names the playbook for any host it cannot. "
+            + ("A standard change, so I have closed it." if standard else "This change is now in review, for you to close.")))
         self.count("merged")
         log(f"change {number}: merged {name} at {head}")
         try:   # the pull request says why it was merged; the merge stands without it
@@ -339,8 +542,7 @@ class Merger:
                          {"body": f"Merged on {self.owner_name}'s approval of change {number}: {self.cfg['change_url'].format(id=number)}"})
         except (HttpError, Unreachable) as error:
             log(f"change {number}: could not comment on {name}: {one_line(error)}")
-        self.tell(number, s, "merged", s["note"])
-        del s["note"]
+        self.finish(number, s)
 
     def catch_up(self, number, s, repo, pr, name, head):
         """main has moved since the branch was cut, and Forgejo merges only a branch that is up to date:
@@ -370,6 +572,8 @@ class Merger:
         counters = self.state["counters"]
         rows = [("merged_total", "counter", "Pull requests merged on an approved change.", counters.get("merged", 0)),
                 ("refused_total", "counter", "Merges Forgejo refused, counted once for each commit and reason.", counters.get("refused", 0)),
+                ("changes_opened_total", "counter", "Changes opened for a pull request that named none.", counters.get("opened", 0)),
+                ("pulls_without_change", "gauge", "Open pull requests with no open change that lists them.", len(self.state.get("without", []))),
                 ("approved_waiting", "gauge", "Approved changes whose pull request is not merged yet.", len(waiting)),
                 ("oldest_approved_seconds", "gauge", "How long the oldest of those has been approved.", max(waiting, default=0)),
                 ("live", "gauge", "1 when it merges, 0 in shadow mode.", int(self.live)),

@@ -3,6 +3,7 @@
   "AI responder is failing": {"category": "Monitoring", "service": "responder"},
   "Alert rule evaluation is failing": {"category": "Monitoring", "service": "grafana"},
   "Approved change is not being merged": {"category": "Application", "service": "service-desk"},
+  "Pull request without a change": {"category": "Application", "service": "service-desk"},
   "An off-site lock is close to expiry": {"category": "Backups", "service": "offsite-backups"},
   "Backup restore test is overdue": {"category": "Backups", "service": "guest-backups"},
   "Blocklist feed is stale": {"category": "DNS", "service": "dns"},

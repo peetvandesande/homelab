@@ -192,29 +192,59 @@ by the role the first time, since Grafana shows a token only once. The role keep
 
 ## Merging on approval
 
-`change-merge` on lexie merges the pull request a GLPI change lists, once the owner has approved
-the change. It is a second program with its own `change-merge` account, not part of the desk,
+`change-merge` on lexie opens a GLPI change for every pull request, and merges the pull request once
+the owner has approved its change. It is a second program with its own `change-merge` account, not part of the desk,
 because its Forgejo token can write to the repository the estate is deployed from: the desk reads
 alert text and talks to models, and never sees that token. Nothing can ask it to merge. It reads
 GLPI every minute and decides for itself.
 
-**How to use it.** Open the pull request, then a change in GLPI with this line in its description:
+**How to use it.** Open the pull request. Within a minute `change-merge` opens a change for it, named
+after it, whose description begins with the line that ties the two together:
 
 ```
 Pull request: https://git.sogode.com/peet/homelab/pulls/131
 ```
 
-and put the change's address in the pull request's description:
+and it writes the change's address at the end of the pull request's description:
 
 ```
 Change: https://itsm.sogode.com/front/change.form.php?id=4
 ```
 
-Ask `peet` for approval on the change (Approvals, by name, not a group). `change-merge` says on
-the change what an approval will merge – the title, commit, files and line counts – and after the
-approval it merges with `rebase`, deletes the branch, says so on the change and on the pull request,
-and leaves the change open for the owner to review and close. A change with no such line is not
-touched, so the desk's patching changes are not.
+It then says on the change what an approval will merge – the title, commit, files and line counts –
+and asks `peet` for approval. On the approval it merges with `rebase`, deletes the branch, says so on
+the change and on the pull request, and puts the change in Review for the owner to close.
+
+A change written by hand works too, if both lines are there before `change-merge` looks: a pull request
+that already names a change is not given another, and the approval is then asked by hand (Approvals,
+of `peet` by name, not a group). A change that lists no pull request is not touched, so the desk's
+patching changes are not.
+
+### Every pull request has a change
+
+No pull request in `peet/homelab` is without a change. There are two kinds:
+
+- **Normal**, unless the pull request says otherwise: the owner is asked for approval, and the approval
+  merges it.
+- **Standard**: the pull request's description has the line `Change type: standard`. That is for a
+  change that is not material (`infra/README.md`, "Changing main"), a kind the owner has approved
+  beforehand. Nobody is asked, whoever opened the pull request merges it once its checks pass, and the
+  change is filed under `Standard change > Routine repository change`. If the owner is asked by name
+  and approves anyway, it is merged like any other.
+
+**The change follows its pull request**, whoever merges or closes it, and says who did. Merged: a
+standard change is closed and a normal one goes to Review, for the owner to close. Closed unmerged: the
+change is cancelled. This holds for a change written by hand too, once the pull request names it.
+
+A pull request merged before its change was opened – inside the first minute, or while `change-merge`
+was stopped – still gets one, which says so. Those closed before `change-merge` first ran with this
+are not gone back over. A draft, and a pull request from a fork, get a change like any other, and
+nobody is asked until it is one that could be merged.
+
+An open pull request can still end up with no open change: its change was refused, cancelled or closed
+while it stayed open, or its `Change:` line names a change that does not list it. `change-merge` never
+rewrites such a line. `change-merge-unrecorded` in `grafana/` warns after fifteen minutes; close the
+pull request, reopen the change, or take the line out of the description, which gets it a new change.
 
 **What it waits for, and says on the change once:** checks still running; checks failed; a branch
 behind `main`, which it rebases once through Forgejo and then waits for the checks again; a merge
@@ -233,7 +263,8 @@ does not land.
    lets the API show them) and cannot answer one.
 2. **The pull request must name the change.** The desk's account can edit a change, so a change
    pointing at a pull request proves nothing by itself. The line in the pull request can only be
-   written by someone who can already write to the repository.
+   written by someone who can already write to the repository. `change-merge` writes it only for a
+   change it has just opened itself, never for one it found in GLPI.
 3. **An approval covers a diff.** What is remembered is the files and the lines added and removed.
    If that changes after the approval, the approval is spent and a new one is needed; a rebase onto
    `main` does not change it. A diff with binary files, or over 5 MB, is tied to its commit instead.
@@ -248,6 +279,11 @@ does not land.
    `/etc/change-merge/change-merge.env`, root-only, on a host only a person deploys to, and in
    Bitwarden's restricted project. It also means **GLPI is now a way into `main`**: whoever is `peet`
    in GLPI, or root on glpi, can merge a pull request that names a change and has passed its checks.
+7. **One change for a pull request, and its text is untrusted.** The change it opened is saved before
+   anything else is tried, so a description Forgejo will not take is retried with the same change
+   and never answered with a second. The title, author and branch are escaped, and cannot add a
+   second `Pull request:` line to the change. `Change type: standard` decides only whether the owner
+   is asked and where the change ends; it merges nothing.
 
 ### Setting it up
 
@@ -268,16 +304,18 @@ A person does this once, since it makes an account that can write to the reposit
 ### Switching it off
 
 Stop `change-merge` on lexie, or set `servicedesk_change_merge_mode: shadow` and run `ci.yml`: it
-then says on each change what it would merge, and merges and rebases nothing. Revoking
+then says on each change what it would merge, opens no change, and merges and rebases nothing. Revoking
 `change-bot`'s token in Forgejo stops it at once from anywhere.
 
 ### Metrics
 
 `/var/lib/change-merge-metrics/change-merge.prom`, linked into node-exporter's textfile directory:
 `change_merge_merged_total`, `change_merge_refused_total`, `change_merge_approved_waiting`,
-`change_merge_oldest_approved_seconds`, `change_merge_live`, and when GLPI and Forgejo were last both
+`change_merge_oldest_approved_seconds`, `change_merge_changes_opened_total`,
+`change_merge_pulls_without_change`, `change_merge_live`, and when GLPI and Forgejo were last both
 read. `change-merge-stuck` in `grafana/` warns when an approved change has waited two hours or
-neither has been read for fifteen minutes.
+neither has been read for fifteen minutes, and `change-merge-unrecorded` when a pull request has
+been open for fifteen minutes with no open change.
 
 ## Metrics
 
@@ -316,7 +354,11 @@ the responder, Anthropic and Home Assistant, with a clock the tests move.
 `test_change_merge.py` covers merging on approval, against local servers standing in for GLPI and
 Forgejo: whose approval counts, the pull request naming the change, a diff that changes before and
 after the approval, a rebase, a branch behind main, failed and pending checks, a refused merge, the
-action log, shadow mode, a restart, and an outage of either side.
+action log, shadow mode, a restart, and an outage of either side. And every pull request having a
+change: one opened and the owner asked, once however often it is looked at; a standard change asking
+nobody; the change following a pull request merged or closed in Forgejo; one merged before it was
+recorded; a description Forgejo refuses, a change GLPI refuses, and text that tries to list a second
+pull request.
 `test_changes.py` covers the patch windows: each host's own token and DESK_TOKEN refused, both 409s,
 429, every 503 with its clean-up, success, failure, a verification that never recovers, expiry, a late
 close, a restart mid-window, a repeated close, escaping, and every silence excluding the heartbeat.

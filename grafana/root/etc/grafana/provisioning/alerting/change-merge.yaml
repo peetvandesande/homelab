@@ -1,5 +1,6 @@
-# change-merge on lexie (homelab/servicedesk), which merges the pull request a GLPI change lists once the
-# owner has approved the change. Managed from homelab/grafana. It goes to the service desk like any alert.
+# change-merge on lexie (homelab/servicedesk), which opens a GLPI change for every pull request and merges
+# the pull request once the owner has approved the change. Managed from homelab/grafana. Both rules go to
+# the service desk like any alert.
 apiVersion: 1
 
 groups:
@@ -37,6 +38,62 @@ groups:
               expr: >-
                 max((time() - change_merge_last_success_timestamp_seconds{job="node"} > bool 900)
                 + (change_merge_oldest_approved_seconds{job="node"} > bool 7200))
+              instant: true
+              intervalMs: 1000
+              maxDataPoints: 43200
+              refId: A
+          - refId: B
+            relativeTimeRange:
+              from: 600
+              to: 0
+            datasourceUid: __expr__
+            model:
+              type: threshold
+              expression: A
+              refId: B
+              datasource:
+                type: __expr__
+                uid: __expr__
+              conditions:
+                - type: query
+                  operator:
+                    type: and
+                  query:
+                    params: [B]
+                  reducer:
+                    type: last
+                    params: []
+                  evaluator:
+                    type: gt
+                    params: [0]
+      - uid: change-merge-unrecorded
+        title: "Pull request without a change"
+        condition: B
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: "A pull request has been open for fifteen minutes with no open change in GLPI that lists it"
+          description: >-
+            Every pull request has a change, which change-merge opens within a minute. This one has none that
+            is open: its change was refused, cancelled or closed while the pull request stayed open, its
+            description names a change that does not list it, or GLPI or Forgejo refused what change-merge
+            tried to write. journalctl -u change-merge on lexie names the pull request and the reason. Close
+            the pull request, reopen its change, or take the Change line out of its description so that it is
+            given a new one. servicedesk/CLAUDE.md, Every pull request has a change. Quiet in shadow mode,
+            which opens no change on purpose.
+        noDataState: OK
+        execErrState: Alerting
+        isPaused: false
+        data:
+          - refId: A
+            relativeTimeRange:
+              from: 600
+              to: 0
+            datasourceUid: "@@PROM_DS_UID@@"
+            model:
+              editorMode: code
+              expr: max(change_merge_pulls_without_change{job="node"} * change_merge_live{job="node"})
               instant: true
               intervalMs: 1000
               maxDataPoints: 43200
