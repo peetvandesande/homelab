@@ -13,8 +13,8 @@ issue. Claude then reads a summary of them, never addresses, client IPs or
 message details, and writes the interpretation at the top. It has no tools. If
 it cannot be reached the report still goes, with the issues and a note.
 
-"Needs attention" is followed up before the mail goes (follow_up): up to
-INVESTIGATE_MAX groups go to the service desk, which opens a ticket for each and
+"Needs attention" is followed up before the mail goes (follow_up): every
+issue goes to the service desk, which opens a ticket for each and
 works it through its three lines (the runbook engine, the responder, the owner).
 The mail gives each issue its status and does not wait for the results.
 
@@ -78,7 +78,6 @@ CONF = {
 ENV_FILES = [os.environ.get("ESTATE_REPORT_ENV", "/etc/estate-report/report.env"),
              "/etc/responder/responder.env"]
 
-INVESTIGATE_MAX = 3      # investigations per report, one per section, in report order
 REPEAT_SECONDS = 6 * 86400   # an issue sent this recently is not sent again
 INVESTIGATION = "Weekly report"   # the alert name the service desk knows them by
 
@@ -95,7 +94,8 @@ def issue_key(text):
 
 def issue(text, alert=None, labels=None):
     """A problem the checks found. `alert` and `labels` name the Grafana rule it
-    corresponds to, where one exists, so a runbook for that rule can match."""
+    corresponds to, where one exists; they go on its ticket, which is how the
+    service desk knows the host."""
     issues.append({"text": text, "key": issue_key(text), "section": section, "alert": alert,
                    "labels": labels or {}, "status": "open"})
 
@@ -1026,51 +1026,45 @@ def save_state(path, state):
 def follow_up(items, now, send=True):
     """Give every item a status, and act on it unless send is False.
 
-    The items are grouped by section, so that symptoms of one cause (a stack
-    down: its scrape jobs, its probes) are one ticket, and up to INVESTIGATE_MAX
-    groups go to the service desk, which finds a runbook for them, asks the
-    responder, or hands them to the owner. An item sent within REPEAT_SECONDS is
-    not sent again, so a resend after a failed mail does not open a second
-    ticket."""
+    Each item is one ticket, with no limit to how many: every one goes to the
+    service desk, which asks the responder about each or hands it to the owner.
+    Two items are two tickets even when they look alike, since each is solved by
+    itself; the desk says on each which others came with it. An item sent within
+    REPEAT_SECONDS is not sent again, so a resend after a failed mail does not
+    open a second ticket."""
     state = load_state(CONF["STATE"])
     state = {k: v for k, v in state.items() if now - v < 30 * 86400}
-    groups = {}
     for i in items:
         last = state.get(i["key"])
         if last and now - last < REPEAT_SECONDS:
             when = dt.datetime.fromtimestamp(last, ZoneInfo(CONF["REPORT_TZ"])).strftime("%a %-d %b %H:%M")
             i["status"] = (f"with the service desk since {when}" if now - last < 12 * 3600
                            else f"sent to the service desk {when}")
+            continue
+        if not send:
+            i["status"] = "open – would go to the service desk"
         else:
-            groups.setdefault(i.get("section") or "other", []).append(i)
-    for n_group, (name, group) in enumerate(groups.items()):
-        key = f"{name}: {group[0]['key']}" + (f" and {len(group) - 1} more" if len(group) > 1 else "")
-        together = f" (with {len(group) - 1} more from {name})" if len(group) > 1 else ""
-        if n_group >= INVESTIGATE_MAX:
-            status = f"open – over this report's {INVESTIGATE_MAX} tickets"
-        elif not send:
-            status = "open – would go to the service desk" + together
-        else:
+            # What the checks know about where it is: the desk reads the host from `instance`.
+            where = {k: v for k, v in i.get("labels", {}).items() if k in ("instance", "name")}
+            rule = {"rule": i["alert"]} if i.get("alert") else {}
             alert = {
-                "labels": {"alertname": INVESTIGATION, "key": key, "severity": "warning"},
+                "labels": {**where, **rule, "alertname": INVESTIGATION, "severity": "warning",
+                           "key": f"{i.get('section') or 'other'}: {i['key']}"},
                 "annotations": {
-                    "summary": "\n".join(f"- {i['text']}" for i in group),
+                    "summary": i["text"],
                     "description": "Raised by the weekly estate report, not by a Grafana rule: "
-                                   "the problems may be days old, or already gone, and may "
-                                   "share one cause.",
+                                   "the problem may be days old, or already gone.",
                 },
-                "fingerprint": fingerprint("|".join(i["key"] for i in group)),
+                "fingerprint": fingerprint(i["key"]),
             }
             try:
                 if post_alert(CONF["DESK_URL"], CONF["DESK_TOKEN"], alert):
-                    status = "with the service desk" + together
-                    state.update({i["key"]: now for i in group})
+                    i["status"] = "with the service desk"
+                    state[i["key"]] = now
                 else:
-                    status = "open – the service desk did not take it"
+                    i["status"] = "open – the service desk did not take it"
             except Exception as e:
-                status = f"open – the service desk was not reached ({type(e).__name__})"
-        for i in group:
-            i["status"] = status
+                i["status"] = f"open – the service desk was not reached ({type(e).__name__})"
     if send:
         save_state(CONF["STATE"], state)
     return items
