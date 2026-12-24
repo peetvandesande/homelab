@@ -190,6 +190,95 @@ affected by either. The Grafana token is the desk's own service account, `servic
 by the role the first time, since Grafana shows a token only once. The role keeps it in
 `/etc/service-desk/grafana-token`, root-only, and only makes a new one if that file is missing.
 
+## Merging on approval
+
+`change-merge` on lexie merges the pull request a GLPI change lists, once the owner has approved
+the change. It is a second program with its own `change-merge` account, not part of the desk,
+because its Forgejo token can write to the repository the estate is deployed from: the desk reads
+alert text and talks to models, and never sees that token. Nothing can ask it to merge. It reads
+GLPI every minute and decides for itself.
+
+**How to use it.** Open the pull request, then a change in GLPI with this line in its description:
+
+```
+Pull request: https://git.sogode.com/peet/homelab/pulls/131
+```
+
+and put the change's address in the pull request's description:
+
+```
+Change: https://itsm.sogode.com/front/change.form.php?id=4
+```
+
+Ask `peet` for approval on the change (Approvals, by name, not a group). `change-merge` says on
+the change what an approval will merge – the title, commit, files and line counts – and after the
+approval it merges with `rebase`, deletes the branch, says so on the change and on the pull request,
+and leaves the change open for the owner to review and close. A change with no such line is not
+touched, so the desk's patching changes are not.
+
+**What it waits for, and says on the change once:** checks still running; checks failed; a branch
+behind `main`, which it rebases once through Forgejo and then waits for the checks again; a merge
+Forgejo refuses, tried again after 2, 4, 8 minutes and so on up to hourly. It never forces:
+Forgejo's protection of `main` decides, so a branch that is stale or whose checks have not passed
+does not land.
+
+### Invariants
+
+1. **Only an approval asked of the owner counts.** Every approval on the change must be accepted,
+   and at least one of them was asked of user `peet`. GLPI lets only the person asked answer an
+   approval (`CommonITILValidation::canAnswer`), forces a new one to `waiting`, and never lets its
+   target be changed. An approval asked of a group, or of any other account, merges nothing, and
+   neither does a change whose `global_validation` says accepted with no such approval behind it.
+   The `service-desk` account, whose login this shares, may ask for an approval (the least right that
+   lets the API show them) and cannot answer one.
+2. **The pull request must name the change.** The desk's account can edit a change, so a change
+   pointing at a pull request proves nothing by itself. The line in the pull request can only be
+   written by someone who can already write to the repository.
+3. **An approval covers a diff.** What is remembered is the files and the lines added and removed.
+   If that changes after the approval, the approval is spent and a new one is needed; a rebase onto
+   `main` does not change it. A diff with binary files, or over 5 MB, is tied to its commit instead.
+   The merge names the commit (`head_commit_id`), so a push in the same second is refused by Forgejo.
+4. **One repository, no forks.** `servicedesk_change_merge_repos` lists `peet/homelab`. A pull
+   request from a fork is refused: the checks never ran on it (`responder/CLAUDE.md` invariant 9).
+   A draft, a closed one and one not into `main` are refused too.
+5. **The action log first.** `merge:pull-request`, with the change as the trigger and the commit, is
+   written before the merge and again after. If it cannot be written, nothing is merged.
+6. **The token is the risk.** `change-bot` needs write access to merge, and Forgejo has no narrower
+   right, so the token could also push a branch, which CI on talos would run. It is in
+   `/etc/change-merge/change-merge.env`, root-only, on a host only a person deploys to, and in
+   Bitwarden's restricted project. It also means **GLPI is now a way into `main`**: whoever is `peet`
+   in GLPI, or root on glpi, can merge a pull request that names a change and has passed its checks.
+
+### Setting it up
+
+A person does this once, since it makes an account that can write to the repository:
+
+1. On forgejo, make `change-bot` and its token (scopes `write:repository` and `write:issue`, the
+   second for the comment on the pull request):
+   `runuser -u git -- forgejo admin user create --config /etc/forgejo/app.ini --username change-bot --email change-bot@noreply.home --random-password`,
+   then `... forgejo admin user generate-access-token --config /etc/forgejo/app.ini --username change-bot --token-name lexie --scopes write:repository,write:issue`.
+2. In `peet/homelab`, Settings, Collaborators: add `change-bot` with Write. If `main`'s protection
+   has a merge whitelist, add it there too.
+3. Put the token in `homelab-private/servicedesk/secrets.env` as `CHANGE_MERGE_TOKEN` and run
+   `infra/scripts/vault.py import servicedesk/CHANGE_MERGE_TOKEN`, before the change that adds its
+   manifest line is merged.
+4. `ci.yml --limit lexie`. The `glpi` role, applied on merge, gives the desk's profile the right to
+   see approvals.
+
+### Switching it off
+
+Stop `change-merge` on lexie, or set `servicedesk_change_merge_mode: shadow` and run `ci.yml`: it
+then says on each change what it would merge, and merges and rebases nothing. Revoking
+`change-bot`'s token in Forgejo stops it at once from anywhere.
+
+### Metrics
+
+`/var/lib/change-merge-metrics/change-merge.prom`, linked into node-exporter's textfile directory:
+`change_merge_merged_total`, `change_merge_refused_total`, `change_merge_approved_waiting`,
+`change_merge_oldest_approved_seconds`, `change_merge_live`, and when GLPI and Forgejo were last both
+read. `change-merge-stuck` in `grafana/` warns when an approved change has waited two hours or
+neither has been read for fifteen minutes.
+
 ## Metrics
 
 `/var/lib/service-desk-metrics/service-desk.prom`, linked into node-exporter's textfile
@@ -224,6 +313,10 @@ reopening, every path through the lines, enum casing, a refusal and a 429, no da
 of resolve, injection, HTML escaping, GLPI down then up, a restart in mid-ticket, hand-opened
 tickets and the owner's reassignments, against local servers standing in for GLPI, the engine,
 the responder, Anthropic and Home Assistant, with a clock the tests move.
+`test_change_merge.py` covers merging on approval, against local servers standing in for GLPI and
+Forgejo: whose approval counts, the pull request naming the change, a diff that changes before and
+after the approval, a rebase, a branch behind main, failed and pending checks, a refused merge, the
+action log, shadow mode, a restart, and an outage of either side.
 `test_changes.py` covers the patch windows: each host's own token and DESK_TOKEN refused, both 409s,
 429, every 503 with its clean-up, success, failure, a verification that never recovers, expiry, a late
 close, a restart mid-window, a repeated close, escaping, and every silence excluding the heartbeat.

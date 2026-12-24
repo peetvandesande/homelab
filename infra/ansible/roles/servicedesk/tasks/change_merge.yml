@@ -1,0 +1,76 @@
+---
+# change-merge: merges the pull request a GLPI change lists, once the owner has approved the change.
+# Its own account, so the Forgejo token is out of reach of the service desk, which reads alert text.
+- name: Create the change-merge account
+  ansible.builtin.user:
+    name: change-merge
+    system: true
+    create_home: true
+    home: /var/lib/change-merge
+    shell: /usr/sbin/nologin
+    comment: merges approved changes
+  notify: Restart change-merge
+
+- name: Keep what it remembers private
+  ansible.builtin.file:
+    path: /var/lib/change-merge
+    state: directory
+    owner: change-merge
+    group: change-merge
+    mode: "0700"
+
+- name: Create its settings directory
+  ansible.builtin.file:
+    path: /etc/change-merge
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Install change-merge and its unit
+  ansible.builtin.copy:
+    src: "{{ servicedesk_source }}/{{ item.path }}"
+    dest: "/{{ item.path }}"
+    owner: root
+    group: root
+    mode: "{{ item.mode }}"
+  loop:
+    - { path: usr/local/bin/change-merge, mode: "0755" }
+    - { path: etc/systemd/system/change-merge.service, mode: "0644" }
+  notify: Restart change-merge
+
+- name: Install its Forgejo token and mode
+  ansible.builtin.copy:
+    content: |
+      FORGEJO_TOKEN={{ servicedesk_change_merge_token }}
+      CHANGE_MERGE_MODE={{ servicedesk_change_merge_mode }}
+      CHANGE_MERGE_REPOS={{ servicedesk_change_merge_repos | join(' ') }}
+    dest: /etc/change-merge/change-merge.env
+    owner: root
+    group: root
+    mode: "0600"
+  no_log: true
+  notify: Restart change-merge
+
+# node-exporter reads the metrics through a link in its textfile directory.
+- name: Create its metrics directory
+  ansible.builtin.file:
+    path: /var/lib/change-merge-metrics
+    state: directory
+    owner: change-merge
+    group: change-merge
+    mode: "0755"
+
+- name: Link its metrics into the textfile collector
+  ansible.builtin.file:
+    src: /var/lib/change-merge-metrics/change-merge.prom
+    dest: /var/lib/node_exporter/textfile/change-merge.prom
+    state: link
+    force: true
+
+- name: Keep change-merge enabled and running
+  ansible.builtin.systemd_service:
+    name: change-merge
+    enabled: true
+    state: started
+    daemon_reload: true

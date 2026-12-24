@@ -148,6 +148,7 @@ glpi_service_profile:
   rights:
     ticket: 271367       # create, update, see mine and all, assign, new tickets
     change: 1030         # see all, create, update: the desk opens and closes a patching change
+    changevalidation: 4  # ask for an approval, the least that lets the API show them; it cannot answer one (1024)
     followup: 12295      # public and private, add to all, update own
     task: 12295
     computer: 1          # read only

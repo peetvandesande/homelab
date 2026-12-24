@@ -13,13 +13,16 @@
       - servicedesk_grafana_url | length > 0
       - servicedesk_grafana_user | length > 0
       - servicedesk_grafana_password | length > 0
+      - servicedesk_change_merge_token | length > 0
     fail_msg: >-
       A service desk secret is empty. DESK_TOKEN, RESPONDER_TOKEN, RUNBOOK_TOKEN and HA_WEBHOOK_ID are in
       homelab-private/responder/secrets.env (vault.py import responder/DESK_TOKEN makes the first), and
       L1_API_KEY is in homelab-private/servicedesk/secrets.env (a key from the first line's capped Console
       workspace, then vault.py import servicedesk/L1_API_KEY). PATCH_KEY is in
       homelab-private/servicedesk-patch/secrets.env (vault.py import servicedesk-patch/PATCH_KEY), and the
-      Grafana admin login in homelab-private/grafana-admin.env.
+      Grafana admin login in homelab-private/grafana-admin.env. CHANGE_MERGE_TOKEN, change-bot's Forgejo token, is in
+      homelab-private/servicedesk/secrets.env (vault.py import servicedesk/CHANGE_MERGE_TOKEN; servicedesk/CLAUDE.md,
+      "Merging on approval").
     quiet: true
 
 - name: Create the account
@@ -180,7 +183,9 @@
     group: root
     mode: "0600"
   no_log: true
-  notify: Restart the service desk
+  notify:
+    - Restart the service desk
+    - Restart change-merge
 
 # node-exporter reads the metrics through a link in its textfile directory.
 - name: Create the metrics directory
@@ -204,3 +209,6 @@
     enabled: true
     state: started
     daemon_reload: true
+
+- name: Install change-merge, which merges an approved change's pull request
+  ansible.builtin.import_tasks: change_merge.yml

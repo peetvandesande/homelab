@@ -192,8 +192,8 @@
       - -tAc
       - >-
         update "user" set email_notifications_preference = 'disabled'
-        where lower_name = 'homelab-bot' and email_notifications_preference <> 'disabled'
+        where lower_name in ('homelab-bot', 'change-bot') and email_notifications_preference <> 'disabled'
         returning name
     chdir: /
   register: forgejo_bot_mail
-  changed_when: "'homelab-bot' in forgejo_bot_mail.stdout_lines"
+  changed_when: forgejo_bot_mail.stdout_lines | select('in', ['homelab-bot', 'change-bot']) | list | length > 0

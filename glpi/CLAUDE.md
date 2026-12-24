@@ -143,7 +143,7 @@ rights, the account's profile and groups, and the entity's autoclose.
 | | |
 |---|---|
 | Groups | `Line 1 – Triage`, `Line 2 – Investigation` (the `service-desk` account), `Line 3 – Owner` (`peet`) |
-| Profile `Service desk` | Central interface. Tickets: create, update (which is also solve), see all, assign; changes: see all, create, update, so the desk can open and close a patching change; followups and tasks, public and private; computers, network equipment, appliances and software read-only; knowledge base read; put a service level on a ticket; **nothing** in setup or administration. |
+| Profile `Service desk` | Central interface. Tickets: create, update (which is also solve), see all, assign; changes: see all, create, update, so the desk can open and close a patching change, and ask for an approval, which is the least right that shows approvals to `change-merge` (it cannot answer one); followups and tasks, public and private; computers, network equipment, appliances and software read-only; knowledge base read; put a service level on a ticket; **nothing** in setup or administration. |
 | Account `service-desk` | That profile alone and by default – GLPI's rules add Self-Service to every new account, and `ensure.php` takes it off. Password generated once into `/etc/glpi-homelab/service-desk-password`. |
 | Categories | `Alert` with ten children (Availability, Capacity, Certificates, Backups, DNS, Network, Security and patching, Monitoring, Mail, Application). `Standard change` (changes only) with one child, `Security patching`, which the owner has pre-approved, so a change in it needs no approval step. The owner's own categories are not touched. |
 | Request type | `Monitoring` |

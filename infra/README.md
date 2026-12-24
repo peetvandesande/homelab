@@ -30,6 +30,7 @@ Success means all four of these:
 | Desired state | Changes only through Git and CI; runbooks do operational acts live and log each one |
 | Runbooks go live together | On 16 December 2026 the owner decided every listed runbook acts from day one, overriding shadow-first and one at a time. Safeguards instead: exact allowlists, a forced command and exact sudoers on each host, at most three runs per runbook, host and unit in 24 hours, the action log first, and `mode = "shadow"` to switch one off – `runbooks/CLAUDE.md` |
 | Merging | The agent merges its own changes when checks pass |
+| A change that waits for the owner | Is approved in GLPI: the change lists the pull request, the pull request names the change, and the owner's approval merges it, through `change-merge` on lexie (decided 24 December 2026) – `servicedesk/CLAUDE.md`, "Merging on approval" |
 | Git home | Forgejo primary, mirrored to GitHub, with a separate deploy runner acting only on `main` |
 | Restarts | Staggered service restarts by runbook, DNS hosts one at a time |
 | Reboots | lenora, ruby and jennie may reboot unattended only for security updates, after a successful backup, before 06:00, with the reason recorded and service restoration verified afterwards (decided 10 November 2026) |
@@ -62,6 +63,11 @@ once `checks / checks (push)`, which includes the secret scan, has passed on a b
 that is up to date with `main`. No approval is required, so automation can merge its
 own work. A change that exposes a service or touches an outward-facing path still
 waits for a person, even when the checks pass.
+
+That person need not open Forgejo. A change in GLPI that lists the pull request, on a pull
+request that names the change, is merged by `change-merge` on lexie as soon as the owner
+approves the change there and the checks have passed – `servicedesk/CLAUDE.md`, "Merging on
+approval". The owner's approval in GLPI is the person; the protection of `main` is unchanged.
 
 ## Landing a change
 
