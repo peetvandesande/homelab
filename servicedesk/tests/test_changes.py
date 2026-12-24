@@ -137,6 +137,68 @@ class Opening(Base):
         self.assertEqual(self.g.changes[gid]["status"]["id"], 14)   # GLPI was down too, so this was the next tick's work
 
 
+class Plans(Base):
+    """The plan goes to GLPI's own fields, which only its classic API can write."""
+
+    def classic(self, token="app"):
+        self.d.classic = sd.Classic(dict(self.d.cfg["glpi"], classic_url=self.g.url + "/v1", classic_app_token=token))
+
+    def unwritten(self):
+        row = self.d.one("select value from counters where name = 'change_plans_unwritten_total'")
+        return row["value"] if row else 0
+
+    def test_the_plan_moves_out_of_the_description_into_glpis_own_fields(self):
+        self.classic()
+        record = self.g.changes[self.opened("moby", reboot=True)]
+        self.assertIn("<b>Reason:</b> Routine security updates", record["content"])
+        self.assertIn("<b>Packages:</b> openssl", record["content"])
+        self.assertIn("Service: Security patching<br>Host: moby", record["content"])
+        for label in ("Risk", "Rollout", "Backout", "Checks"):
+            self.assertNotIn(f"{label}:", record["content"])
+        self.assertIn("The host may reboot.", record["impactcontent"])
+        self.assertIn("Alerts for moby are paused while the window is open.", record["impactcontent"])
+        self.assertIn("One host at a time", record["rolloutplancontent"])
+        self.assertIn("Restore from last night's backup.", record["backoutplancontent"])
+        self.assertIn("Boot finished, no newly failed units", record["checklistcontent"])
+        self.assertEqual((record["status"]["id"], record["category"]), (11, 15))   # what the first write set is left alone
+        self.assertEqual((len(self.g.to("/v1/Change/500")), self.g.sessions, self.unwritten()), (1, 0, 0))
+
+    def test_text_from_the_host_is_escaped_where_it_moves_to(self):
+        self.classic()
+        record = self.g.changes[self.opened("<b>moby", reason="<script>x</script>")]
+        self.assertIn("&lt;script&gt;x&lt;/script&gt;", record["content"])
+        self.assertIn("Alerts for &lt;b&gt;moby are paused", record["impactcontent"])
+
+    def test_without_a_classic_api_the_plan_stays_in_the_description(self):
+        record = self.g.changes[self.opened()]
+        self.assertIn("<b>Rollout:</b> One host at a time", record["content"])
+        self.assertNotIn("rolloutplancontent", record)
+        self.assertEqual([c for c in self.g.calls if c[1].startswith("/v1/")], [])
+
+    def test_a_plan_glpi_will_not_take_stays_in_the_description_and_the_window_opens(self):
+        for refusal in ("update", "token", "down"):
+            with self.subTest(refusal=refusal):
+                self.classic("wrong" if refusal == "token" else "app")
+                self.g.classic_reply = (400, ["ERROR_GLPI_UPDATE", "no"]) if refusal == "update" else None
+                if refusal == "down":
+                    self.d.classic.url = "http://127.0.0.1:1/v1"   # nothing listens there
+                before = self.unwritten()
+                change = self.opened("moby")
+                record = self.g.changes[change]
+                self.assertIn("<b>Rollout:</b> One host at a time", record["content"])
+                self.assertIn("<b>Backout:</b>", record["content"])
+                self.assertNotIn("rolloutplancontent", record)
+                self.assertEqual((self.unwritten(), self.g.sessions), (before + 1, 0))   # counted, and no session left open
+                self.assertEqual(len(self.gf.silences), 7)   # the host is paused all the same
+                self.close(change, outcome="failed")          # so that the next one may open
+                self.w.clock.advance(13 * HOUR)
+                self.gf.silences.clear()
+
+    def test_the_metric_says_how_many_plans_stayed_behind(self):
+        self.d.write_metrics()
+        self.assertIn("service_desk_change_plans_unwritten_total 0", open(self.d.cfg["prom"]).read())
+
+
 class Limits(Base):
     def test_another_window_open_is_a_409_that_can_be_retried(self):
         self.opened("moby")

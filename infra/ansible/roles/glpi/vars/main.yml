@@ -92,10 +92,12 @@ glpi_settings:
 # secret and the hash above would hide a change made in the UI:
 #   - the native inventory, which every lab host's glpi-agent posts to
 #     (homelab/glpi-agent);
-#   - the APIs. The classic REST API (apirest.php) is off: the owner turned it
-#     off in the UI on 20 November 2026 and the role used to turn it back on.
-#     Automation uses the high-level API at /api.php, which needs OAuth clients
-#     (below) and no login by password;
+#   - the APIs. Automation uses the high-level API at /api.php, which needs OAuth
+#     clients (below). The classic REST API is on for lexie alone: the owner turned
+#     it off in the UI on 20 November 2026, and on 24 December 2026 chose to have it
+#     back for one thing, a change's plans (deployment, backup, checklist, impacts),
+#     which the high-level API has no property for. It takes a login and password,
+#     which the service desk's account has; user tokens stay off, as nothing has one;
 #   - vm_as_computer: off, or every VM and container an agent sees becomes a
 #     computer of its own. The guests report themselves, so each was in twice, and
 #     a recreated container left its old record behind.
@@ -103,8 +105,9 @@ glpi_checked_settings:
   - { context: inventory, name: enabled_inventory, value: "1" }
   - { context: inventory, name: vm_as_computer, value: "0" }
   - { context: core, name: enable_hlapi, value: "1" }
-  - { context: core, name: enable_api, value: "0" }
-  - { context: core, name: enable_api_login_credentials, value: "0" }
+  - { context: core, name: enable_api, value: "1" }
+  - { context: core, name: enable_api_login_credentials, value: "1" }
+  - { context: core, name: enable_api_login_external_token, value: "0" }
 
 # The one mail collector: IMAPS on ruby. Tickets are opened from what arrives,
 # and the processed mail is filed in the folders named here. Field names are the
@@ -138,6 +141,14 @@ glpi_service_user: service-desk
 glpi_oauth_clients:
   - { name: homelab-automation, allowed_ips: ["127.0.0.1", "::1"] }
   - { name: "{{ glpi_service_user }}", allowed_ips: "{{ glpi_lexie_addresses }}" }
+
+# The classic API is reached under the high-level one's path, so nginx's rule for
+# /api.php covers it. GLPI admits a classic call by the caller's address and the app
+# token of the client that address belongs to: one client, for lexie, and the client
+# GLPI ships for this host switched off, so nothing else on the estate can use it.
+glpi_classic_api: "https://{{ glpi_api_name }}/api.php/v1"
+glpi_classic_client: lexie
+glpi_classic_client_off: full access from localhost
 
 # ---------------------------------------------------- the service desk -----
 

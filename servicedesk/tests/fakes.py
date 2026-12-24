@@ -1,4 +1,5 @@
 """Local stand-ins for everything the service desk talks to, and a clock the tests move by hand."""
+import base64
 import importlib.machinery
 import importlib.util
 import json
@@ -59,7 +60,7 @@ class Server:
                 self.end_headers()
                 self.wfile.write(data)
 
-            do_GET = do_POST = do_PATCH = do_DELETE = handle_any
+            do_GET = do_POST = do_PATCH = do_PUT = do_DELETE = handle_any
 
             def log_message(self, *args):
                 pass
@@ -87,6 +88,7 @@ class FakeGlpi(Server):
         self.token_n = 1       # `expire_tokens()` makes every earlier token invalid, as an expired one is
         # GLPI's numbers are its own: never the same as the desk's row ids, so a mix-up shows
         self.changes, self.refuse_change, self.next_change = {}, False, 500
+        self.sessions, self.classic_reply = 0, None   # classic sessions open now; a (status, body) to refuse an update with
 
     def add(self, name, content="", external_id=None, team=()):
         """A ticket somebody else opened."""
@@ -108,7 +110,35 @@ class FakeGlpi(Server):
     def view(self, t):
         return {k: v for k, v in t.items() if k not in ("followups", "solutions")}
 
+    def classic(self, method, path, body, headers):
+        """GLPI's classic API, as far as it is used: a session, one update of a change, the session's end."""
+        head = {k.lower(): v for k, v in headers.items()}
+        if head.get("app-token") != "app":
+            return 400, ["ERROR_WRONG_APP_TOKEN_PARAMETER", "parameter app_token seems wrong"]
+        if path == "/initSession":
+            if head.get("authorization") != "Basic " + base64.b64encode(b"service-desk:p").decode():
+                return 401, ["ERROR_GLPI_LOGIN", "Incorrect username or password"]
+            self.sessions += 1
+            return 200, {"session_token": "sess"}
+        if head.get("session-token") != "sess":
+            return 401, ["ERROR_SESSION_TOKEN_INVALID", "session_token seems invalid"]
+        if path == "/killSession":
+            self.sessions -= 1
+            return 200, True
+        found = re.fullmatch(r"/Change/(\d+)", path)
+        if not found or method != "PUT":
+            return 404, None
+        if self.classic_reply:
+            return self.classic_reply
+        change = self.changes.get(int(found.group(1)))
+        if change is None:
+            return 400, ["ERROR_GLPI_UPDATE", "Item not found"]
+        change.update(body["input"])
+        return 200, [{found.group(1): True, "message": ""}]
+
     def answer(self, method, path, query, body, raw_query):
+        if path.startswith("/v1/"):
+            return self.classic(method, path[3:], body, self.headers)
         if path == "/token":
             # a refused login is a 400 invalid_grant in GLPI 11.0.13
             return (200, {"access_token": f"t{self.token_n}", "expires_in": 3600}) if self.login_status == 200 else (self.login_status, {"error": "invalid_grant"})

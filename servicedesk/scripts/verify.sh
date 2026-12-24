@@ -112,6 +112,7 @@ patch() {
     -w '\n%{http_code}' -X POST -d "$2" "$URL$1" 2>/dev/null
 }
 windows_open_before=$(metric 'service_desk_change_windows_open')
+unwritten_before=$(metric 'service_desk_change_plans_unwritten_total')
 open_reply=$(patch /change/open '{"host":"navidrome","packages":[],"reboot_allowed":false,"reason":"verify.sh: a test window"}')
 open_code=${open_reply##*$'\n'}
 change=$(printf '%s' "$open_reply" | sed -n 's/.*"change": *\([0-9]*\).*/\1/p')
@@ -119,6 +120,8 @@ change=$(printf '%s' "$open_reply" | sed -n 's/.*"change": *\([0-9]*\).*/\1/p')
 if [[ $open_code == 200 ]]; then
   open_now() { [[ $(metric 'service_desk_change_windows_open') -gt $windows_open_before ]]; }
   wait_for 60 open_now && pass "the desk counts it as open" || bad "the desk counts it as open" "gauge unchanged"
+  [[ $(metric 'service_desk_change_plans_unwritten_total') -eq $unwritten_before ]] && pass "its plan is in GLPI's own fields" \
+    || bad "its plan is in GLPI's own fields" "GLPI's classic API refused it: journalctl -u service-desk on lexie"
   close_reply=$(patch /change/close "{\"host\":\"navidrome\",\"change\":$change,\"outcome\":\"succeeded\",\"detail\":\"verify.sh\"}")
   [[ ${close_reply##*$'\n'} == 200 && $close_reply == *verifying* ]] && pass "the close is accepted and verifies" \
     || bad "the close is accepted and verifies" "${close_reply##*$'\n'}"

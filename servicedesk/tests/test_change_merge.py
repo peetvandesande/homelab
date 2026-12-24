@@ -3,6 +3,7 @@
 GLPI and Forgejo are local HTTP servers, the action log is a script that writes its arguments to a
 file, and the clock is moved by hand.
 """
+import base64
 import datetime
 import importlib.machinery
 import importlib.util
@@ -51,7 +52,7 @@ class Web:
                 self.send_header("Content-Length", str(len(data)))
                 self.end_headers()
                 self.wfile.write(data)
-            do_GET = do_POST = do_PATCH = handle_any
+            do_GET = do_POST = do_PATCH = do_PUT = handle_any
 
             def log_message(self, *args):
                 pass
@@ -72,6 +73,7 @@ class Glpi(Web):
         super().__init__()
         self.changes = {}
         self.create_reply = self.ask_reply = None   # a (status, body) GLPI answers with instead
+        self.sessions, self.classic_reply = 0, None   # classic sessions open now; a (status, body) to refuse an update with
 
     def add(self, number=4, content=None, status=1, **more):
         self.changes[number] = dict({"id": number, "name": "Update a thing", "is_deleted": False, "global_validation": 1,
@@ -104,7 +106,35 @@ class Glpi(Web):
     def said(self, number=4):
         return " | ".join(self.changes[number]["followups"])
 
+    def classic(self, method, path, body, headers):
+        """GLPI's classic API, as far as it is used: a session, one update of a change, the session's end."""
+        head = {k.lower(): v for k, v in headers.items()}
+        if head.get("app-token") != "app":
+            return 400, ["ERROR_WRONG_APP_TOKEN_PARAMETER", "parameter app_token seems wrong"]
+        if path == "/initSession":
+            if head.get("authorization") != "Basic " + base64.b64encode(b"service-desk:p").decode():
+                return 401, ["ERROR_GLPI_LOGIN", "Incorrect username or password"]
+            self.sessions += 1
+            return 200, {"session_token": "sess"}
+        if head.get("session-token") != "sess":
+            return 401, ["ERROR_SESSION_TOKEN_INVALID", "session_token seems invalid"]
+        if path == "/killSession":
+            self.sessions -= 1
+            return 200, True
+        found = re.fullmatch(r"/Change/(\d+)", path)
+        if not found or method != "PUT":
+            return 404, None
+        if self.classic_reply:
+            return self.classic_reply
+        change = self.changes.get(int(found.group(1)))
+        if change is None:
+            return 400, ["ERROR_GLPI_UPDATE", "Item not found"]
+        change.update(body["input"])
+        return 200, [{found.group(1): True, "message": ""}]
+
     def answer(self, method, path, body, query):
+        if path.startswith("/v1/"):
+            return self.classic(method, path[3:], body, self.calls[-1][3])
         if path == "/token":
             return 200, {"access_token": "t", "expires_in": 3600}
         public = lambda c: {k: v for k, v in c.items() if k not in ("validations", "followups")}
@@ -226,9 +256,12 @@ class Base(unittest.TestCase):
                     if works else "#!/bin/sh\necho no journal >&2\nexit 1\n")
         os.chmod(self.log, stat.S_IRWXU)
 
+    classic = False   # whether glpi.json names GLPI's classic API
+
     def merger(self, mode="live"):
-        return cm.Merger({"glpi": {"url": self.g.url, "client_id": "c", "client_secret": "s", "username": "service-desk",
-                                   "password": "p", "users": {"peet": OWNER}},
+        more = {"classic_url": self.g.url + "/v1", "classic_app_token": "app"} if self.classic else {}
+        return cm.Merger({"glpi": dict({"url": self.g.url, "client_id": "c", "client_secret": "s", "username": "service-desk",
+                                        "password": "p", "users": {"peet": OWNER}}, **more),
                           "forgejo_url": "https://git.example", "forgejo_token": "tok", "repos": [REPO], "mode": mode,
                           "change_url": "https://itsm.example/front/change.form.php?id={id}",
                           "state": os.path.join(self.dir.name, "state.json"), "prom": os.path.join(self.dir.name, "m.prom"),
@@ -815,6 +848,106 @@ class Recording(Wired):
         real = self.f.answer
         self.f.answer = lambda method, path, body, query: (401, {"message": "token"}) if path.endswith("/pulls") else real(method, path, body, query)
         self.assertFalse(self.run_once())
+
+
+class Plans(Wired):
+    """A change this program opens has its plans filled, through GLPI's classic API."""
+
+    classic = True
+
+    def puts(self, number=41):
+        return self.g.to("PUT", f"/v1/Change/{number}")
+
+    def test_a_normal_change_says_how_it_lands_the_way_back_and_what_to_check(self):
+        self.f.add(body="")
+        self.run_once()
+        change = self.g.only()
+        self.assertTrue(change["rolloutplancontent"].startswith("<ol><li>peet approves this change."))
+        self.assertIn("change-merge merges pull request peet/homelab#131 by rebase", change["rolloutplancontent"])
+        self.assertIn("The Forgejo runner on talos applies what the merge changed", change["rolloutplancontent"])
+        self.assertIn("Revert the merge in a new pull request", change["backoutplancontent"])
+        self.assertIn("<p><b>Before the merge</b></p><ul><li>Its checks have passed", change["checklistcontent"])
+        self.assertIn("peet has approved this change", change["checklistcontent"])
+        self.assertIn("<p><b>After</b></p><ul><li>The runner's run on main has passed.", change["checklistcontent"])
+        self.assertIn(f"Pull request: https://git.example/{REPO}/pulls/131</p>", change["content"])   # the description is not touched
+        self.run_once()
+        self.run_once()
+        self.assertEqual((len(self.puts()), self.g.sessions, self.metric("plans_unwritten_total")), (1, 0, 0))   # once, and no session left open
+
+    def test_a_standard_change_names_no_approval(self):
+        self.f.add(body="Change type: standard")
+        self.run_once()
+        change = self.g.only()
+        self.assertTrue(change["rolloutplancontent"].startswith("<ol><li>Whoever opened pull request peet/homelab#131 merges it by rebase"))
+        self.assertNotIn("approve", change["checklistcontent"])
+        self.assertIn("Before the merge", change["checklistcontent"])
+
+    def test_one_merged_before_it_was_recorded_says_so_and_keeps_what_follows_a_merge(self):
+        when = datetime.datetime.fromtimestamp(self.now + 30, datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        self.f.add(body="Quick.\n\nChange type: standard", merged=True, state="closed", closed_at=when, merged_by={"login": "homelab-bot"})
+        self.run_once()
+        change = self.g.only()
+        self.assertIn("was merged in Forgejo before this change was opened", change["rolloutplancontent"])
+        self.assertNotIn("Before the merge", change["checklistcontent"])
+        self.assertIn("Revert the merge", change["backoutplancontent"])
+
+    def test_one_closed_unmerged_before_it_was_recorded_gets_no_plans(self):
+        when = datetime.datetime.fromtimestamp(self.now + 30, datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        self.f.add(body="", state="closed", closed_at=when)
+        self.run_once()
+        self.assertNotIn("rolloutplancontent", self.g.only())
+        self.assertEqual(self.puts(), [])
+
+    def test_plans_glpi_will_not_take_are_tried_again_and_counted_once(self):
+        self.g.classic_reply = (400, ["ERROR_GLPI_UPDATE", "no"])
+        self.f.add(body="")
+        self.run_once()
+        self.run_once()
+        self.run_once()
+        self.assertNotIn("rolloutplancontent", self.g.only())
+        self.assertEqual((len(self.puts()), self.g.sessions, self.metric("plans_unwritten_total")), (3, 0, 1))
+        self.assertIn("When peet approves this change", self.g.said(41))   # the rest went on as ever
+        self.assertEqual(len(self.g.to("POST", "/Assistance/Change/41/Timeline/Validation")), 1)
+        self.g.classic_reply = None
+        self.run_once()
+        self.run_once()
+        self.assertIn("rolloutplancontent", self.g.only())
+        self.assertEqual((len(self.puts()), self.metric("plans_unwritten_total")), (4, 1))
+
+    def test_a_wrong_app_token_or_no_classic_api_at_all_stops_nothing(self):
+        self.m.classic.app = "wrong"
+        self.f.add(body="")
+        self.assertTrue(self.run_once())
+        self.assertEqual((self.puts(), self.g.sessions), ([], 0))
+        self.m.classic.url = "http://127.0.0.1:1/v1"   # nothing listens there
+        self.assertTrue(self.run_once())
+        self.assertNotIn("rolloutplancontent", self.g.only())
+        self.assertIn("When peet approves this change", self.g.said(41))
+
+    def test_a_change_written_by_hand_keeps_its_own_plans(self):
+        self.approved_change()
+        self.run_once()
+        self.assertEqual(self.puts(4), [])
+        self.assertEqual(len(self.merges()), 1)
+
+    def test_the_login_is_the_desks_own_with_the_app_token(self):
+        self.f.add(body="")
+        self.run_once()
+        (first,) = self.g.to("GET", "/v1/initSession")
+        head = {k.lower(): v for k, v in first[3].items()}
+        self.assertEqual((head["app-token"], head["authorization"]), ("app", "Basic " + base64.b64encode(b"service-desk:p").decode()))
+        (put,) = self.puts()
+        self.assertEqual(sorted(put[2]["input"]), ["backoutplancontent", "checklistcontent", "rolloutplancontent"])
+
+
+class NoClassic(Wired):
+    def test_without_a_classic_api_in_glpi_json_nothing_is_asked_of_it(self):
+        self.f.add(body="")
+        self.run_once()
+        self.run_once()
+        self.assertEqual([c for c in self.g.calls if c[1].startswith("/v1/")], [])
+        self.assertNotIn("rolloutplancontent", self.g.only())
+        self.assertEqual(self.metric("plans_unwritten_total"), 0)
 
 
 if __name__ == "__main__":

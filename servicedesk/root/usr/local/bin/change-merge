@@ -26,6 +26,10 @@ opened it merges it once its checks pass, and the change is closed when it is me
 follows its pull request to the end: merged, it goes to review or is closed; closed unmerged, it
 is cancelled.
 
+A change this program opens has its plans filled in GLPI's own fields: the deployment plan, the
+backup plan and the checklist. Only GLPI's classic API can write those, so that is the one thing
+it is used for, and a change keeps empty plans where it is not configured or refuses.
+
 It is its own account and its own program because the token it holds can write to the repository
 the estate is deployed from. The service desk, which reads alert text and talks to models, never
 sees that token, and nothing can ask this program to merge: it reads GLPI and decides for itself.
@@ -36,6 +40,7 @@ What stops a merge nobody approved:
   - the approval covers the diff as it was when it was given: if the diff changes afterwards, that
     approval no longer counts and a new one is needed. A rebase onto main does not change the diff.
 """
+import base64
 import datetime
 import hashlib
 import html
@@ -142,12 +147,43 @@ def patch_id(diff, head):
     return hashlib.sha256("\n".join(kept).encode()).hexdigest()[:20]
 
 
+class Classic:
+    """GLPI's classic API, used for one thing: the plans of a change (deployment, backup, checklist),
+    which the high-level API has no property for. A session for each write, ended at once. Without
+    its address and app token in glpi.json there is no classic API, and nothing is written."""
+
+    def __init__(self, cred):
+        self.url, self.app = str(cred.get("classic_url") or "").rstrip("/"), str(cred.get("classic_app_token") or "")
+        self.basic = base64.b64encode(f"{cred['username']}:{cred['password']}".encode()).decode()
+
+    def ready(self):
+        return bool(self.url and self.app)
+
+    def write(self, number, fields):
+        """Raises HttpError or Unreachable unless GLPI says it updated the change."""
+        head = {"App-Token": self.app}
+        session = http("GET", self.url + "/initSession", headers=dict(head, Authorization=f"Basic {self.basic}"), timeout=10)
+        if not isinstance(session, dict) or not session.get("session_token"):
+            raise HttpError(200, "no session")
+        head["Session-Token"] = session["session_token"]
+        try:
+            reply = http("PUT", f"{self.url}/Change/{int(number)}", {"input": fields}, head, timeout=10)
+            if not (isinstance(reply, list) and reply and isinstance(reply[0], dict) and reply[0].get(str(int(number))) is True):
+                raise HttpError(200, f"not updated: {one_line(reply)}")
+        finally:
+            try:
+                http("GET", self.url + "/killSession", headers=head, timeout=10)
+            except (HttpError, Unreachable):
+                pass   # GLPI ends an idle session by itself
+
+
 class Merger:
     """All the logic; main() only loops. Tests drive run() against local servers with a clock they move."""
 
     def __init__(self, config, clock=time.time):
         self.cfg, self.clock = config, clock
         self.token, self.expires = None, 0
+        self.classic = Classic(config["glpi"])
         self.owner_name, self.owner = next(iter(config["glpi"]["users"].items()))
         self.repos = set(config["repos"])
         self.live = config.get("mode", "live") == "live"
@@ -335,6 +371,7 @@ class Merger:
             self.save()   # before anything else can fail: a pull request is given one change, not one a minute
             self.lists.setdefault((repo, number), set()).add(known)
             log(f"change {known}: opened for {name}")
+            self.plans(known, self.state["changes"][str(known)], p, name)
         # The pull request is read again, so that a description edited a moment ago is not written over.
         body = str((self.forgejo("GET", f"/repos/{repo}/pulls/{number}") or {}).get("body") or "")
         if not self.names.search(body):
@@ -377,6 +414,45 @@ class Merger:
             fields["category"] = int(category)
         return int(self.glpi("POST", "/Assistance/Change", fields)["id"])
 
+    def plans(self, number, s, p, name):
+        """Fill the plans of a change this program opened, once. They are for people: nothing waits
+        for them, and one GLPI will not take is tried again on each look while the change is open."""
+        if s.get("planned") or not self.classic.ready() or not (p.get("merged") or p.get("state") == "open"):
+            return
+        try:
+            self.classic.write(number, self.plan_fields(p, name))
+        except (HttpError, Unreachable) as error:
+            if not s.get("unplanned"):
+                log(f"change {number}: GLPI's classic API would not take its plans: {one_line(error)}")
+                self.count("unplanned")
+            s["unplanned"] = True
+            return
+        s.pop("unplanned", None)
+        s["planned"] = True
+
+    def plan_fields(self, p, name):
+        """How a pull request lands, the way back, and what to check, in GLPI's own fields."""
+        standard, merged = self.standard(p), bool(p.get("merged"))
+        if merged:
+            first = [f"Pull request {name} was merged in Forgejo before this change was opened."]
+        elif standard:
+            first = [f"Whoever opened pull request {name} merges it by rebase, once its checks have passed on the head commit. "
+                     "Nobody is asked: the owner approved this kind of change beforehand."]
+        else:
+            first = [f"{self.owner_name} approves this change. The approval covers the diff as it is then: if the diff changes afterwards, it needs approving again.",
+                     f"change-merge merges pull request {name} by rebase, once its checks have passed on the head commit."]
+        rollout = first + ["The Forgejo runner on talos applies what the merge changed: the playbooks and the OpenTofu whose sources it touched.",
+                           "A host the runner does not reach is applied by a person, with the playbook the pull request names."]
+        backout = ["Revert the merge in a new pull request. It gets a change of its own, and the runner applies it the same way.",
+                   "A revert undoes what Git holds. Anything a playbook changed that Git does not hold, such as data it moved or removed, needs its own way back."]
+        before = ["Its checks have passed on the head commit."] + ([] if standard else [f"{self.owner_name} has approved this change, for the diff as it is."])
+        after = ["The runner's run on main has passed.", "Every host the runner does not reach has had its playbook run.", "No new alert has followed."]
+        items = lambda tag, rows: f"<{tag}>" + "".join(f"<li>{esc(row)}</li>" for row in rows) + f"</{tag}>"
+        return {"rolloutplancontent": items("ol", rollout),
+                "backoutplancontent": "".join(f"<p>{esc(row)}</p>" for row in backout),
+                "checklistcontent": ("" if merged else "<p><b>Before the merge</b></p>" + items("ul", before))
+                                    + "<p><b>After</b></p>" + items("ul", after)}
+
     def ask(self, number, s, p, name):
         """Ask the owner to approve a change this program opened. GLPI lets only them answer."""
         try:
@@ -411,6 +487,8 @@ class Merger:
             return self.tell(number, s, f"unread:{name}:{error.status}", f"I cannot read pull request {name} (HTTP {error.status}), so I will not merge it.")
         if p.get("merged") or p.get("state") != "open":
             return self.over(number, s, p, name)
+        if s.get("mine"):
+            self.plans(number, s, p, name)
         problem = self.unfit(p, repo, name, number)
         if problem:
             return self.tell(number, s, *problem)
@@ -573,6 +651,7 @@ class Merger:
         rows = [("merged_total", "counter", "Pull requests merged on an approved change.", counters.get("merged", 0)),
                 ("refused_total", "counter", "Merges Forgejo refused, counted once for each commit and reason.", counters.get("refused", 0)),
                 ("changes_opened_total", "counter", "Changes opened for a pull request that named none.", counters.get("opened", 0)),
+                ("plans_unwritten_total", "counter", "Changes whose plans GLPI's classic API would not take, each counted once.", counters.get("unplanned", 0)),
                 ("pulls_without_change", "gauge", "Open pull requests with no open change that lists them.", len(self.state.get("without", []))),
                 ("approved_waiting", "gauge", "Approved changes whose pull request is not merged yet.", len(waiting)),
                 ("oldest_approved_seconds", "gauge", "How long the oldest of those has been approved.", max(waiting, default=0)),

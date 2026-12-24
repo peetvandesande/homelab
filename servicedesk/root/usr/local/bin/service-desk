@@ -19,6 +19,7 @@ and log text is untrusted: it is escaped before it reaches GLPI, shown to the mo
 data, and nothing a model says can name a host other than the ticket's own at line 1, or a rule
 that is not on the engine's list.
 """
+import base64
 import datetime
 import hashlib
 import hmac
@@ -275,6 +276,37 @@ class Peer:
             raise Unreachable(str(error)) from None   # a refused or failed call is the same to the desk
 
 
+class Classic:
+    """GLPI's classic API, used for one thing: the plans of a change (impacts, deployment, backup,
+    checklist), which the high-level API has no property for. A session for each write, ended at
+    once. Without its address and app token in glpi.json there is no classic API, and nothing is written."""
+
+    def __init__(self, cred):
+        self.url, self.app = str(cred.get("classic_url") or "").rstrip("/"), str(cred.get("classic_app_token") or "")
+        self.basic = base64.b64encode(f"{cred['username']}:{cred['password']}".encode()).decode()
+
+    def ready(self):
+        return bool(self.url and self.app)
+
+    def write(self, number, fields):
+        """Raises HttpError or Unreachable unless GLPI says it updated the change. A host is waiting
+        for its window while this runs, so each call is given ten seconds."""
+        head = {"App-Token": self.app}
+        _, session = http_json("GET", self.url + "/initSession", headers=dict(head, Authorization=f"Basic {self.basic}"), timeout=10)
+        if not isinstance(session, dict) or not session.get("session_token"):
+            raise HttpError(200, "no session")
+        head["Session-Token"] = session["session_token"]
+        try:
+            _, reply = http_json("PUT", f"{self.url}/Change/{int(number)}", {"input": fields}, head, timeout=10)
+            if not (isinstance(reply, list) and reply and isinstance(reply[0], dict) and reply[0].get(str(int(number))) is True):
+                raise HttpError(200, f"not updated: {one_line(reply)}")
+        finally:
+            try:
+                http_json("GET", self.url + "/killSession", headers=head, timeout=10)
+            except (HttpError, Unreachable):
+                pass   # GLPI ends an idle session by itself
+
+
 class Grafana:
     """Alertmanager silences, through Grafana. The token is a service account's, with Editor."""
 
@@ -404,6 +436,7 @@ class Desk:
         self.db.execute("pragma synchronous = normal")
         self.db.executescript(SCHEMA_SQL)
         self.glpi = Glpi(config["glpi"], clock)
+        self.classic = Classic(config["glpi"])
         self.engine = Peer(config["engine_url"], config["engine_token"], 900)
         self.responder = Peer(config["responder_url"], config["responder_token"], 900)
         self.anthropic = Anthropic(config["anthropic_url"], config["l1_key"])
@@ -1499,6 +1532,7 @@ class Desk:
                 gid = self.glpi.create(self.change_fields(host, service, body["packages"], reboot, body["reason"], category), "Change")
             except (Unreachable, HttpError) as error:
                 return 503, {"reason": f"GLPI did not create the change: {one_line(error)}"}
+            self.plan_change(gid, host, service, body["packages"], reboot, body["reason"])
             silences = []
             try:
                 for matchers in self.silence_groups(host):
@@ -1515,20 +1549,45 @@ class Desk:
                 say(f"Paused: alerts for {host} are silenced until {clock_text(until)}, or until the change is closed.")])
             return 200, {"change": gid, "until": int(until)}
 
+    def change_rows(self, packages, reboot, reason):
+        return {
+            "Reason": reason,
+            "Packages": ", ".join(packages) or "none; a reboot only",
+            "Risk": "Debian security updates only, from the Debian security origin. "
+                    + ("The host may reboot." if reboot else "No reboot is allowed."),
+            "Rollout": "One host at a time: nothing else opens until this change is closed and verified, and a failure stops the night.",
+            "Backout": "Restore from last night's backup.",
+            "Checks": "Boot finished, no newly failed units, the units that ran before are running again, and the day's checks.",
+        }
+
     def change_fields(self, host, service, packages, reboot, reason, category):
-        """A standard change: the plan is in the description, since the API does not expose GLPI's rollout and backout."""
-        rows = [
-            ("Reason", reason),
-            ("Packages", ", ".join(packages) or "none; a reboot only"),
-            ("Risk", "Debian security updates only, from the Debian security origin. "
-                     + ("The host may reboot." if reboot else "No reboot is allowed.")),
-            ("Rollout", "One host at a time: nothing else opens until this change is closed and verified, and a failure stops the night."),
-            ("Backout", "Restore from last night's backup."),
-            ("Checks", "Boot finished, no newly failed units, the units that ran before are running again, and the day's checks."),
-        ]
-        content = "".join(f"<p><b>{label}:</b> {esc(value)}</p>" for label, value in rows) \
+        """A standard change, with the whole plan in the description: the high-level API, which makes
+        the change, has no property for GLPI's plans. plan_change() then moves the plan to them."""
+        rows = self.change_rows(packages, reboot, reason)
+        content = "".join(f"<p><b>{label}:</b> {esc(value)}</p>" for label, value in rows.items()) \
             + f"<p>Service: {esc(service)}<br>Host: {esc(host)}</p>"
         return {"name": f"Security patching – {host}", "content": content, "category": int(category), "status": 11}
+
+    def change_plans(self, host, service, packages, reboot, reason):
+        """The same change as GLPI lays it out: the reason in the description, the rest in its own fields."""
+        rows = self.change_rows(packages, reboot, reason)
+        row = lambda label: f"<p><b>{label}:</b> {esc(rows[label])}</p>"
+        return {"content": row("Reason") + row("Packages") + f"<p>Service: {esc(service)}<br>Host: {esc(host)}</p>",
+                "impactcontent": f"<p>{esc(rows['Risk'])}</p><p>{esc(f'Alerts for {host} are paused while the window is open.')}</p>",
+                "rolloutplancontent": f"<p>{esc(rows['Rollout'])}</p>",
+                "backoutplancontent": f"<p>{esc(rows['Backout'])}</p>",
+                "checklistcontent": f"<p>{esc(rows['Checks'])}</p>"}
+
+    def plan_change(self, gid, host, service, packages, reboot, reason):
+        """Move the plan out of the description, in one write. If GLPI will not take it the description
+        still holds all of it, and the window opens all the same."""
+        if not self.classic.ready():
+            return
+        try:
+            self.classic.write(gid, self.change_plans(host, service, packages, reboot, reason))
+        except (Unreachable, HttpError) as error:
+            log(f"change {gid}: its plan stays in the description, as GLPI's classic API would not take it: {one_line(error)}")
+            self.count("change_plans_unwritten_total")
 
     def note_change(self, body):
         if not valid_note(body):
@@ -1747,6 +1806,8 @@ class Desk:
         metric("ai_cost_usd_total", "counter", "What the models cost by line.",
                [(f'{{line="{k}"}}', counters.get(("ai_cost_usd_total", k), 0)) for k in ("1", "2")])
         metric("changes_total", "counter", "Patch windows by outcome.", by("changes_total", "outcome") or [('{outcome="none"}', 0)])
+        metric("change_plans_unwritten_total", "counter", "Patch windows whose plan stayed in the description, as GLPI's classic API would not take it.",
+               [("", counters.get(("change_plans_unwritten_total", ""), 0))])
         metric("change_windows_open", "gauge", "Patch windows open now.",
                [("", self.one("select count(*) as n from changes where state = 'open'")["n"])])
         metric("l1_consecutive_failures", "gauge", "Triage model calls failed since the last good one.", [("", self.kv("l1_failures") or 0)])

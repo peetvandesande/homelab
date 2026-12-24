@@ -154,6 +154,10 @@ the series it paused are up again.
   creates the GLPI change (`Security patching – <host>`, status Testing, category `change_category` from
   `glpi.json`), then makes the silences. If a silence is refused, the ones made are deleted, the change is
   set to Cancelled, and the host gets 503. The window ends 15 minutes after opening, or 30 with a reboot.
+  The change's plan is in GLPI's own fields: the risk under Impacts, and the Deployment plan, Backup
+  plan and Checklist, with the reason and packages left in the description ("The plans of a change"
+  below). If GLPI will not take that, the whole plan stays in the description and the window opens
+  all the same.
 - **Note** (`/change/note`). A followup on the change.
 - **Close** (`/change/close`). `succeeded` moves the change to verifying and keeps the pause. `failed`
   lifts the pause at once, adds the line 3 group and sets Review. Repeating a close changes nothing and
@@ -231,6 +235,11 @@ No pull request in `peet/homelab` is without a change. There are two kinds:
   beforehand. Nobody is asked, whoever opened the pull request merges it once its checks pass, and the
   change is filed under `Standard change > Routine repository change`. If the owner is asked by name
   and approves anyway, it is merged like any other.
+
+**Its plans are filled**: how it lands (the approval or not, the merge, the runner, the hosts a
+person applies), the way back (a revert by pull request) and what to check before and after, in the
+change's Deployment plan, Backup plan and Checklist ("The plans of a change" below). A change written
+by hand keeps whatever its author put there.
 
 **The change follows its pull request**, whoever merges or closes it, and says who did. Merged: a
 standard change is closed and a normal one goes to Review, for the owner to close. Closed unmerged: the
@@ -314,10 +323,29 @@ then says on each change what it would merge, opens no change, and merges and re
 `/var/lib/change-merge-metrics/change-merge.prom`, linked into node-exporter's textfile directory:
 `change_merge_merged_total`, `change_merge_refused_total`, `change_merge_approved_waiting`,
 `change_merge_oldest_approved_seconds`, `change_merge_changes_opened_total`,
-`change_merge_pulls_without_change`, `change_merge_live`, and when GLPI and Forgejo were last both
-read. `change-merge-stuck` in `grafana/` warns when an approved change has waited two hours or
+`change_merge_plans_unwritten_total`, `change_merge_pulls_without_change`, `change_merge_live`, and
+when GLPI and Forgejo were last both read. `change-merge-stuck` in `grafana/` warns when an approved change has waited two hours or
 neither has been read for fifteen minutes, and `change-merge-unrecorded` when a pull request has
 been open for fifteen minutes with no open change.
+
+## The plans of a change
+
+A change in GLPI has fields of its own for what is not its description: Impacts, and the Deployment
+plan, Backup plan and Checklist. A change keeps its reason in the description and the rest there, by
+the owner's decision of 24 December 2026, whoever opens it.
+
+GLPI's high-level API, which everything else here uses, has no property for those fields. Its classic
+API does, so the desk and `change-merge` use that for this one write and nothing else: a session as
+`service-desk`, one update of the change, and the session ended. `classic_url` and
+`classic_app_token` in `glpi.json` say where and with which app token; GLPI admits the classic API
+from lexie alone (`glpi/CLAUDE.md`, invariant 3). Without those two keys neither program calls it.
+
+The plans are for people, so nothing waits for them. The desk makes its change with the whole plan in
+the description and then moves it in one write; if that fails the description still has it, and
+`service_desk_change_plans_unwritten_total` counts it. `change-merge` leaves its description alone
+(the program reads its first line back), tries again each minute while the change is open, and counts
+a change once in `change_merge_plans_unwritten_total`. Both say why in their journal. No alert: a
+refusal costs a tidy record, not a window or a merge.
 
 ## Metrics
 
@@ -325,7 +353,8 @@ been open for fifteen minutes with no open change.
 directory: tickets opened, folded into their cause, open by line, solved by line and outcome, escalations by reason,
 AI cost by line, `service_desk_l1_consecutive_failures`, the spool size, the last GLPI
 success and the file's own timestamp. Patch windows add `service_desk_changes_total{outcome}`
-(succeeded, failed, unverified, expired, cancelled) and `service_desk_change_windows_open`. `grafana/` alerts on the desk not working (critical)
+(succeeded, failed, unverified, expired, cancelled), `service_desk_change_windows_open` and
+`service_desk_change_plans_unwritten_total`. `grafana/` alerts on the desk not working (critical)
 and the model failing (warning); neither goes through the desk.
 
 ## The check-in
@@ -360,10 +389,12 @@ action log, shadow mode, a restart, and an outage of either side. And every pull
 change: one opened and the owner asked, once however often it is looked at; a standard change asking
 nobody; the change following a pull request merged or closed in Forgejo; one merged before it was
 recorded; a description Forgejo refuses, a change GLPI refuses, and text that tries to list a second
-pull request.
+pull request. And the plans: each kind's wording, written once, tried again and counted once when
+GLPI refuses, a wrong app token, no classic API, and a change written by hand left alone.
 `test_changes.py` covers the patch windows: each host's own token and DESK_TOKEN refused, both 409s,
 429, every 503 with its clean-up, success, failure, a verification that never recovers, expiry, a late
-close, a restart mid-window, a repeated close, escaping, and every silence excluding the heartbeat.
+close, a restart mid-window, a repeated close, escaping, and every silence excluding the heartbeat;
+and the plan moving to GLPI's own fields, or staying in the description when GLPI refuses it.
 `scripts/verify.sh` runs synthetic alerts against the live desk and, last, opens and closes a patch
 window for navidrome; `--full` adds one alert that spends money, because it reaches the models.
 
