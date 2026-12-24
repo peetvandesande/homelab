@@ -56,7 +56,7 @@ MAX_BODY = 512 * 1024
 WEEKLY = "Weekly report"
 # Patch windows (see servicedesk/CLAUDE.md, "Patch windows")
 WINDOW = {"reboot": 1800, "plain": 900}   # seconds a window stays open without a close
-SETTLE = 150              # after the close, before monitoring is believed: the slowest probe runs every 2 minutes
+CLOSE_SETTLE = 150        # after the close, before monitoring is believed: the slowest probe runs every 2 minutes
 VERIFY = 600              # after a succeeded close, how long monitoring has to recover
 COOLDOWN = 12 * 3600      # after a failed or expired window nothing else opens for this long
 DAY = 86400
@@ -414,7 +414,8 @@ class Desk:
         self.changes_lock = threading.RLock()   # serialises everything about patch windows
         self.services = config["services"]
         self.alert_map = config["alerts"]
-        self.cap = int(config.get("investigations_per_day", 6))
+        limit = config.get("investigations_per_day")
+        self.cap = None if limit in (None, "") else int(limit)   # no limit unless one is set; 0 switches line 2 off
         self.glpi_fails, self.glpi_wait = 0, 0
         self.next_poll = 0
         with self.lock:   # whatever a crash left running is started again from its stage
@@ -1416,8 +1417,9 @@ class Desk:
             return
         if t["glpi_id"] is None:
             return self.defer(t)
-        if self.investigations_today() >= self.cap:
-            return self.up(t, 3, "Line 2 has used its investigations for today.", "cap")
+        if self.cap is not None and self.investigations_today() >= self.cap:
+            note = "Line 2 is switched off." if self.cap == 0 else "Line 2 has used its investigations for today."
+            return self.up(t, 3, note, "cap")
         rules = self.runbooks() or []
         body = {"ticket": str(t["glpi_id"]), "title": t["title"], "text": t["text"],
                 "notes": "\n".join(json.loads(t["history"])), "runbooks": [] if t["kind"] == "other" else rules}
@@ -1579,7 +1581,7 @@ class Desk:
     def verify(self, cid, now):
         """Once a change has succeeded, wait until every series it was judged by is up again."""
         row = self.change(cid)
-        if now < row["closed_at"] + SETTLE:
+        if now < row["closed_at"] + CLOSE_SETTLE:
             return   # Prometheus may still be showing what it scraped before the install or the reboot
         up = {frozenset(labels.items()) for labels, value in self.prometheus.series() if value == "1"}
         missing = [b for b in json.loads(row["baseline"]) if frozenset(b.items()) not in up]
@@ -1896,7 +1898,7 @@ def load_config(env=os.environ):
         "anthropic_url": env.get("ANTHROPIC_URL", "https://api.anthropic.com"), "l1_key": env["L1_API_KEY"],
         "loki_url": env.get("LOKI_URL", "https://loki.home:3100"), "ha_url": env["DESK_HA_URL"],
         "ticket_url": "https://itsm.sogode.com/front/ticket.form.php?id={id}",
-        "investigations_per_day": env.get("DESK_INVESTIGATIONS_PER_DAY", "6"),
+        "investigations_per_day": env.get("DESK_INVESTIGATIONS_PER_DAY", ""),
         # Patch windows: without these, change calls are refused and nothing else is affected.
         "patch_key": env.get("PATCH_KEY", ""), "grafana_url": env.get("GRAFANA_URL", "https://grafana.home:3000"),
         "grafana_token": env.get("GRAFANA_SILENCE_TOKEN", ""),

@@ -3,6 +3,7 @@
 Every peer is a local HTTP server and the clock is moved by hand, so a settle, a nine-hour
 stale alert or an hour of retries takes no time.
 """
+import ast
 import json
 import threading
 import unittest
@@ -10,7 +11,7 @@ import urllib.error
 import urllib.request
 from http.server import ThreadingHTTPServer
 
-from fakes import World, alert, sd
+from fakes import SCRIPT, World, alert, sd
 
 HOUR = 3600
 
@@ -235,6 +236,22 @@ class Settle(Base):
         self.assertEqual(self.g.tickets, {})
         self.w.run(90)
         self.assertEqual(len(self.g.tickets), 1)
+
+    def test_the_settle_is_two_minutes(self):
+        self.assertEqual(sd.SETTLE, 120)
+        self.w.send(alert())
+        self.w.clock.advance(119)
+        self.w.settle()
+        self.assertEqual(self.g.tickets, {})
+        self.w.clock.advance(1)
+        self.w.settle()
+        self.assertEqual(len(self.g.tickets), 1)
+
+    def test_no_setting_is_defined_twice(self):
+        # A second SETTLE, for patch windows, silently made this one 150 seconds until 24 December 2026.
+        names = [target.id for node in ast.parse(SCRIPT.read_text()).body if isinstance(node, ast.Assign)
+                 for target in node.targets if isinstance(target, ast.Name)]
+        self.assertEqual(sorted({n for n in names if names.count(n) > 1}), [])
 
 
 class TicketContent(Base):
@@ -490,17 +507,33 @@ class Line2AndThree(Base):
         self.open_ticket(alert(name="other.service"))
         self.assertEqual(self.w.stage(), "l3")          # still firing, so a person sees it
 
-    def test_the_daily_cap_sends_the_seventh_straight_to_line_3(self):
-        w = World(cap=2)
+    def investigate(self, tickets, cap):
+        w = World(cap=cap)
         self.addCleanup(w.close)
         w.anthropic.say()
-        for n in range(3):
-            w.send(alert(name="other.service", host="moby", fp=f"c{n}", title="Disk" if False else "systemd unit failed"))
+        for n in range(tickets):
+            w.send(alert(name="other.service", host="moby", fp=f"c{n}"))
             w.run(700)
+        return w, " ".join(f["content"] for t in w.glpi.tickets.values() for f in t["followups"])
+
+    def test_every_ticket_is_investigated_however_many_there_are(self):
+        w, said = self.investigate(9, cap=None)
+        self.assertEqual(len(w.responder.to("/investigate")), 9)
+        self.assertNotIn("used its investigations", said)
+        unset = sd.Desk(dict(w.config(), investigations_per_day=""), w.clock)   # as the unit leaves it
+        self.addCleanup(unset.db.close)
+        self.assertIsNone(unset.cap)
+
+    def test_a_limit_if_one_is_set_sends_the_next_straight_to_line_3(self):
+        w, said = self.investigate(3, cap="2")
         self.assertEqual(len(w.responder.to("/investigate")), 2)
-        self.assertIn("used its investigations for today", " ".join(
-            f["content"] for t in w.glpi.tickets.values() for f in t["followups"]))
-        self.assertEqual(w.desk.one("select count(*) as n from tickets where stage = 'l3'")["n"], 3)
+        self.assertIn("used its investigations for today", said)
+
+    def test_a_limit_of_nothing_switches_line_2_off(self):
+        w, said = self.investigate(2, cap=0)
+        self.assertEqual(w.responder.to("/investigate"), [])
+        self.assertIn("Line 2 is switched off", said)
+        self.assertEqual(w.desk.one("select count(*) as n from tickets where stage = 'l3'")["n"], 2)
 
     def test_the_responder_down_goes_to_line_3_with_a_note(self):
         self.w.anthropic.say()

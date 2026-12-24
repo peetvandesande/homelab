@@ -81,8 +81,13 @@ AI's notes are private.
    After a runbook succeeds it waits up to 20 minutes for Grafana's resolve (90 for
    "Patched but not running the patch", whose metric is hourly).
 2. **Investigate.** `POST /investigate` on the responder with the ticket text, line 1's notes
-   and the engine's full runbook list; at most `DESK_INVESTIGATIONS_PER_DAY` (6) a day, beyond
-   which the ticket goes to line 3 with a note. If the responder names a runbook the engine
+   and the engine's full runbook list. Every ticket that gets here is investigated: the limit
+   of six a day went on 24 December 2026, because a ticket past it reached the owner with
+   nothing looked into. They run one at a time, each capped by the responder at $0.50 and ten
+   minutes, so a long queue waits rather than costs more per ticket, and the total is bounded
+   by the monthly cap on the Console workspace. `DESK_INVESTIGATIONS_PER_DAY` still sets a
+   daily limit if one is wanted, beyond which a ticket goes to line 3 with a note. If the
+   responder names a runbook the engine
    runs it as line `2`, with the same wait. Otherwise its finding goes on the ticket.
 3. **The owner.** Group `Line 3 – Owner` and user `peet`, the AI groups removed, a followup a
    person can act on (what is wrong, evidence, what was tried, what next), and **one** push to
@@ -209,13 +214,13 @@ Criticals always do.
 Stop `service-desk` on lexie: within 15 minutes Home Assistant pushes warnings itself again,
 and GLPI keeps what was made. To stop only the AI, empty `L1_API_KEY` in the env file – line 1
 then escalates every ticket without a rule – and to stop only line 2 set
-`DESK_INVESTIGATIONS_PER_DAY=0`. Both need `ci.yml` or an edit and a restart by a person.
+`DESK_INVESTIGATIONS_PER_DAY=0` there (unset, which is how it ships, there is no limit). Both need `ci.yml` or an edit and a restart by a person.
 
 ## Testing
 
 `python3 -m unittest discover -s servicedesk/tests` (in CI): the grouping rules (one ticket
 for each alert, dependants joining and folding in), the settle,
-reopening, every path through the lines, enum casing, a refusal and a 429, the daily cap, proof
+reopening, every path through the lines, enum casing, a refusal and a 429, no daily limit unless one is set, proof
 of resolve, injection, HTML escaping, GLPI down then up, a restart in mid-ticket, hand-opened
 tickets and the owner's reassignments, against local servers standing in for GLPI, the engine,
 the responder, Anthropic and Home Assistant, with a clock the tests move.

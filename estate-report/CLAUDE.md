@@ -60,9 +60,9 @@ if it saw something the checks did not:
    is solved by itself, and the desk says on each which others came from the same
    report, since a stack that is down is a scrape job, a probe and a webhook. The
    report sets no limit (it had one of three until then): an issue with no ticket
-   is a problem nobody is tracking. What a bad week costs is bounded by the desk,
-   which investigates six tickets a day and hands the rest to the owner as they
-   are, each with one push. Each
+   is a problem nobody is tracking. The desk investigates every one, one at a
+   time, so a bad week costs up to $0.50 a ticket and one push for each that
+   reaches the owner. Each
    goes to the service desk's `/alert` as an alert named `Weekly report`, its `key`
    the section and the issue's key (the text with free-standing numbers taken out,
    so it is the same next week), with the `instance` and unit `name` where the check

@@ -1029,10 +1029,9 @@ def follow_up(items, now, send=True):
     Each item is one ticket, with no limit to how many: every one goes to the
     service desk, which asks the responder about each or hands it to the owner.
     Two items are two tickets even when they look alike, since each is solved by
-    itself; the desk says on each which others came with it. What a bad week
-    costs is bounded by the desk, which investigates six tickets a day and hands
-    the rest to the owner as they are. An item sent within REPEAT_SECONDS is not
-    sent again, so a resend after a failed mail does not open a second ticket."""
+    itself; the desk says on each which others came with it. An item sent within
+    REPEAT_SECONDS is not sent again, so a resend after a failed mail does not
+    open a second ticket."""
     state = load_state(CONF["STATE"])
     state = {k: v for k, v in state.items() if now - v < 30 * 86400}
     for i in items:
