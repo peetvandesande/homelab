@@ -73,8 +73,8 @@ if it saw something the checks did not:
    only when line 2 says no action is needed (`servicedesk/CLAUDE.md`). The report
    no longer talks to the runbook engine or the responder itself.
 2. **The mail does not wait.** Each issue shows its status: `with the service desk`,
-   `sent to the service desk <date>`, or `open` with the reason (over the cap, the
-   desk unreachable or declining). The subject counts them:
+   `sent to the service desk <date>`, or `open` with the reason (the desk
+   unreachable or declining). The subject counts them:
    `needs attention (3, 2 with the service desk)`.
 3. **The desk's token** is `DESK_TOKEN` in `report.env`, from `responder/secrets.env`.
 4. **An issue sent in the past six days is not sent again**
