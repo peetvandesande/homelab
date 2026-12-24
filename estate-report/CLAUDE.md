@@ -53,12 +53,18 @@ Mail, web, disk and off-site storage are compared with the week before.
 Before the mail goes, `follow_up` acts on every issue, then on Claude's concern
 if it saw something the checks did not:
 
-1. **One ticket per section, via the service desk**, at most three per report, in
-   report order, Claude's concern last. A section's issues go together because they
-   often share a cause: one stack down is a scrape job, a probe and a webhook. Each
+1. **One ticket per issue, via the service desk**, at most five per report, in
+   report order, Claude's concern last. Until 24 December 2026 a section's issues
+   shared one ticket, which then could not be solved until the last of them was:
+   lenora's reboot, metis's reboot and lexie's pending upgrades were one. Now each
+   is solved by itself, and the desk says on each which others came from the same
+   report, since a stack that is down is a scrape job, a probe and a webhook. Five,
+   because the desk investigates six tickets a day and Monday's alerts need one. Each
    goes to the service desk's `/alert` as an alert named `Weekly report`, its `key`
-   the section and first issue's key (the text with free-standing numbers taken out,
-   so it is the same next week). The desk opens a GLPI ticket for it and works it
+   the section and the issue's key (the text with free-standing numbers taken out,
+   so it is the same next week), with the `instance` and unit `name` where the check
+   has them, so the ticket names its host, and the Grafana rule it corresponds to
+   as `rule`. The desk opens a GLPI ticket for it and works it
    through its lines: a runbook if one fits, the responder's read-only
    investigation, then the owner. Weekly items never resolve, so the desk solves one
    only when line 2 says no action is needed (`servicedesk/CLAUDE.md`). The report

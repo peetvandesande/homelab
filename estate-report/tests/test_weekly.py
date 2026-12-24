@@ -117,26 +117,40 @@ class FollowUp(unittest.TestCase):
         self.assertEqual(weekly.issue_key("scrape job n8n: up 94.7% of the week"),
                          "scrape job n8n: up N% of the week")
 
-    def test_at_most_three_are_investigated_in_order(self):
-        items = weekly.follow_up(self.items("a", "b", "c", "d"), now=1000)
-        self.assertEqual([i["status"] for i in items][:3], ["with the service desk"] * 3)
-        self.assertTrue(items[3]["status"].startswith("open – over"))
-        self.assertEqual([a["annotations"]["summary"] for _, a in self.posted], ["- a", "- b", "- c"])
+    def test_at_most_five_become_tickets_in_order(self):
+        items = weekly.follow_up(self.items("a", "b", "c", "d", "e", "f"), now=1000)
+        self.assertEqual([i["status"] for i in items][:5], ["with the service desk"] * 5)
+        self.assertTrue(items[5]["status"].startswith("open – over this report's 5 tickets"))
+        self.assertEqual([a["annotations"]["summary"] for _, a in self.posted], ["a", "b", "c", "d", "e"])
 
-    def test_one_section_is_one_investigation(self):
-        items = weekly.follow_up(self.items("n8n down", "probe n8n failing", section="hosts"), now=1000)
-        self.assertEqual([i["status"] for i in items], ["with the service desk (with 1 more from hosts)"] * 2)
-        (_, alert), = self.posted
-        self.assertEqual(alert["annotations"]["summary"], "- n8n down\n- probe n8n failing")
-        self.assertEqual(alert["labels"]["key"], "hosts: n8n down and 1 more")
+    def test_one_already_sent_does_not_count_towards_the_five(self):
+        weekly.follow_up(self.items("a"), now=1000)
+        items = weekly.follow_up(self.items("a", "b", "c", "d", "e", "f"), now=1000 + 3600)
+        self.assertEqual([i["status"] for i in items][1:], ["with the service desk"] * 5)
 
-    def test_each_group_goes_to_the_desk_as_a_weekly_report_alert(self):
+    def test_each_issue_of_a_section_is_its_own_ticket(self):
+        items = weekly.follow_up(self.items("lenora: reboot required", "metis: reboot required", section="hosts"), now=1000)
+        self.assertEqual([i["status"] for i in items], ["with the service desk"] * 2)
+        first, second = (a for _, a in self.posted)
+        self.assertEqual((first["annotations"]["summary"], second["annotations"]["summary"]),
+                         ("lenora: reboot required", "metis: reboot required"))
+        self.assertEqual((first["labels"]["key"], second["labels"]["key"]),
+                         ("hosts: lenora: reboot required", "hosts: metis: reboot required"))
+        self.assertNotEqual(first["fingerprint"], second["fingerprint"])
+
+    def test_each_issue_goes_to_the_desk_as_a_weekly_report_alert_naming_its_host_and_rule(self):
         (i,) = weekly.follow_up(self.items("moby: root filesystem 91% full", alert="Root filesystem nearly full",
-                                           labels={"instance": "moby.home:9100"}), now=1000)
+                                           labels={"instance": "moby.home:9100", "alertname": "x", "severity": "critical"}), now=1000)
         self.assertEqual(i["status"], "with the service desk")
         (url, alert), = self.posted
         self.assertEqual(url, "desk")
-        self.assertEqual(alert["labels"], {"alertname": "Weekly report", "key": f"s0: {i['key']}", "severity": "warning"})
+        self.assertEqual(alert["labels"], {"alertname": "Weekly report", "key": f"s0: {i['key']}", "severity": "warning",
+                                           "instance": "moby.home:9100", "rule": "Root filesystem nearly full"})
+        self.assertEqual(alert["fingerprint"], weekly.fingerprint(i["key"]))
+
+    def test_an_issue_with_no_rule_carries_only_its_key(self):
+        weekly.follow_up(self.items("a"), now=1000)
+        self.assertEqual(self.posted[0][1]["labels"], {"alertname": "Weekly report", "key": "s0: a", "severity": "warning"})
 
     def test_one_sent_recently_is_not_sent_again(self):
         weekly.follow_up(self.items("a"), now=1000)
@@ -159,7 +173,7 @@ class FollowUp(unittest.TestCase):
     def test_a_shared_status_is_written_once(self):
         items = weekly.follow_up(self.items("a", "b", section="hosts") + [], now=1000)
         self.assertEqual(weekly.issue_lines(items),
-                         ["  ✗ a", "  ✗ b", "      → with the service desk (with 1 more from hosts)"])
+                         ["  ✗ a", "  ✗ b", "      → with the service desk"])
 
     def test_a_dry_run_sends_nothing_and_remembers_nothing(self):
         (i,) = weekly.follow_up(self.items("a"), now=1000, send=False)

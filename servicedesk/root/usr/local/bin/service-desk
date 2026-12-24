@@ -38,7 +38,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 PORT = 9097
 SETTLE = 120              # seconds a new ticket waits for the rest of a burst, and for a self-clearing alert
-JOIN_WINDOW = 600         # an alert joins a ticket opened this recently
+JOIN_WINDOW = 600         # an alert joins the ticket of what it depends on, if that was opened this recently
 BURST = 60                # joins inside this window are one followup
 FOLLOWUP_GAP = 3600       # a still-firing alert adds at most one followup an hour
 REOPEN_WINDOW = 86400     # a solved ticket is reopened, not duplicated, for this long
@@ -566,11 +566,10 @@ class Desk:
                           fp, now - REOPEN_WINDOW)
         if solved:                                                     # b. solved lately: reopen it
             return self.reopen(solved, alert)
-        weekly = title == WEEKLY
-        found = None if weekly else self.same_title(title, now) or self.dependency(alert, now)
-        if found:                                                      # c. and d.
+        found = None if title == WEEKLY else self.dependency(alert, now)
+        if found:                                                      # c. a symptom of what another ticket is for
             return self.join(found, alert)
-        self.new_ticket(alert)                                         # e.
+        self.new_ticket(alert)                                         # d. one ticket for each alert
 
     def seen_again(self, row, alert):
         now, t = self.clock(), self.ticket(row["ticket"])
@@ -582,10 +581,6 @@ class Desk:
         elif now - (row["last_followup"] or row["first_seen"]) >= FOLLOWUP_GAP and t["stage"] != "settling":
             self.q("update alerts set last_followup = ? where id = ?", now, row["id"])
             self.say(t, f"{alert['title']} is still firing.")
-
-    def same_title(self, title, now):
-        return self.one("select * from tickets where kind = 'alert' and weekly = 0 and stage != 'solved' "
-                        "and alert_title = ? and created_at > ? order by id desc", title, now - JOIN_WINDOW)
 
     def closure(self, host, service):
         """The hosts and services a host or service depends on, itself included, transitively."""
@@ -611,14 +606,17 @@ class Desk:
         add_service(service)
         return hosts, services
 
-    def dependency(self, alert, now):
+    def dependency(self, alert, now, skip=None):
         """A recent open ticket that has a firing "Host down" alert for a host this depends on, or a
         firing critical alert for a service it depends on. Every alert on the ticket counts, not
-        only the one it was opened for: when lenora reboots, themis may be the first to be down."""
+        only the one it was opened for: when lenora reboots, themis may be the first to be down.
+        `skip` is the ticket the alert is on already, which is never its own cause."""
         host, service = self.locate(alert)
         hosts, services = self.closure(host, service["key"] if service else "")
         for t in self.q("select * from tickets where kind = 'alert' and weekly = 0 and stage != 'solved' "
                         "and created_at > ? order by id desc", now - JOIN_WINDOW):
+            if t["id"] == skip:
+                continue
             for a in self.alerts_of(t["id"]):
                 if a["status"] != "firing":
                     continue
@@ -666,6 +664,10 @@ class Desk:
 
     def join(self, t, alert):
         self.add_alert(t, alert)
+        self.joined(t, alert)
+
+    def joined(self, t, alert):
+        """An alert is now on a ticket that was opened for another: say so, once for a burst."""
         self.update(t["id"], critical=1 if alert["severity"] == "critical" else t["critical"])
         if t["stage"] == "settling":
             return   # the ticket is made from everything on it
@@ -706,9 +708,11 @@ class Desk:
         level = self.level(alert["severity"], service)
         instance = re.sub(r"[^A-Za-z0-9_.:-]", "?", alert["labels"].get("instance", ""))[:60]
         subject = alert["labels"].get("key") if weekly else (host or instance or (service or {}).get("name") or "")
-        title = f"{alert['title']} – {subject}" if subject else alert["title"]
         unit = alert["labels"].get("name", "")
         unit = unit if re.fullmatch(r"[A-Za-z0-9@:._-]{1,100}", unit) else ""
+        if unit and not weekly:   # two units failing on one host are two tickets, told apart by their titles
+            subject = f"{subject} ({unit})" if subject else unit
+        title = f"{alert['title']} – {subject}" if subject else alert["title"]
         with self.lock:
             self.q("insert into tickets (kind, weekly, alert_title, title, host, service, unit, level, critical, category, "
                    "created_at, settle_until, stage, summary, text) values ('alert', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'settling', ?, ?)",
@@ -743,6 +747,8 @@ class Desk:
 
     def settle(self):
         for t in self.q("select * from tickets where stage = 'settling' and settle_until <= ?", self.clock()):
+            if self.fold(t):
+                continue
             self.update(t["id"], text=self.ticket_text(t))
             self.post(t, "create")
             if all(a["status"] == "resolved" for a in self.alerts_of(t["id"])):
@@ -750,6 +756,39 @@ class Desk:
                            "cleared", 0)
             else:
                 self.update(t["id"], stage="l1", line=1)
+
+    def fold(self, t):
+        """A ticket not yet made whose alerts are all symptoms of what another ticket is for goes onto
+        that ticket: Grafana sends a burst in no useful order, so a guest's alert can arrive before
+        its host's. True if it went. A ticket GLPI already has is never moved."""
+        if t["kind"] != "alert" or t["weekly"] or t["glpi_id"] is not None:
+            return False
+        rows = self.alerts_of(t["id"])
+        causes = {(c or {"id": None})["id"] for c in (
+            self.dependency({"labels": json.loads(a["labels"]), "title": a["title"]}, self.clock(), skip=t["id"])
+            for a in rows)}
+        if len(causes) != 1 or None in causes:
+            return False
+        cause = self.ticket(causes.pop())
+        with self.lock:
+            self.q("update alerts set ticket = ? where ticket = ?", cause["id"], t["id"])
+            self.q("delete from outbox where ticket = ?", t["id"])
+            self.q("delete from tickets where id = ?", t["id"])
+        for a in rows:
+            self.joined(self.ticket(cause["id"]), {"labels": json.loads(a["labels"]), "title": a["title"], "severity": a["severity"]})
+        self.count("tickets_folded_total")
+        return True
+
+    def siblings(self, t):
+        """Other tickets for the same alert opened around the same time (for the weekly report, the
+        other items of that report), as [(what each is about, its GLPI number or None)]. They stay
+        separate tickets; this only lets a reader, or a model, see that they may share a cause."""
+        if t["kind"] != "alert":
+            return []
+        rows = self.q("select * from tickets where kind = 'alert' and alert_title = ? and id != ? and stage != 'solved' "
+                      "and created_at between ? and ? order by id limit 12", t["alert_title"], t["id"],
+                      t["created_at"] - JOIN_WINDOW, t["created_at"] + JOIN_WINDOW)
+        return [(r["title"].split(" – ", 1)[-1], r["glpi_id"]) for r in rows]
 
     def expire_stale(self):
         """A firing alert Grafana has not repeated for nine hours has gone."""
@@ -847,6 +886,10 @@ class Desk:
             parts.append(f"Alert: {a['title']} ({a['severity']}, {a['status']})\n"
                          f"Summary: {notes.get('summary', '')}\nDescription: {notes.get('description', '')}\n"
                          f"Labels: {json.dumps(labels, sort_keys=True)}")
+        also = [name for name, _ in self.siblings(t)]
+        if also:
+            parts.append("The same alert has its own ticket for each of these, opened at about the same time, "
+                         "so they may share a cause: " + "; ".join(also))
         return "\n\n".join(parts)[:6000]
 
     # ---- GLPI side: the outbox
@@ -949,8 +992,10 @@ class Desk:
             head = "" if n == 0 else f"<p><b>Also: {esc(a['title'])}</b></p>"
             blocks.append(head + f"<p>{esc(notes.get('summary', a['title']))}</p><p>{esc(notes.get('description', ''))}</p>"
                           f"<p>Labels:<br>{'<br>'.join(esc(f'{k}={v}') for k, v in sorted(labels.items()))}</p>")
-        return "".join(blocks) + (f"<p>Service: {esc(service['name'] if service else 'none')}<br>"
-                                   f"Host: {esc(t['host'] or 'none')}</p>")
+        also = "; ".join(esc(name) + (f" (ticket {number})" if number else "") for name, number in self.siblings(t))
+        related = f"<p>At about the same time, each with its own ticket: {also}</p>" if also else ""
+        return "".join(blocks) + related + (f"<p>Service: {esc(service['name'] if service else 'none')}<br>"
+                                             f"Host: {esc(t['host'] or 'none')}</p>")
 
     def do_followup(self, t, arg):
         self.glpi.followup(t["glpi_id"], esc(arg["text"]), arg.get("private", False))
@@ -1686,6 +1731,8 @@ class Desk:
         def by(name, keys):
             return [(f'{{{keys}="{label}"}}', v) for (n, label), v in sorted(counters.items()) if n == name]
         metric("tickets_opened_total", "counter", "Tickets opened by kind.", by("tickets_opened_total", "kind") or [("{kind=\"alert\"}", 0)])
+        metric("tickets_folded_total", "counter", "Tickets that joined the ticket of their cause before GLPI saw them.",
+               [("", counters.get(("tickets_folded_total", ""), 0))])
         stages = {"l1": "1", "l1_wait": "1", "l2": "2", "l2_wait": "2", "l3": "3", "settling": "settling", "hands": "owner"}
         open_by = {}
         for r in self.q("select stage, count(*) as n from tickets where stage != 'solved' group by stage"):
