@@ -50,7 +50,7 @@ class Base(unittest.TestCase):
 
     def settled(self):
         """Past the time the desk waits before it believes what Prometheus shows."""
-        self.w.clock.advance(sd.SETTLE + 1)
+        self.w.clock.advance(sd.CLOSE_SETTLE + 1)
         self.d.tick()
 
     def texts(self, change):

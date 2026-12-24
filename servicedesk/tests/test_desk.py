@@ -3,6 +3,7 @@
 Every peer is a local HTTP server and the clock is moved by hand, so a settle, a nine-hour
 stale alert or an hour of retries takes no time.
 """
+import ast
 import json
 import threading
 import unittest
@@ -10,7 +11,7 @@ import urllib.error
 import urllib.request
 from http.server import ThreadingHTTPServer
 
-from fakes import World, alert, sd
+from fakes import SCRIPT, World, alert, sd
 
 HOUR = 3600
 
@@ -24,6 +25,17 @@ class Base(unittest.TestCase):
     def open_ticket(self, *alerts, wait=130):
         """Send alerts, let the settle pass and the ticket be made."""
         self.w.send(*(alerts or (alert(),)))
+        self.w.run(wait)
+
+    def put_on(self, *alerts, ticket=1):
+        """Put more alerts on a ticket, as a dependency does; Grouping covers how they get there."""
+        for a in alerts:
+            self.d.join(self.d.ticket(ticket), self.d.parse_alert(a))
+
+    def open_together(self, first, *rest, wait=130):
+        """One ticket carrying several alerts."""
+        self.w.send(first)
+        self.put_on(*rest)
         self.w.run(wait)
 
 
@@ -69,20 +81,73 @@ class Grouping(Base):
         self.w.run(130)
         self.assertEqual(len(self.g.tickets), 2)
 
-    def test_c_same_title_within_ten_minutes_joins(self):
+    def test_the_same_alert_on_two_hosts_is_two_tickets_that_name_each_other(self):
         self.w.anthropic.say()
-        self.open_ticket(alert(host="moby", fp="a"))
-        self.w.clock.advance(300)
-        self.w.send(alert(host="themis", fp="b", name="pdns.service"))
-        self.w.run(90)
-        self.assertEqual(len(self.g.tickets), 1)
-        self.assertIn("themis", self.w.notes())
+        self.w.send(alert("Reboot required", host="moby", fp="a"), alert("Reboot required", host="themis", fp="b"))
+        self.w.run(200)
+        self.assertEqual([t["name"] for t in self.g.tickets.values()], ["Reboot required – moby", "Reboot required – themis"])
+        self.assertEqual([len(self.d.alerts_of(n)) for n in (1, 2)], [1, 1])
+        one, two = (self.g.tickets[n]["content"] for n in (1, 2))
+        self.assertIn("each with its own ticket: themis", one)
+        self.assertIn("each with its own ticket: moby (ticket 1)", two)
+        self.assertNotIn("Also:", one + two)
+        self.assertIn("may share a cause: themis", self.w.ticket(1)["text"])
+        self.assertEqual((self.w.ticket(1)["host"], self.w.ticket(2)["host"]), ("moby", "themis"))
 
-    def test_c_after_ten_minutes_it_is_a_new_ticket(self):
-        self.open_ticket(alert(host="moby", fp="a"))
+    def test_two_units_on_one_host_are_two_tickets_told_apart_by_their_titles(self):
+        self.w.anthropic.say()
+        self.w.send(alert(fp="a", name="x.service"), alert(fp="b", name="y.service"))
+        self.w.run(200)
+        self.assertEqual([t["name"] for t in self.g.tickets.values()],
+                         ["systemd unit failed – moby (x.service)", "systemd unit failed – moby (y.service)"])
+
+    def test_one_resolving_solves_its_own_ticket_and_leaves_the_other(self):
+        self.w.anthropic.say()
+        self.w.send(alert("Reboot required", host="moby", fp="a"), alert("Reboot required", host="themis", fp="b"))
+        self.w.run(200)
+        self.w.send(alert("Reboot required", host="moby", fp="a", status="resolved"))
+        self.w.run()
+        self.assertEqual((self.g.tickets[1]["status"]["id"], self.w.stage(2)), (5, "l3"))
+
+    def test_a_ticket_alone_names_no_others(self):
+        self.open_ticket(alert("Reboot required", host="moby", fp="a"))
         self.w.clock.advance(700)
-        self.w.send(alert(host="themis", fp="b", name="pdns.service"))
-        self.w.run(130)
+        self.w.send(alert("Reboot required", host="themis", fp="b"))
+        self.w.run(200)
+        self.assertEqual(len(self.g.tickets), 2)
+        self.assertNotIn("own ticket", self.g.tickets[1]["content"] + self.g.tickets[2]["content"])
+
+    def test_the_items_of_one_weekly_report_name_each_other(self):
+        self.w.anthropic.say()
+        items = []
+        for n, key in enumerate(("hosts: lenora: reboot required", "hosts: lexie: security upgrades pending")):
+            items.append(alert("Weekly report", host="", fp=f"w{n}"))
+            items[-1]["labels"]["key"] = key
+        self.w.send(*items)
+        self.w.run(200)
+        self.assertEqual(len(self.g.tickets), 2)
+        self.assertIn("each with its own ticket: hosts: lexie: security upgrades pending", self.g.tickets[1]["content"])
+
+    def test_d_a_guest_that_arrives_before_its_host_folds_into_the_hosts_ticket(self):
+        self.w.send(alert("Host down", host="themis", fp="g", severity="critical"),
+                    alert("Host down", host="lenora", fp="h", severity="critical"),
+                    alert("Host down", host="moby", fp="m", severity="critical"))
+        self.w.run(200)
+        self.assertEqual([t["name"] for t in self.g.tickets.values()], ["Host down – lenora"])
+        self.assertEqual(sorted(a["fingerprint"] for a in self.d.alerts_of(2)), ["g", "h", "m"])
+        self.assertIn("Host down on themis", self.g.tickets[1]["content"])
+        self.assertIsNone(self.w.ticket(1))
+
+    def test_d_a_ticket_glpi_already_has_is_never_folded(self):
+        self.open_ticket(alert("Host down", host="themis", fp="g", severity="critical"), wait=200)
+        self.w.send(alert("Host down", host="lenora", fp="h", severity="critical"))
+        self.w.run(200)
+        self.assertEqual([t["name"] for t in self.g.tickets.values()], ["Host down – themis", "Host down – lenora"])
+
+    def test_d_two_unrelated_hosts_down_are_two_tickets(self):
+        self.w.send(alert("Host down", host="themis", fp="g", severity="critical"),
+                    alert("Host down", host="ruby", fp="r", severity="critical"))
+        self.w.run(200)
         self.assertEqual(len(self.g.tickets), 2)
 
     def test_d_a_dependent_service_joins_a_host_down_ticket(self):
@@ -106,19 +171,20 @@ class Grouping(Base):
         self.w.run(130)
         self.assertEqual(len(self.g.tickets), 2)
 
-    def test_e_a_burst_of_twenty_is_one_ticket_and_one_followup(self):
+    def test_d_a_burst_of_twenty_symptoms_is_one_ticket_and_one_followup(self):
         self.w.anthropic.say()
-        self.w.send(*[alert(host="moby", fp=f"f{n}", name=f"u{n}.service") for n in range(20)])
-        self.w.run(130)
+        self.w.send(alert("Host down", host="lenora", fp="h", severity="critical"),
+                    *[alert(host="moby", fp=f"f{n}", name=f"u{n}.service") for n in range(20)])
+        self.w.run(200)
         self.assertEqual(len(self.g.tickets), 1)
-        self.assertEqual(len(self.d.alerts_of(1)), 20)
+        self.assertEqual(len(self.d.alerts_of(1)), 21)
         joins = [f for f in self.g.tickets[1]["followups"] if "joined this ticket" in f["content"]]
         self.assertLessEqual(len(joins), 1)
 
     def test_joins_after_creation_in_one_minute_are_one_followup(self):
         self.w.anthropic.say()
-        self.open_ticket()
-        self.w.send(*[alert(host="moby", fp=f"j{n}") for n in range(5)])
+        self.open_ticket(alert("Host down", host="lenora", fp="h", severity="critical"), wait=200)
+        self.w.send(*[alert(host="moby", fp=f"j{n}", name=f"u{n}.service") for n in range(5)])
         self.w.run(90)
         joins = [f["content"] for f in self.g.tickets[1]["followups"] if "joined this ticket" in f["content"]]
         self.assertEqual(len(joins), 1)
@@ -171,6 +237,22 @@ class Settle(Base):
         self.w.run(90)
         self.assertEqual(len(self.g.tickets), 1)
 
+    def test_the_settle_is_two_minutes(self):
+        self.assertEqual(sd.SETTLE, 120)
+        self.w.send(alert())
+        self.w.clock.advance(119)
+        self.w.settle()
+        self.assertEqual(self.g.tickets, {})
+        self.w.clock.advance(1)
+        self.w.settle()
+        self.assertEqual(len(self.g.tickets), 1)
+
+    def test_no_setting_is_defined_twice(self):
+        # A second SETTLE, for patch windows, silently made this one 150 seconds until 24 December 2026.
+        names = [target.id for node in ast.parse(SCRIPT.read_text()).body if isinstance(node, ast.Assign)
+                 for target in node.targets if isinstance(target, ast.Name)]
+        self.assertEqual(sorted({n for n in names if names.count(n) > 1}), [])
+
 
 class TicketContent(Base):
     def test_title_text_fields_and_grouping(self):
@@ -178,7 +260,7 @@ class TicketContent(Base):
         self.w.anthropic.say()
         self.open_ticket(alert(severity="critical"))
         t = self.g.tickets[1]
-        self.assertEqual(t["name"], "systemd unit failed – moby")
+        self.assertEqual(t["name"], "systemd unit failed – moby (nginx.service)")
         self.assertIn("Service: Web", t["content"])
         self.assertIn("Host: moby", t["content"])
         f = t["fields"]
@@ -389,7 +471,7 @@ class Line2AndThree(Base):
         self.assertEqual(len(pushes), 1)
         alert_ = pushes[0][3]["alerts"][0]
         self.assertTrue(alert_["annotations"]["ticket_url"].endswith("ticket.form.php?id=1"))
-        self.assertEqual(alert_["labels"]["alertname"], "🔧 systemd unit failed – moby")
+        self.assertEqual(alert_["labels"]["alertname"], "🔧 systemd unit failed – moby (other.service)")
         self.assertTrue(alert_["annotations"]["summary"].endswith("https://itsm.example/front/ticket.form.php?id=1"))
         body = self.w.notes(private=False)
         for part in ("What is wrong", "Evidence", "What was tried", "What to do next"):
@@ -425,17 +507,33 @@ class Line2AndThree(Base):
         self.open_ticket(alert(name="other.service"))
         self.assertEqual(self.w.stage(), "l3")          # still firing, so a person sees it
 
-    def test_the_daily_cap_sends_the_seventh_straight_to_line_3(self):
-        w = World(cap=2)
+    def investigate(self, tickets, cap):
+        w = World(cap=cap)
         self.addCleanup(w.close)
         w.anthropic.say()
-        for n in range(3):
-            w.send(alert(name="other.service", host="moby", fp=f"c{n}", title="Disk" if False else "systemd unit failed"))
+        for n in range(tickets):
+            w.send(alert(name="other.service", host="moby", fp=f"c{n}"))
             w.run(700)
+        return w, " ".join(f["content"] for t in w.glpi.tickets.values() for f in t["followups"])
+
+    def test_every_ticket_is_investigated_however_many_there_are(self):
+        w, said = self.investigate(9, cap=None)
+        self.assertEqual(len(w.responder.to("/investigate")), 9)
+        self.assertNotIn("used its investigations", said)
+        unset = sd.Desk(dict(w.config(), investigations_per_day=""), w.clock)   # as the unit leaves it
+        self.addCleanup(unset.db.close)
+        self.assertIsNone(unset.cap)
+
+    def test_a_limit_if_one_is_set_sends_the_next_straight_to_line_3(self):
+        w, said = self.investigate(3, cap="2")
         self.assertEqual(len(w.responder.to("/investigate")), 2)
-        self.assertIn("used its investigations for today", " ".join(
-            f["content"] for t in w.glpi.tickets.values() for f in t["followups"]))
-        self.assertEqual(w.desk.one("select count(*) as n from tickets where stage = 'l3'")["n"], 3)
+        self.assertIn("used its investigations for today", said)
+
+    def test_a_limit_of_nothing_switches_line_2_off(self):
+        w, said = self.investigate(2, cap=0)
+        self.assertEqual(w.responder.to("/investigate"), [])
+        self.assertIn("Line 2 is switched off", said)
+        self.assertEqual(w.desk.one("select count(*) as n from tickets where stage = 'l3'")["n"], 2)
 
     def test_the_responder_down_goes_to_line_3_with_a_note(self):
         self.w.anthropic.say()
@@ -558,10 +656,10 @@ class Hardening(Base):
         self.assertIsNotNone(self.d.one("select 1 from tickets where glpi_id = ?", one))
         self.assertEqual(self.d.kv("poll_floor"), two)
 
-    # ---- one alert on many hosts
+    # ---- one ticket carrying alerts for several hosts, as a dependency makes it
 
     def test_line_1_runs_the_exact_rule_for_every_host_then_waits_once(self):
-        self.open_ticket(patched("moby"), patched("themis"), patched("lexie"))
+        self.open_together(patched("moby"), patched("themis"), patched("lexie"))
         self.assertEqual(len(self.g.tickets), 1)
         self.assertEqual(sorted(r["host"] for r in self.w.engine.runs()), ["lexie", "moby", "themis"])
         self.assertTrue(all(r["line"] == "rule" and r["unit"] == "" for r in self.w.engine.runs()))
@@ -576,7 +674,7 @@ class Hardening(Base):
 
     def test_a_failed_target_does_not_stop_the_rest_and_goes_to_line_2_after_the_wait(self):
         self.w.engine.by_host = {"themis": "failed"}
-        self.open_ticket(patched("moby"), patched("themis"), patched("lexie"))
+        self.open_together(patched("moby"), patched("themis"), patched("lexie"))
         self.assertEqual(len(self.w.engine.runs()), 3)
         self.assertEqual(self.w.stage(), "l1_wait")
         self.w.run(95 * 60)
@@ -585,7 +683,7 @@ class Hardening(Base):
         self.assertIn("did not fix it", self.w.notes())
 
     def test_an_alert_no_rule_covers_is_named_when_it_goes_up(self):
-        self.open_ticket(patched("moby"), patched("lenora"))
+        self.open_together(patched("moby"), patched("lenora"))
         self.assertEqual([r["host"] for r in self.w.engine.runs()], ["moby"])
         self.assertEqual(self.w.stage(), "l1_wait")
         self.w.run(95 * 60)
@@ -593,15 +691,15 @@ class Hardening(Base):
 
     def test_all_targets_failing_goes_up_without_waiting(self):
         self.w.engine.outcome = "failed"
-        self.open_ticket(patched("moby"), patched("themis"))
+        self.open_together(patched("moby"), patched("themis"))
         self.assertEqual(len(self.w.engine.runs()), 2)
         self.assertNotEqual(self.w.stage(), "l1_wait")
 
     def test_an_alert_joining_during_the_wait_runs_its_own_target_only(self):
-        self.open_ticket(patched("moby"), patched("themis"))
+        self.open_together(patched("moby"), patched("themis"))
         self.assertEqual(len(self.w.engine.runs()), 2)
         self.w.clock.advance(300)
-        self.w.send(patched("lexie"))
+        self.put_on(patched("lexie"))
         self.w.run(100)
         self.assertEqual([r["host"] for r in self.w.engine.runs()], ["moby", "themis", "lexie"])
         self.assertEqual(self.w.stage(), "l1_wait")
@@ -609,7 +707,7 @@ class Hardening(Base):
     def test_the_slow_wait_counts_from_the_last_run(self):
         self.open_ticket(patched("moby"))
         self.w.clock.advance(5 * 60)
-        self.w.send(patched("themis"))
+        self.put_on(patched("themis"))
         self.w.run(100)
         self.assertEqual(len(self.w.engine.runs()), 2)
         self.w.run(85 * 60)                              # 95 minutes after the first run
@@ -640,9 +738,9 @@ class Hardening(Base):
         self.open_ticket(alert("Host down", host="themis", fp="h1", severity="critical"))
         self.w.send(alert("Host down", host="lenora", fp="h2", severity="critical"))     # lenora is rebooting
         self.w.send(alert(host="moby", fp="m"))                                          # moby runs on lenora
-        self.w.run(130)
-        self.assertEqual(len(self.g.tickets), 1)
-        self.assertEqual(len(self.d.alerts_of(1)), 3)
+        self.w.run(200)
+        self.assertEqual(len(self.g.tickets), 2)                  # themis already had its ticket, which stays
+        self.assertEqual(sorted(a["fingerprint"] for a in self.d.alerts_of(2)), ["h2", "m"])
 
     # ---- fences
 
@@ -658,7 +756,7 @@ class Hardening(Base):
 class Proof(Base):
     def two_alerts(self):
         self.w.anthropic.say()
-        self.open_ticket(alert(fp="a", name="x.service"), alert(fp="b", host="themis", name="y.service"))
+        self.open_together(alert(fp="a", name="x.service"), alert(fp="b", host="themis", name="y.service"))
 
     def test_every_fingerprint_must_resolve(self):
         self.two_alerts()

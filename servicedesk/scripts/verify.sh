@@ -77,19 +77,19 @@ send resolved "$fp" "Runbook engine test" lexie warning
 solved() { [[ $(metric 'service_desk_tickets_solved_total{line="1",outcome="runbook"}') -gt $solved_before ]]; }
 wait_for 90 solved && pass "Grafana's resolve solved the ticket" || bad "Grafana's resolve solved the ticket" "not solved within 90 seconds"
 
-echo "== a burst of 20 makes one ticket"
+echo "== three alerts of one rule make three tickets"
 opened_before=$(metric 'service_desk_tickets_opened_total{kind="alert"}')
 cleared_before=$(metric 'service_desk_tickets_solved_total{line="0",outcome="cleared"}')
-for n in $(seq 1 20); do send firing "burst$n$fp" "Service desk verify burst" lexie warning; done
+for n in 1 2 3; do send firing "burst$n$fp" "Service desk verify burst" lexie warning; done
 sleep 5
-for n in $(seq 1 20); do send resolved "burst$n$fp" "Service desk verify burst" lexie warning; done
+for n in 1 2 3; do send resolved "burst$n$fp" "Service desk verify burst" lexie warning; done
 opened() { [[ $(metric 'service_desk_tickets_opened_total{kind="alert"}') -gt $opened_before ]]; }
 wait_for 30 opened
 sleep 5
 opened_now=$(metric 'service_desk_tickets_opened_total{kind="alert"}')
-[[ $((opened_now - opened_before)) -eq 1 ]] && pass "20 alerts opened exactly one ticket" || bad "20 alerts opened exactly one ticket" "$((opened_now - opened_before))"
-cleared() { [[ $(metric 'service_desk_tickets_solved_total{line="0",outcome="cleared"}') -gt $cleared_before ]]; }
-wait_for 180 cleared && pass "it cleared by itself, solved with no model" || bad "it cleared by itself" "no cleared ticket after the settle"
+[[ $((opened_now - opened_before)) -eq 3 ]] && pass "3 alerts opened a ticket each" || bad "3 alerts opened a ticket each" "$((opened_now - opened_before))"
+cleared() { [[ $(metric 'service_desk_tickets_solved_total{line="0",outcome="cleared"}') -ge $((cleared_before + 3)) ]]; }
+wait_for 200 cleared && pass "each cleared by itself, solved with no model" || bad "each cleared by itself" "fewer than 3 cleared tickets after the settle"
 
 echo "== injected text runs nothing"
 runs_before=$(metric 'service_desk_runbooks_total{outcome="succeeded"}')

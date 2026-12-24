@@ -350,7 +350,7 @@ def default_series():
 class World:
     """One desk with every peer faked."""
 
-    def __init__(self, path=None, clock=None, cap=6):
+    def __init__(self, path=None, clock=None, cap=None):
         self.glpi, self.engine, self.responder = FakeGlpi(), FakeEngine(), FakeResponder()
         self.anthropic, self.home, self.loki = FakeAnthropic(), FakeHome(), FakeLoki()
         self.grafana, self.prometheus = FakeGrafana(), FakePrometheus()

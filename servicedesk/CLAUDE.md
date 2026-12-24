@@ -28,15 +28,32 @@ Each firing alert goes through these in order:
 1. its fingerprint is on an open ticket: at most one followup an hour, otherwise noted;
 2. it was solved in the last 24 hours: reopen that ticket and start it **one line higher**
    than where it was solved;
-3. the same alert title opened a ticket in the last 10 minutes: join it;
-4. its service or host depends (`depends_on`, `hosts`, `runs_on` in `glpi/services.json`,
+3. its service or host depends (`depends_on`, `hosts`, `runs_on` in `glpi/services.json`,
    transitively) on a host with an open "Host down" ticket, or on a service whose open
-   ticket is critical, opened in the last 10 minutes: join it;
-5. else a new ticket after a **2-minute settle**. If everything on it resolves meanwhile it
+   ticket is critical, opened in the last 10 minutes: join it, as a symptom of that incident;
+4. else a ticket of its own after a **2-minute settle**. If it resolves meanwhile it
    is created and solved as "cleared by itself", with no AI.
 
+**One alert, one ticket** (since 24 December 2026; until then one title within ten minutes
+was one ticket, so "Reboot required" for lenora and metis shared one and neither could be
+solved without the other). The same rule firing on two hosts, or for two units on one host,
+is two tickets: each has its own host, service, service level, runbooks and proof of resolve.
+Each says which others were opened for the same alert within ten minutes ("At about the same
+time, each with its own ticket: …", with the ticket number where GLPI has given one), and
+lines 1 and 2 are told too, because they may share a cause. They are not GLPI child tickets:
+GLPI 11.0.13's API 2.3 has a schema for ticket links (`Ticket_Ticket`) and no route. Only
+rule 3 puts a second alert on a ticket, because there it is a symptom and not a fault of its
+own. A shared cause that outlives its incidents is a GLPI problem, opened by a person.
+
+**A dependant that arrives first folds in.** Grafana sends a burst in no useful order, so a
+guest's "Host down" can arrive before lenora's and get a ticket of its own. When a ticket's
+settle ends and GLPI does not have it yet, rule 3 is asked again: if every alert on it now
+depends on one other ticket's, it goes onto that ticket and is never made. A ticket GLPI has
+is never moved.
+
 Joining adds a followup naming the alert, and a burst of joins inside a minute is one
-followup. The ticket is titled `<alert title> – <host or service>`, carries `Service:` and
+followup. The ticket is titled `<alert title> – <host or service>`, with `(<unit>)` after it
+when the alert names one, carries `Service:` and
 `Host:` lines (a GLPI rule links the appliance by the first), the external id
 `grafana:<fingerprint>`, request type Monitoring, a category from `/etc/service-desk/alerts.json`
 (Monitoring when an alert is missing; `tests/test_alerts.py` fails when a Grafana rule is),
@@ -48,8 +65,8 @@ Critical; warning on a critical service -> High, on a high one -> Medium, else L
 The group on the ticket shows the line; each step adds a followup in plain English, and the
 AI's notes are private.
 
-1. **Rule, else AI.** For **every firing alert on the ticket** (one alert can be firing for a
-   dozen hosts on one ticket) a runbook on the engine whose `alert` is its title and whose hosts
+1. **Rule, else AI.** For **every firing alert on the ticket** (one that took in its
+   dependants carries several) a runbook on the engine whose `alert` is its title and whose hosts
    or units cover that alert's target runs at once, one after another (`POST /run`, line
    `rule`), each target once per ticket and carrying on past a failed one. Then it waits once,
    counted from the last run. If a run failed, or a firing alert had no covered target, the
@@ -64,8 +81,13 @@ AI's notes are private.
    After a runbook succeeds it waits up to 20 minutes for Grafana's resolve (90 for
    "Patched but not running the patch", whose metric is hourly).
 2. **Investigate.** `POST /investigate` on the responder with the ticket text, line 1's notes
-   and the engine's full runbook list; at most `DESK_INVESTIGATIONS_PER_DAY` (6) a day, beyond
-   which the ticket goes to line 3 with a note. If the responder names a runbook the engine
+   and the engine's full runbook list. Every ticket that gets here is investigated: the limit
+   of six a day went on 24 December 2026, because a ticket past it reached the owner with
+   nothing looked into. They run one at a time, each capped by the responder at $0.50 and ten
+   minutes, so a long queue waits rather than costs more per ticket, and the total is bounded
+   by the monthly cap on the Console workspace. `DESK_INVESTIGATIONS_PER_DAY` still sets a
+   daily limit if one is wanted, beyond which a ticket goes to line 3 with a note. If the
+   responder names a runbook the engine
    runs it as line `2`, with the same wait. Otherwise its finding goes on the ticket.
 3. **The owner.** Group `Line 3 – Owner` and user `peet`, the AI groups removed, a followup a
    person can act on (what is wrong, evidence, what was tried, what next), and **one** push to
@@ -89,7 +111,9 @@ once per ticket.
    resolved. A firing alert not repeated for 9 hours (Grafana repeats every 4) counts as
    resolved. A resolve while on line 3 adds a followup and solves unless the owner has
    written on the ticket or set it pending. `Weekly report` alerts never resolve: line 2's
-   no-action verdict solves them, anything else goes to line 3.
+   no-action verdict solves them, anything else goes to line 3. Each issue of the report is
+   its own ticket, naming the others from that report, with the host where the report knows
+   it (`estate-report/CLAUDE.md`).
 3. **A ticket nobody raised from an alert is never solved by the program.** The desk polls
    GLPI every minute for new tickets that are not its own (mailed or hand-opened), runs line 1
    (a category and a summary, no runbook), line 2, and always ends on line 3 with the
@@ -258,7 +282,7 @@ neither has been read for fifteen minutes.
 ## Metrics
 
 `/var/lib/service-desk-metrics/service-desk.prom`, linked into node-exporter's textfile
-directory: tickets opened, open by line, solved by line and outcome, escalations by reason,
+directory: tickets opened, folded into their cause, open by line, solved by line and outcome, escalations by reason,
 AI cost by line, `service_desk_l1_consecutive_failures`, the spool size, the last GLPI
 success and the file's own timestamp. Patch windows add `service_desk_changes_total{outcome}`
 (succeeded, failed, unverified, expired, cancelled) and `service_desk_change_windows_open`. `grafana/` alerts on the desk not working (critical)
@@ -279,12 +303,13 @@ Criticals always do.
 Stop `service-desk` on lexie: within 15 minutes Home Assistant pushes warnings itself again,
 and GLPI keeps what was made. To stop only the AI, empty `L1_API_KEY` in the env file – line 1
 then escalates every ticket without a rule – and to stop only line 2 set
-`DESK_INVESTIGATIONS_PER_DAY=0`. Both need `ci.yml` or an edit and a restart by a person.
+`DESK_INVESTIGATIONS_PER_DAY=0` there (unset, which is how it ships, there is no limit). Both need `ci.yml` or an edit and a restart by a person.
 
 ## Testing
 
-`python3 -m unittest discover -s servicedesk/tests` (in CI): the grouping rules, the settle,
-reopening, every path through the lines, enum casing, a refusal and a 429, the daily cap, proof
+`python3 -m unittest discover -s servicedesk/tests` (in CI): the grouping rules (one ticket
+for each alert, dependants joining and folding in), the settle,
+reopening, every path through the lines, enum casing, a refusal and a 429, no daily limit unless one is set, proof
 of resolve, injection, HTML escaping, GLPI down then up, a restart in mid-ticket, hand-opened
 tickets and the owner's reassignments, against local servers standing in for GLPI, the engine,
 the responder, Anthropic and Home Assistant, with a clock the tests move.
