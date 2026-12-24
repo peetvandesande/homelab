@@ -197,3 +197,28 @@
     chdir: /
   register: forgejo_bot_mail
   changed_when: forgejo_bot_mail.stdout_lines | select('in', ['homelab-bot', 'change-bot']) | list | length > 0
+
+# `forgejo admin user create` marks a new account as having to change its password, and until somebody
+# signs in as it and does, Forgejo answers every API call made with its tokens with HTTP 403. These
+# accounts only ever use a token. By SQL rather than `forgejo admin user must-change-password --unset`,
+# so that a run which changes nothing says so.
+- name: Let the automation accounts use their tokens without a password change
+  ansible.builtin.command:
+    argv:
+      - runuser
+      - -u
+      - postgres
+      - --
+      - psql
+      - -d
+      - forgejo
+      - -v
+      - ON_ERROR_STOP=1
+      - -tAc
+      - >-
+        update "user" set must_change_password = false
+        where lower_name in ('homelab-bot', 'change-bot') and must_change_password
+        returning name
+    chdir: /
+  register: forgejo_bot_password
+  changed_when: forgejo_bot_password.stdout_lines | select('in', ['homelab-bot', 'change-bot']) | list | length > 0

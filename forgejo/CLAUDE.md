@@ -113,7 +113,9 @@ together, then `apps.yml`. Not hermes: it delivers nothing outside the labs.
 change in GLPI, and writes the address of the change it opens for a pull request into that pull
 request's description. It is a collaborator on `peet/homelab` with Write, which both need, and a person
 makes it and its token – `servicedesk/CLAUDE.md`, "Merging on approval". Like `homelab-bot` below,
-its address does not exist and the role turns its notification mail off.
+its address does not exist and the role turns its notification mail off. The role also clears "must
+change password" on both: a new account has it set, and Forgejo then answers that account's tokens
+with 403, which stopped `change-merge` on 24 December 2026.
 
 **`homelab-bot` gets no notification mail.** Its address, `homelab-bot@noreply.home`,
 does not exist, so each one bounced on ruby. The `forgejo` role turns them off in

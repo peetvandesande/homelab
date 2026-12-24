@@ -291,7 +291,9 @@ A person does this once, since it makes an account that can write to the reposit
 
 1. On forgejo, make `change-bot` and its token (scopes `write:repository` and `write:issue`, the
    second for the comment on the pull request):
-   `runuser -u git -- forgejo admin user create --config /etc/forgejo/app.ini --username change-bot --email change-bot@noreply.home --random-password`,
+   `runuser -u git -- forgejo admin user create --config /etc/forgejo/app.ini --username change-bot --email change-bot@noreply.home --random-password --must-change-password=false`
+   (without the last flag Forgejo refuses the account's token until its password is changed; the `forgejo`
+   role clears it as well),
    then `... forgejo admin user generate-access-token --config /etc/forgejo/app.ini --username change-bot --token-name lexie --scopes write:repository,write:issue`.
 2. In `peet/homelab`, Settings, Collaborators: add `change-bot` with Write. If `main`'s protection
    has a merge whitelist, add it there too.
