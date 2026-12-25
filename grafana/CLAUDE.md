@@ -163,6 +163,15 @@ stale backup, overdue lock renewal or restore test, a lock running short,
 storage near the included 1 TB, and a night that changed over a tenth of a
 host's data, which is what mass encryption looks like.
 
+**A missed backup is a warning, not a critical** – `backup-stale`, `ovh-backup-stale`
+and `offsite-backup-stale` – by the owner's decision of 25 December 2026, after OVH
+skipped two of ruby's nights and the critical was pushed through Do Not Disturb every
+four hours for something nobody could fix before morning. The service desk files each as a Medium
+ticket, which needs the alert's service to be of high criticality
+(`servicedesk/tests/test_alerts.py` checks both), and the phone hears once the
+ticket needs a person. `sally-pool-unhealthy` stays critical: that is the backups
+themselves at risk, not one night missed.
+
 Seventy-three rules in all, and **a new one goes in `verify.sh`'s `RULE_UIDS`** — the
 same requirement as `DASHBOARD_UIDS`, and for the same reason: a rule absent
 from the list is not asserted, so a provisioning error would drop it silently.

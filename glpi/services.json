@@ -131,6 +131,19 @@
       "docs": "offsite/CLAUDE.md"
     },
     {
+      "key": "ovh-backups",
+      "name": "OVH backups",
+      "type": "Infrastructure",
+      "criticality": "high",
+      "summary": "OVH's nightly automated backups of ruby and jennie, the only copy of either whole server.",
+      "hosts": ["ruby", "jennie"],
+      "depends_on": [],
+      "jobs": [],
+      "probes": [],
+      "units": ["homelab-ovh-backups.timer", "homelab-ovh-backups.service"],
+      "docs": "apt/CLAUDE.md"
+    },
+    {
       "key": "prometheus",
       "name": "Prometheus",
       "type": "Monitoring",

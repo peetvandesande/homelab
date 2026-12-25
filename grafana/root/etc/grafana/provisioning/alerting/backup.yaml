@@ -14,8 +14,10 @@ groups:
         title: "Guest has no recent backup"
         condition: B
         for: 5m
+        # A warning, not a critical, by the owner's decision of 25 December 2026: a guest that missed its backup is not worth
+        # waking anyone for. The service desk makes it a ticket, and the phone hears once that needs a person.
         labels:
-          severity: critical
+          severity: warning
         annotations:
           summary: "{{ $labels.guest }} has not been backed up in over 36h"
           description: >-
@@ -65,8 +67,10 @@ groups:
         title: "OVH has no recent backup of a server"
         condition: B
         for: 5m
+        # A warning, not a critical, by the owner's decision of 25 December 2026: a night OVH skipped is not worth
+        # waking anyone for. The service desk makes it a ticket, and the phone hears once that needs a person.
         labels:
-          severity: critical
+          severity: warning
         annotations:
           summary: "OVH's newest backup of {{ $labels.instance }} is over 36h old"
           description: >-

@@ -32,7 +32,7 @@
   "ONT not operational": {"category": "Availability", "service": "router"},
   "ONT receive power low": {"category": "Network", "service": "router"},
   "ONT running hot": {"category": "Network", "service": "router"},
-  "OVH has no recent backup of a server": {"category": "Backups"},
+  "OVH has no recent backup of a server": {"category": "Backups", "service": "ovh-backups"},
   "Off-site backup is stale": {"category": "Backups", "service": "offsite-backups"},
   "Off-site backup saw a large change": {"category": "Backups", "service": "offsite-backups"},
   "Off-site locks are not being renewed": {"category": "Backups", "service": "offsite-backups"},
