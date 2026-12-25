@@ -365,6 +365,17 @@
   no_log: true
   register: glpi_created
 
+# Its password is made here and kept nowhere, so there is no login to it; its profile is made
+# with the other service desk objects, further down.
+- name: Create the planning agent's account
+  ansible.builtin.command:
+    argv: >-
+      {{ glpi_console + ['user:create', glpi_agent_user,
+         '--password=' ~ lookup('ansible.builtin.password', '/dev/null', length=48, chars=['ascii_letters', 'digits'])] }}
+  when: glpi_agent_user not in glpi_user_state
+  changed_when: true
+  no_log: true
+
 - name: Make them Super-Admin
   ansible.builtin.command:
     argv: "{{ glpi_console + ['user:grant', item, '--profile=' ~ glpi_super_admin_profile, '--entity=0', '--recursive'] }}"

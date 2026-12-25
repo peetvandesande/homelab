@@ -61,6 +61,7 @@
     - { path: etc/homelab-tls/post-renew.d/30-responder, mode: "0755" }
     - { path: etc/responder/allowed-alerts, mode: "0644" }
     - { path: etc/responder/prompt.md, mode: "0644" }
+    - { path: etc/responder/plan-prompt.md, mode: "0644" }
   notify: Restart the responder
 
 - name: Install its token and webhook

@@ -89,6 +89,8 @@ class FakeGlpi(Server):
         # GLPI's numbers are its own: never the same as the desk's row ids, so a mix-up shows
         self.changes, self.refuse_change, self.next_change = {}, False, 500
         self.sessions, self.classic_reply = 0, None   # classic sessions open now; a (status, body) to refuse an update with
+        self.links, self.refuse_link = [], False       # (change, ticket) pairs tied through the classic API
+        self.stuck = set()                             # (type, id) of members GLPI will not remove
 
     def add(self, name, content="", external_id=None, team=()):
         """A ticket somebody else opened."""
@@ -125,6 +127,12 @@ class FakeGlpi(Server):
         if path == "/killSession":
             self.sessions -= 1
             return 200, True
+        if path == "/Change_Ticket" and method == "POST":
+            pair = (body["input"]["changes_id"], body["input"]["tickets_id"])
+            if self.refuse_link or pair[0] not in self.changes or pair[1] not in self.tickets:
+                return 400, ["ERROR_GLPI_ADD", "You don't have permission to perform this action."]
+            self.links.append(pair)
+            return 201, {"id": len(self.links), "message": ""}
         found = re.fullmatch(r"/Change/(\d+)", path)
         if not found or method != "PUT":
             return 404, None
@@ -201,12 +209,15 @@ class FakeGlpi(Server):
         if method == "GET":
             return 200, [dict(m, name="x", href="/x") for m in t["team"]]
         if method == "POST":
-            if any((m["type"], m["id"]) == (member["type"], member["id"]) for m in t["team"]):
-                return 400, {"status": "ERROR_INVALID_PARAMETER"}     # GLPI refuses a member twice
+            if member in t["team"]:
+                return 400, {"status": "ERROR_INVALID_PARAMETER"}     # GLPI refuses a member twice in one role
             t["team"].append(member)
-            t["status"] = {"id": 2}
+            if member["role"] == "assigned":
+                t["status"] = {"id": 2}
         else:
-            t["team"] = [m for m in t["team"] if (m["type"], m["id"]) != (member["type"], member["id"])]
+            if (member["type"], member["id"]) in self.stuck:
+                return 400, {"status": "ERROR_INVALID_PARAMETER"}
+            t["team"] = [m for m in t["team"] if m != member]
         return (201 if method == "POST" else 200), None
 
     def matches(self, t, expression):
@@ -221,6 +232,10 @@ class FakeGlpi(Server):
 
     def groups(self, number):
         return sorted(m["id"] for m in self.tickets[number]["team"] if m["type"] == "Group")
+
+    def users(self, number):
+        """The users a ticket is assigned to."""
+        return sorted(m["id"] for m in self.tickets[number]["team"] if m["type"] == "User" and m["role"] == "assigned")
 
 
 class FakeGrafana(Server):
@@ -291,13 +306,22 @@ class FakeEngine(Server):
         return [c[3] for c in self.to("/run")]
 
 
+PLAN = {"verdict": "plan", "summary": "Make the backup alerts warnings.", "impact": "Fewer pushes at night.",
+        "rollout": "1. Edit `grafana/alerts.yml`.\n2. Open a pull request; the runner applies it.",
+        "backout": "Revert the pull request.", "checklist": "- The rule says warning.\n- A test alert is medium.",
+        "files": "grafana/alerts.yml", "questions": "None.", "cost": 0.31, "file": "p.md"}
+
+
 class FakeResponder(Server):
     def __init__(self):
         super().__init__()
         self.reply = {"verdict": "unsure", "report": "Nothing obvious.", "runbook": None, "cost": 0.05,
                       "file": "r.md", "proposed": False}
+        self.plan = dict(PLAN)        # what /plan answers; None is a responder that refuses
 
     def answer(self, method, path, query, body, raw_query):
+        if path == "/plan":
+            return (503, {"error": "the responder is busy"}) if self.plan is None else (200, self.plan)
         return (200, self.reply) if path == "/investigate" else (404, None)
 
 
@@ -355,7 +379,7 @@ SERVICES = {
 ALERTS = {"systemd unit failed": {"category": "Availability"}, "Host down": {"category": "Availability"},
           "Disk": {"category": "Capacity", "service": "web"}}
 CRED = {"url": "", "client_id": "c", "client_secret": "s", "username": "service-desk", "password": "p",
-        "groups": {"line1": 1, "line2": 2, "line3": 3}, "users": {"peet": 7}, "category_alert": 9,
+        "groups": {"line1": 1, "line2": 2, "line3": 3}, "users": {"peet": 7}, "agent_user": 8, "category_alert": 9,
         "categories": {"Monitoring": 10, "Availability": 11, "Capacity": 12, "Application": 13, "Network": 14},
         "change_category": 15,
         "slas": {"Critical": 21, "High": 22, "Medium": 23, "Low": 24}, "request_type": 5}
@@ -380,7 +404,7 @@ def default_series():
 class World:
     """One desk with every peer faked."""
 
-    def __init__(self, path=None, clock=None, cap=None):
+    def __init__(self, path=None, clock=None, cap=None, plans=None):
         self.glpi, self.engine, self.responder = FakeGlpi(), FakeEngine(), FakeResponder()
         self.anthropic, self.home, self.loki = FakeAnthropic(), FakeHome(), FakeLoki()
         self.grafana, self.prometheus = FakeGrafana(), FakePrometheus()
@@ -388,7 +412,7 @@ class World:
         self.clock = clock or Clock()
         self.dir = tempfile.TemporaryDirectory()
         self.path = path or f"{self.dir.name}/desk.db"
-        self.cap = cap
+        self.cap, self.plans = cap, plans
         self.desk = self.new_desk()
 
     def config(self):
@@ -398,6 +422,7 @@ class World:
                 "responder_token": "r", "anthropic_url": self.anthropic.url, "l1_key": "k",
                 "loki_url": self.loki.url, "ha_url": self.home.url + "/hook",
                 "ticket_url": "https://itsm.example/front/ticket.form.php?id={id}", "investigations_per_day": self.cap,
+                "change_url": "https://itsm.example/front/change.form.php?id={id}", "plans_per_day": self.plans,
                 "patch_key": PATCH_KEY, "grafana_url": self.grafana.url, "grafana_token": "gt",
                 "prometheus_url": self.prometheus.url}
 
@@ -426,7 +451,7 @@ class World:
     def settle(self):
         for _ in range(40):
             self.desk.tick()
-            busy = self.desk.work("l1", self.desk.line1) | self.desk.work("l2", self.desk.line2)
+            busy = self.desk.work("l1", self.desk.line1) | self.desk.work("l2", self.desk.line2) | self.desk.work("plan", self.desk.plan_step)
             self.desk.tick()
             if not busy:
                 break

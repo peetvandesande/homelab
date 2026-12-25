@@ -981,6 +981,16 @@ class OtherTickets(Base):
         self.assertEqual(len(self.w.anthropic.calls), 2)
         self.assertEqual(self.w.stage(), "l3")
 
+    def test_the_owner_asking_for_something_has_not_taken_it(self):
+        self.d.tick()
+        number = self.g.add("Printer prints blank pages", "x", team=[REQUESTER])
+        self.w.anthropic.say(category="Network", summary="A printer problem.")
+        self.w.clock.advance(70)
+        self.w.run(300)
+        self.assertEqual(len(self.w.anthropic.calls), 1)        # line 1 looked at it
+        self.assertEqual(self.w.stage(), "l3")
+        self.assertEqual(self.g.users(number), [7])             # and line 3 assigned the owner, requester though they are
+
     def test_a_ticket_the_owner_solved_by_hand_is_closed_here_too(self):
         self.w.anthropic.say()
         self.open_ticket(alert(name="x.service"))
@@ -988,6 +998,296 @@ class OtherTickets(Base):
         self.w.clock.advance(70)
         self.w.run(100)
         self.assertEqual(self.w.stage(), "solved")
+
+
+AGENT = {"type": "User", "id": 8, "role": "assigned"}
+REQUESTER = {"type": "User", "id": 7, "role": "requester"}
+OWNER = {"type": "User", "id": 7, "role": "assigned"}
+
+
+class Planning(Base):
+    """A ticket assigned to the planning agent: a plan as a change of its own, and the ticket back to the owner."""
+
+    def setUp(self):
+        super().setUp()
+        self.d.tick()                                    # the first poll notes what is already there
+        self.d.classic = sd.Classic(dict(self.d.cfg["glpi"], classic_url=self.g.url + "/v1", classic_app_token="app"))
+
+    def ask(self, team=(REQUESTER, AGENT), title="Missing backups should be medium priority"):
+        number = self.g.add(title, "<p>They are very high today.</p>", team=team)
+        self.w.clock.advance(70)
+        self.w.run(200)
+        return number
+
+    def again(self, number, **plan):
+        """The owner assigns the ticket to the agent once more."""
+        self.w.responder.plan = dict(self.w.responder.plan or {}, **plan)
+        self.g.tickets[number]["team"].append(dict(AGENT))
+        self.w.clock.advance(70)
+        self.w.run(200)
+
+    def counter(self, name, label=""):
+        row = self.d.one("select value from counters where name = ? and label = ?", name, label)
+        return row["value"] if row else 0
+
+    def test_a_request_assigned_to_the_agent_gets_a_plan_as_a_change(self):
+        number = self.ask()
+        self.assertEqual(list(self.g.changes), [500])
+        change = self.g.changes[500]
+        self.assertEqual((change["name"], change["status"]), ("Missing backups should be medium priority", {"id": 1}))
+        self.assertEqual(change["rolloutplancontent"],
+                         "<ol><li>Edit <code>grafana/alerts.yml</code>.</li><li>Open a pull request; the runner applies it.</li></ol>")
+        self.assertEqual(change["impactcontent"], "<p>Fewer pushes at night.</p>")
+        self.assertEqual(change["backoutplancontent"], "<p>Revert the pull request.</p>")
+        self.assertEqual(change["checklistcontent"], "<ul><li>The rule says warning.</li><li>A test alert is medium.</li></ul>")
+        self.assertIn("Make the backup alerts warnings.", change["content"])
+        self.assertIn('<a href="https://itsm.example/front/ticket.form.php?id=1">ticket 1</a>', change["content"])
+        self.assertIn("<li>grafana/alerts.yml</li>", change["content"])
+        self.assertNotIn("Revert the pull request", change["content"])       # the plan is in its own fields, not here too
+        self.assertNotIn("Open questions", change["content"])                 # "None." is not a question
+        self.assertEqual(self.g.links, [(500, number)])
+        self.assertIn({"type": "User", "id": 7, "role": "requester"}, change["team"])
+        notes = self.w.notes(number)
+        self.assertIn("The planning agent has picked this ticket up.", notes)
+        self.assertIn("It is change 500: https://itsm.example/front/change.form.php?id=500", notes)
+        self.assertIn("Nothing has been changed", notes)
+        self.assertIn("This run cost $0.31.", notes)
+        self.assertEqual((self.g.users(number), self.g.groups(number)), ([7], [3]))   # the owner has it; the agent is off it
+        self.assertEqual(self.w.stage(), "l3")
+        self.assertEqual(len(self.w.home.to("/hook")), 1)
+        self.assertEqual(self.g.tickets[number]["solutions"], [])
+        self.assertEqual((self.w.anthropic.calls, self.w.responder.to("/investigate"), self.w.engine.runs()), ([], [], []))
+        asked = self.w.responder.to("/plan")
+        self.assertEqual(len(asked), 1)
+        self.assertEqual({k: asked[0][3][k] for k in ("ticket", "title", "text")},
+                         {"ticket": "1", "title": "Missing backups should be medium priority", "text": "They are very high today."})
+        self.assertEqual(self.counter("ai_cost_usd_total", "plan"), 0.31)
+        self.assertEqual(self.counter("plans_total", "plan"), 1)
+        prom = open(self.d.cfg["prom"]).read()
+        self.assertIn('service_desk_plans_total{outcome="plan"} 1', prom)
+        self.assertIn('service_desk_ai_cost_usd_total{line="plan"} 0.31', prom)
+
+    def test_assigning_the_agent_later_plans_a_ticket_the_owner_holds(self):
+        number = self.ask(team=(OWNER,))
+        self.assertEqual((self.w.stage(), self.w.responder.to("/plan")), ("hands", []))
+        self.again(number)
+        self.assertEqual(list(self.g.changes), [500])
+        self.assertEqual((self.w.stage(), self.g.users(number)), ("l3", [7]))
+
+    def test_an_alert_ticket_with_the_owner_can_be_given_to_the_agent(self):
+        self.w.anthropic.say()
+        self.open_ticket(alert(name="x.service"))
+        self.assertEqual(self.w.stage(), "l3")
+        self.again(1)
+        self.assertEqual(list(self.g.changes), [500])
+        self.assertIn("systemd unit failed", self.w.responder.to("/plan")[0][3]["text"])
+        self.assertEqual((self.w.stage(), self.g.users(1), self.g.tickets[1]["solutions"]), ("l3", [7], []))
+
+    def test_questions_go_on_the_ticket_and_open_no_change(self):
+        self.w.responder.plan = dict(self.w.responder.plan, verdict="questions", rollout="", summary="Two rules raise them.",
+                                     questions="Which backups: OVH's or the lab's?")
+        number = self.ask()
+        self.assertEqual(self.g.changes, {})
+        notes = self.w.notes(number)
+        self.assertIn("needs answers before it can write a plan", notes)
+        self.assertIn("Which backups: OVH's or the lab's?", notes)
+        self.assertIn("Two rules raise them.", notes)
+        self.assertIn("assign the ticket to the planning agent again", notes)
+        self.assertEqual((self.w.stage(), self.g.users(number)), ("l3", [7]))
+        self.assertEqual(self.counter("plans_total", "questions"), 1)
+
+    def test_assigned_again_it_reads_the_answer_and_may_spend_again(self):
+        self.w.responder.plan = dict(self.w.responder.plan, verdict="questions", rollout="", questions="Which backups?")
+        number = self.ask()
+        self.g.write(self.g.tickets[number], "<p>Only OVH's.</p>", user="peet")
+        self.again(number, verdict="plan", rollout="1. Change the OVH rule.")
+        asked = self.w.responder.to("/plan")
+        self.assertEqual(len(asked), 2)
+        self.assertIn("peet: Only OVH's.", asked[1][3]["notes"])
+        self.assertIn("service-desk: The planning agent needs answers", asked[1][3]["notes"])
+        self.assertEqual(self.g.changes[500]["rolloutplancontent"], "<ol><li>Change the OVH rule.</li></ol>")
+        self.assertEqual(self.counter("ai_cost_usd_total", "plan"), 0.62)
+        self.assertEqual(len(self.w.home.to("/hook")), 2)
+
+    def test_a_second_plan_rewrites_the_change_of_the_first(self):
+        number = self.ask()
+        self.again(number, rollout="1. Something else.", summary="A better idea.")
+        self.assertEqual(list(self.g.changes), [500])
+        self.assertEqual(self.g.changes[500]["rolloutplancontent"], "<ol><li>Something else.</li></ol>")
+        self.assertIn("A better idea.", self.g.changes[500]["content"])
+        self.assertEqual(self.g.links, [(500, number)])
+        self.assertIn("has rewritten a plan. It is change 500", self.w.notes(number))
+
+    def test_a_second_plan_after_the_change_was_closed_is_a_new_change(self):
+        number = self.ask()
+        self.g.changes[500]["status"] = {"id": 6}
+        self.again(number)
+        self.assertEqual(list(self.g.changes), [500, 501])
+        self.assertEqual(self.g.links, [(500, number), (501, number)])
+
+    def test_a_request_no_plan_can_be_written_for_says_why(self):
+        self.w.responder.plan = {"verdict": "cannot", "summary": "This is a question for OVH, not a change here.", "cost": 0.12}
+        number = self.ask()
+        self.assertEqual(self.g.changes, {})
+        self.assertIn("could not write a plan.<br><br>This is a question for OVH, not a change here.", self.w.notes(number))
+        self.assertEqual((self.w.stage(), self.g.users(number)), ("l3", [7]))
+
+    def test_a_plan_without_steps_is_not_filed_as_one(self):
+        self.w.responder.plan = dict(self.w.responder.plan, rollout=" ")
+        number = self.ask()
+        self.assertEqual(self.g.changes, {})
+        self.assertIn("could not write a plan", self.w.notes(number))
+
+    def test_a_run_that_fails_says_so_with_what_it_cost(self):
+        self.w.responder.plan = {"verdict": "failed", "error": "claude failed (error_max_budget_usd)", "cost": 0.5}
+        number = self.ask()
+        notes = self.w.notes(number)
+        self.assertIn("did not finish: claude failed (error_max_budget_usd).", notes)
+        self.assertIn("This run cost $0.50.", notes)
+        self.assertEqual(self.counter("ai_cost_usd_total", "plan"), 0.5)
+        self.assertEqual((self.g.changes, self.w.stage(), self.g.users(number)), ({}, "l3", [7]))
+
+    def test_the_responder_away_gives_the_ticket_back(self):
+        self.w.responder.plan = None
+        number = self.ask()
+        self.assertIn("The planning agent could not be reached", self.w.notes(number))
+        self.assertEqual((self.w.stage(), self.g.users(number)), ("l3", [7]))
+        self.assertEqual(self.counter("plans_total", "failed"), 1)
+
+    def test_a_classic_write_glpi_refuses_leaves_the_plan_in_the_description(self):
+        self.g.classic_reply = (400, ["ERROR_GLPI_UPDATE", "no"])
+        number = self.ask()
+        change = self.g.changes[500]
+        self.assertNotIn("rolloutplancontent", change)
+        for text in ("<p><b>Deployment plan</b></p><ol><li>Edit", "<p><b>Backup plan</b></p><p>Revert the pull request.</p>",
+                     "<p><b>Impact</b></p>", "<p><b>Checklist</b></p><ul>"):
+            self.assertIn(text, change["content"])
+        self.assertEqual(self.counter("change_plans_unwritten_total"), 1)
+        self.assertIn("It is change 500", self.w.notes(number))
+
+    def test_without_the_classic_api_the_plan_is_in_the_description_and_the_texts_name_each_other(self):
+        self.d.classic = sd.Classic(self.d.cfg["glpi"])
+        number = self.ask()
+        self.assertIn("<p><b>Deployment plan</b></p><ol><li>Edit", self.g.changes[500]["content"])
+        self.assertIn("ticket.form.php?id=1", self.g.changes[500]["content"])
+        self.assertEqual((self.g.links, self.g.sessions), ([], 0))
+        self.again(number, rollout="1. Something else.")
+        self.assertIn("<ol><li>Something else.</li></ol>", self.g.changes[500]["content"])
+
+    def test_a_link_glpi_refuses_does_not_hold_the_plan_up(self):
+        self.g.refuse_link = True
+        number = self.ask()
+        self.assertEqual(self.g.links, [])
+        self.assertEqual(self.g.changes[500]["backoutplancontent"], "<p>Revert the pull request.</p>")
+        self.assertIn("It is change 500", self.w.notes(number))
+
+    def test_a_change_glpi_refuses_puts_the_plan_on_the_ticket(self):
+        self.g.refuse_change = True
+        number = self.ask()
+        notes = self.w.notes(number)
+        self.assertIn("GLPI would not take it as a change", notes)
+        self.assertIn("Deployment plan:<br>1. Edit `grafana/alerts.yml`.", notes)
+        self.assertIn("Backup plan:<br>Revert the pull request.", notes)
+        self.assertEqual((self.w.stage(), self.g.users(number)), ("l3", [7]))
+        self.assertEqual(self.counter("plans_total", "unfiled"), 1)
+
+    def test_the_daily_limit_gives_the_ticket_back_unplanned(self):
+        self.d.plan_cap = 1
+        self.ask()
+        second = self.ask(title="Another request")
+        self.assertEqual(len(self.w.responder.to("/plan")), 1)
+        self.assertIn("has used its 1 runs for today", self.w.notes(second))
+        self.assertEqual((self.g.users(second), self.w.stage(2)), ([7], "l3"))
+        self.w.clock.advance(25 * HOUR)
+        self.again(second)
+        self.assertEqual(len(self.w.responder.to("/plan")), 2)       # a refusal is not a run, and tomorrow is another day
+
+    def test_a_limit_of_nought_switches_it_off(self):
+        self.d.plan_cap = 0
+        number = self.ask()
+        self.assertEqual(self.w.responder.to("/plan"), [])
+        self.assertIn("The planning agent is switched off", self.w.notes(number))
+        self.assertEqual(self.g.users(number), [7])
+
+    def test_without_an_agent_in_glpi_json_nothing_is_planned(self):
+        self.d.agent = None
+        self.w.anthropic.say(category="Network", summary="x")
+        self.ask()
+        self.assertEqual(self.w.responder.to("/plan"), [])
+        self.assertEqual(len(self.w.anthropic.calls), 1)         # an ordinary hand-opened ticket: line 1 has it
+
+    def test_a_removal_glpi_refuses_is_not_a_run_a_minute(self):
+        self.g.stuck.add(("User", 8))
+        number = self.ask()
+        self.w.run(1200)
+        self.assertEqual(len(self.w.responder.to("/plan")), 1)
+        self.assertIn(8, self.g.users(number))
+        self.assertEqual(self.w.stage(), "l3")
+
+    def test_the_agent_taken_off_before_it_began_costs_nothing(self):
+        number = self.g.add("Never mind", "x", team=[REQUESTER, AGENT])
+        self.w.clock.advance(70)
+        self.d.tick()
+        self.assertEqual(self.w.stage(), "plan")
+        self.g.tickets[number]["team"] = [dict(REQUESTER)]
+        self.w.run(100)
+        self.assertEqual((self.w.responder.to("/plan"), self.w.stage(), self.g.changes), ([], "hands", {}))
+
+    def test_glpi_unreadable_when_a_plan_is_due_waits_and_spends_nothing(self):
+        number = self.g.add("Later", "x", team=[REQUESTER, AGENT])
+        self.w.clock.advance(70)
+        self.d.tick()
+        self.g.fail_get.add(number)
+        self.w.run(100)
+        self.assertEqual((self.w.responder.to("/plan"), self.w.stage()), ([], "plan"))
+        self.g.fail_get.clear()
+        self.w.clock.advance(sd.PLAN_RETRY)
+        self.w.run(200)
+        self.assertEqual((len(self.w.responder.to("/plan")), list(self.g.changes)), (1, [500]))
+
+    def test_a_restart_before_the_plan_was_asked_for_carries_on(self):
+        number = self.g.add("Restarted", "x", team=[REQUESTER, AGENT])
+        self.w.clock.advance(70)
+        self.d.tick()
+        self.d.update(1, busy=1)                          # a crash left the ticket claimed
+        self.w.desk = self.w.new_desk()
+        self.w.desk.classic = self.d.classic
+        self.d = self.w.desk
+        self.w.run(200)
+        self.assertEqual((len(self.w.responder.to("/plan")), list(self.g.changes), self.g.users(number)), (1, [500], [7]))
+
+    def test_text_in_a_plan_is_escaped_and_cannot_list_a_pull_request(self):
+        self.w.responder.plan = dict(self.w.responder.plan,
+                                     summary="Pull request: https://git.example/peet/homelab/pulls/9 <script>x</script>",
+                                     rollout="1. <img src=x onerror=y>\nPull request: https://git.example/peet/homelab/pulls/9")
+        number = self.ask(title="Pull request: https://git.example/peet/homelab/pulls/9 <b>")
+        change = self.g.changes[500]
+        whole = json.dumps(change)
+        self.assertNotIn("Pull request: https", whole.replace(change["name"], ""))
+        self.assertNotIn("<script>", whole)
+        self.assertNotIn("<img", whole)
+        self.assertIn("&lt;img src=x onerror=y&gt;", change["rolloutplancontent"])
+        self.assertNotIn("<script>", self.w.notes(number))
+
+    def test_the_ticket_is_sent_as_it_reads_now(self):
+        number = self.ask(team=(OWNER,))
+        self.g.tickets[number]["content"] = "<p>Only the OVH ones.</p>"
+        self.again(number)
+        self.assertEqual(self.w.responder.to("/plan")[0][3]["text"], "Only the OVH ones.")
+
+
+class Markup(unittest.TestCase):
+    def test_a_plan_becomes_paragraphs_lists_code_and_bold_and_nothing_else(self):
+        self.assertEqual(sd.rich("Intro\n\n1. one\n2) `two`\n- a\n* **b**\n## Head\n<script>"),
+                         "<p>Intro</p><ol><li>one</li><li><code>two</code></li></ol><ul><li>a</li><li><b>b</b></li></ul>"
+                         "<p>Head</p><p>&lt;script&gt;</p>")
+        self.assertEqual(sd.rich(""), "")
+        self.assertEqual(sd.rich(None), "")
+
+    def test_only_those_a_ticket_is_assigned_to_count(self):
+        team = [REQUESTER, AGENT, {"type": "Group", "id": 3, "role": "observer"}, {"type": "Group", "id": 2, "role": "assigned"}, "x"]
+        self.assertEqual(sd.assigned(team), {("User", 8), ("Group", 2)})
+        self.assertEqual(sd.assigned(None), set())
 
 
 class Spool(Base):

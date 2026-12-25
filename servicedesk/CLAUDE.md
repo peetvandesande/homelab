@@ -118,7 +118,10 @@ once per ticket.
    GLPI every minute for new tickets that are not its own (mailed or hand-opened), runs line 1
    (a category and a summary, no runbook), line 2, and always ends on line 3 with the
    findings. If the owner assigns any ticket to the Line 1 or Line 2 group it runs that line;
-   a ticket with `peet` already assigned is left alone unless they do. Tickets that were open
+   a ticket with `peet` already assigned is left alone unless they do. Assigned is the word:
+   being a ticket's requester is not taking it. Until 25 December 2026 any role counted, so
+   every ticket the owner raised was left alone and nobody looked at it. A ticket assigned to
+   `homelab-agent` gets a plan instead ("Planning a request" below). Tickets that were open
    when the desk first started are not taken up.
 4. **Nothing is lost quietly.** An event the desk fails to file is kept and retried, and pushed
    to the phone on the third failure. A ticket creation GLPI refuses is never dropped: the third
@@ -139,6 +142,47 @@ once per ticket.
    secrets are in `/etc/service-desk/service-desk.env` and GLPI's login in
    `/etc/service-desk/glpi.json`, both root-only, the latter handed over by systemd's
    `LoadCredential`.
+
+## Planning a request
+
+Assign a ticket to `homelab-agent` and it gets an implementation plan. The account is only
+something to assign to: nothing logs in as it, and the desk notices the assignment within a
+minute, when the ticket is opened or later, whether the owner holds it or line 3 does.
+
+1. The desk says on the ticket that the agent has it, and asks the responder (`POST /plan`)
+   with the ticket as it reads now and everything written on it so far.
+2. The responder runs Claude as it does for an investigation: read-only, the repository and
+   `lab`, capped at **$0.50 and ten minutes a run**, with a prompt of its own
+   (`responder/CLAUDE.md`, "`/plan`"). It answers a plan, questions, or that it cannot.
+3. **A plan** becomes a change of its own, named after the ticket: the reason, the ticket's
+   address, the files and any open questions in the description, and Impacts, Deployment
+   plan, Backup plan and Checklist in GLPI's own fields ("The plans of a change" below), with
+   the owner as requester and the ticket on its Tickets tab. Nobody is asked to approve it and
+   it lists no pull request, so `change-merge` leaves it alone; its description says how a
+   pull request is tied to it. **Questions** go on the ticket with what was found, and no
+   change is opened. So does a reason why no plan could be written, or why the run did not
+   finish (a timeout, the budget spent). Each says what the run cost.
+4. Whatever came of it, the agent comes off the ticket, the owner and `Line 3 – Owner` go on,
+   and the phone gets one push, titled `📝 <ticket title>`. The ticket is never solved by the
+   program, and nothing on the estate is changed: a plan is for the owner to judge.
+
+**Again.** Answer its questions in a followup and assign the ticket to `homelab-agent` again:
+that is a new run with its own $0.50, and it reads the answer. A new plan for a ticket whose
+earlier change is still open rewrites that change; if that one was closed, refused or
+cancelled it opens another.
+
+**What bounds it.** The $0.50 is the responder's, for each run, and is not the desk's to
+raise. A ticket is planned once for each time it is assigned: after a run the agent has to be
+seen off the ticket before an assignment counts again, so a removal GLPI refuses cannot become
+a run a minute. `DESK_PLANS_PER_DAY` (10 unless set) limits the runs in a day and 0 switches
+the agent off; a ticket over the limit goes back to the owner saying so. The ticket's text is
+untrusted and is fenced for the model; the plan it writes is escaped before it reaches GLPI,
+and cannot add the line `change-merge` reads a change's pull request from. If GLPI is
+unreadable when a plan is due, nothing is spent and it is tried again five minutes later. If
+GLPI will not take the change, the whole plan goes on the ticket as a followup; if it takes
+the change and not the plan fields, the plan stays in the change's description.
+
+Without `agent_user` in `glpi.json` (the `glpi` role writes it) nothing is planned.
 
 ## Patch windows
 
@@ -336,7 +380,8 @@ the owner's decision of 24 December 2026, whoever opens it.
 
 GLPI's high-level API, which everything else here uses, has no property for those fields. Its classic
 API does, so the desk and `change-merge` use that for this one write and nothing else: a session as
-`service-desk`, one update of the change, and the session ended. `classic_url` and
+`service-desk`, one update of the change, and the session ended. The desk uses it for one thing
+more, which the high-level API has no route for either: tying a planned change to its ticket. `classic_url` and
 `classic_app_token` in `glpi.json` say where and with which app token; GLPI admits the classic API
 from lexie alone (`glpi/CLAUDE.md`, invariant 3). Without those two keys neither program calls it.
 
@@ -351,8 +396,9 @@ refusal costs a tidy record, not a window or a merge.
 
 `/var/lib/service-desk-metrics/service-desk.prom`, linked into node-exporter's textfile
 directory: tickets opened, folded into their cause, open by line, solved by line and outcome, escalations by reason,
-AI cost by line, `service_desk_l1_consecutive_failures`, the spool size, the last GLPI
-success and the file's own timestamp. Patch windows add `service_desk_changes_total{outcome}`
+AI cost by line (the planning agent's as `line="plan"`), `service_desk_plans_total{outcome}`
+(plan, questions, cannot, failed, unfiled, limit, off), `service_desk_l1_consecutive_failures`,
+the spool size, the last GLPI success and the file's own timestamp. Patch windows add `service_desk_changes_total{outcome}`
 (succeeded, failed, unverified, expired, cancelled), `service_desk_change_windows_open` and
 `service_desk_change_plans_unwritten_total`. `grafana/` alerts on the desk not working (critical)
 and the model failing (warning); neither goes through the desk.
@@ -372,7 +418,8 @@ Criticals always do.
 Stop `service-desk` on lexie: within 15 minutes Home Assistant pushes warnings itself again,
 and GLPI keeps what was made. To stop only the AI, empty `L1_API_KEY` in the env file – line 1
 then escalates every ticket without a rule – and to stop only line 2 set
-`DESK_INVESTIGATIONS_PER_DAY=0` there (unset, which is how it ships, there is no limit). Both need `ci.yml` or an edit and a restart by a person.
+`DESK_INVESTIGATIONS_PER_DAY=0` there (unset, which is how it ships, there is no limit), and to
+stop only the planning agent set `DESK_PLANS_PER_DAY=0`. Each needs `ci.yml` or an edit and a restart by a person.
 
 ## Testing
 
@@ -382,6 +429,10 @@ reopening, every path through the lines, enum casing, a refusal and a 429, no da
 of resolve, injection, HTML escaping, GLPI down then up, a restart in mid-ticket, hand-opened
 tickets and the owner's reassignments, against local servers standing in for GLPI, the engine,
 the responder, Anthropic and Home Assistant, with a clock the tests move.
+`test_desk.py`'s `Planning` covers the planning agent: a plan filed as a change with its fields
+and its tie to the ticket, questions, a second run that reads the answer and rewrites the change,
+a failed run and its cost, the responder away, every refusal by GLPI, the daily limit, a removal
+GLPI refuses, a restart, and text that tries to pass as markup or as a pull request line.
 `test_change_merge.py` covers merging on approval, against local servers standing in for GLPI and
 Forgejo: whose approval counts, the pull request naming the change, a diff that changes before and
 after the approval, a rebase, a branch behind main, failed and pending checks, a refused merge, the

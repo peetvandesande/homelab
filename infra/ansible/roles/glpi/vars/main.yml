@@ -186,6 +186,18 @@ glpi_service_group_members:
   service-desk: ["Line 1 – Triage", "Line 2 – Investigation"]
   peet: ["Line 3 – Owner"]
 
+# The planning agent: an account to assign a ticket to, for an implementation plan. Nothing
+# logs in as it. The desk on lexie sees the assignment and does the work as service-desk. Its
+# profile has one right, to be assigned a ticket (32768), in the standard interface: that is
+# what puts it in GLPI's list of people a ticket can be given to.
+glpi_agent_user: homelab-agent
+glpi_agent_profile:
+  name: Planning agent
+  interface: central
+  rights:
+    ticket: 32768
+glpi_agent_rights_arg: "{% for k, v in glpi_agent_profile.rights.items() %}{{ k }}={{ v }}{{ ',' if not loop.last }}{% endfor %}"
+
 glpi_alert_parent: Alert
 glpi_alert_categories:
   - { name: Availability }

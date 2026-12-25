@@ -39,6 +39,21 @@ accepts it only if it names an offered rule and a host (and unit) that rule cove
 returns it as `runbook`. A proposed fix goes to `responder-pr` named `Ticket <n>: <title>`.
 A failed run is a 502 with the reason. `servicedesk/CLAUDE.md`.
 
+## `/plan`, for the planning agent
+
+`POST /plan` with the same token takes `{"ticket","title","text","notes"}` – a request
+assigned to `homelab-agent` in GLPI, and what has been written on it – and answers once
+Claude has written an implementation plan for it: `{"verdict","summary","impact","rollout",
+"backout","checklist","files","questions","cost","file"}`. The verdict is `plan`,
+`questions` (it cannot plan until the owner answers) or `cannot`; a plan with no deployment
+steps is not called one. It is the same run as an investigation – the same account, tool
+allowlist, repository copy, queue, $0.50, 25 turns and ten minutes – with its own prompt,
+`/etc/responder/plan-prompt.md`, which asks for those sections under fixed headings and for
+a plan made the way changes are made here. It carries nothing out, and a diff in a plan
+opens no pull request. A run that fails, times out or spends its budget before writing is
+still a 200, with verdict `failed`, the reason and what it cost, because the desk tells the
+owner either way. `servicedesk/CLAUDE.md`, "Planning a request".
+
 ## Invariants
 
 1. **Read-only, enforced by the account, not the prompt.** The prompt says
@@ -129,7 +144,8 @@ A failed run is a 502 with the reason. `servicedesk/CLAUDE.md`.
 
 11. **Failures are metrics, and say why.** After each run `responder` writes
     `responder_last_success_timestamp_seconds`, `responder_consecutive_failures`,
-    `responder_cost_usd_total` and `responder_runs_total{verdict}` to
+    `responder_cost_usd_total` and `responder_runs_total{verdict}` (a plan's verdicts beside
+    an investigation's) to
     `/var/lib/responder-metrics/responder.prom`, which is linked into
     node-exporter's textfile directory (the account cannot write there, and
     `/var/lib/responder` is private). Counters persist in

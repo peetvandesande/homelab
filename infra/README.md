@@ -32,6 +32,7 @@ Success means all four of these:
 | Merging | The agent merges its own changes when checks pass |
 | Every pull request has a change | `change-merge` on lexie opens one in GLPI for any pull request that names none. A change that is not material is a standard change, marked `Change type: standard` in the pull request: no approval, merged by whoever opened it once its checks pass. Any other waits for the owner's approval there (decided 24 December 2026) – `servicedesk/CLAUDE.md`, "Every pull request has a change" |
 | A change's plans are in GLPI's own fields | Impacts, Deployment plan, Backup plan and Checklist, with the reason left in the description, whoever opens the change. Only GLPI's classic API can write them, so it is on again, for lexie alone and for that one write (decided 24 December 2026) – `servicedesk/CLAUDE.md`, "The plans of a change"; `glpi/CLAUDE.md`, invariant 3 |
+| A request can be planned by an agent | A ticket assigned to `homelab-agent` in GLPI gets an implementation plan, written read-only by the responder at $0.50 a run and filed as a change linked to the ticket. It asks on the ticket when it cannot plan, and carries nothing out (decided 25 December 2026) – `servicedesk/CLAUDE.md`, "Planning a request" |
 | A change that waits for the owner | Is approved in GLPI: the change lists the pull request, the pull request names the change, and the owner's approval merges it, through `change-merge` on lexie (decided 24 December 2026) – `servicedesk/CLAUDE.md`, "Merging on approval" |
 | Git home | Forgejo primary, mirrored to GitHub, with a separate deploy runner acting only on `main` |
 | Restarts | Staggered service restarts by runbook, DNS hosts one at a time |
@@ -228,6 +229,10 @@ after the table was numbered.
   (7 December 2026). pistis, lenora, talos and lexie need a person's
   `fleet.yml --limit`, ruby and jennie `outside.yml`, and sally `sally.yml`
   – `glpi-agent/CLAUDE.md`.
+- **Planning agent**, outside the task list: a ticket assigned to `homelab-agent`
+  gets a plan as a GLPI change (25 December 2026). The `glpi` role makes the
+  account on merge; the desk and the responder need a person's `ci.yml --limit lexie`
+  – `servicedesk/CLAUDE.md`, "Planning a request".
 - **daedalus**, outside the task list: a disposable Windows 11 VM for building
   MSIs with WiX, reinstalled from scratch by one `-replace` (12 December 2026).
   Two PRs – its install media on lenora, then the guest – `daedalus/CLAUDE.md`,

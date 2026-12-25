@@ -249,6 +249,23 @@
       register: glpi_owner_account
       changed_when: (glpi_owner_account.stdout | from_json).changed
 
+    - name: Make the planning agent's profile
+      ansible.builtin.command:
+        argv: >-
+          {{ glpi_ensure + ['profile', '--name=' ~ glpi_agent_profile.name, '--interface=' ~ glpi_agent_profile.interface,
+             '--rights=' ~ glpi_agent_rights_arg] }}
+      register: glpi_agent_made
+      changed_when: (glpi_agent_made.stdout | from_json).changed
+
+    # GLPI's rules hand a new account Self-Service as well; this leaves it the one profile.
+    - name: Give the planning agent that profile and no other
+      ansible.builtin.command:
+        argv: >-
+          {{ glpi_ensure + ['user', '--name=' ~ glpi_agent_user,
+             '--profile=' ~ (glpi_agent_made.stdout | default('{"id":0}', true) | from_json).id] }}
+      register: glpi_agent_account
+      changed_when: (glpi_agent_account.stdout | from_json).changed
+
     - name: Close solved tickets by themselves
       ansible.builtin.command:
         argv: "{{ glpi_ensure + ['entity', '--id=0', '--set=autoclose_delay=' ~ glpi_autoclose_days] }}"
@@ -369,4 +386,5 @@
           slas: "{{ glpi_sla_ids }}"
           request_type: "{{ glpi_request_type_ids[glpi_request_types[0].name] }}"
           users: "{{ {glpi_owner: glpi_owner_id.stdout | trim | int} }}"
+          agent_user: "{{ (glpi_agent_account.stdout | default('{\"id\":0}', true) | from_json).id | int }}"
       no_log: true

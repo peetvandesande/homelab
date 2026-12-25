@@ -18,6 +18,10 @@ Line 1 runs an exact runbook rule, or asks a small model what to do. Line 2 asks
 and log text is untrusted: it is escaped before it reaches GLPI, shown to the models as fenced
 data, and nothing a model says can name a host other than the ticket's own at line 1, or a rule
 that is not on the engine's list.
+
+A ticket assigned to the planning agent's account (agent_user in glpi.json) is not worked by the
+lines: the responder writes an implementation plan for it, read-only, which is filed as a change
+of its own, and the ticket goes back to the owner. Nothing is carried out.
 """
 import base64
 import datetime
@@ -49,6 +53,17 @@ WAIT_SLOW = 5400          # for a metric that only updates hourly
 SLOW_ALERTS = {"Patched but not running the patch"}
 AI_RETRY_FOR = 3600       # transient Anthropic errors retry this long, then escalate
 POLL = 60                 # GLPI is polled for hand-opened tickets and owner changes this often
+PLAN_LIMIT = 10           # plans a day, unless DESK_PLANS_PER_DAY says otherwise; each run is capped by the responder
+PLAN_TIMEOUT = 1500       # a plan may wait behind an investigation before its own ten minutes
+PLAN_RETRY = 300          # GLPI away when a plan was due: nothing is spent, and it is tried again after this
+CHANGE_ENDED = (6, 13, 14)   # closed, refused, cancelled: a new plan for the same ticket gets a new change
+PLAN_PICKED_UP = "The planning agent has picked this ticket up. It reads and writes a plan; it changes nothing."
+PLAN_PARTS = ("summary", "impact", "rollout", "backout", "checklist", "files", "questions")
+PLAN_FIELDS = {"impactcontent": "Impact", "rolloutplancontent": "Deployment plan", "backoutplancontent": "Backup plan",
+               "checklistcontent": "Checklist"}
+PLAN_OUTCOMES = {"plan": "wrote a plan.", "questions": "asked questions.", "cannot": "could not write a plan.",
+                 "failed": "did not finish.", "unfiled": "wrote a plan GLPI would not file.", "off": "is switched off.",
+                 "limit": "had used its runs for the day."}
 EVENT_TRIES = 3           # an alert the desk cannot file is pushed to the phone on the third failure
 CREATE_TRIES = 3          # GLPI refusing to make a ticket this often is pushed once, then retried hourly
 CREATE_RETRY = 3600
@@ -73,6 +88,8 @@ CATEGORIES = ["Availability", "Capacity", "Certificates", "Backups", "DNS", "Net
 HOSTNAME = re.compile(r"[a-z0-9-]{1,63}")
 INSTANCE = re.compile(r"([a-z0-9-]{1,63})\.home(?::[0-9]+)?")
 TAGS = re.compile(r"<[^>]*>")
+ITEM = re.compile(r"^\s*(?:[-*]|(\d{1,2})[.)])\s+(.*)$")
+NOTHING = re.compile(r"\W*(none|nothing|n/a)\W*", re.I)
 
 SYSTEM = """You are first-line triage for a small Proxmox homelab's service desk.
 You are shown a ticket made from a monitoring alert, the runbooks that may be run on the ticket's own host,
@@ -137,6 +154,44 @@ def one_line(text, limit=300):
 def plain(content):
     """A GLPI ticket body as text for the models."""
     return one_line(html.unescape(TAGS.sub(" ", str(content or ""))), 4000)
+
+
+def assigned(team):
+    """Who a ticket is assigned to, as (type, id). The requester and the observers are on the team
+    too, and are not: the owner asking for something has not taken it."""
+    return {(m.get("type"), m.get("id")) for m in team or [] if isinstance(m, dict) and m.get("role") == "assigned"}
+
+
+def rich(text):
+    """A model's plain text as GLPI's HTML: paragraphs, lists from lines that begin "- " or "1.", bold
+    and `code`. Every line is escaped first, so nothing in the text is markup of its own."""
+    out, kind = [], ""
+
+    def close():
+        nonlocal kind
+        if kind:
+            out.append(f"</{kind}>")
+        kind = ""
+    for line in str(text or "").splitlines():
+        if not line.strip():
+            close()
+            continue
+        found = ITEM.match(line)
+        body = html.escape((found.group(2) if found else line).strip().lstrip("#").strip(), quote=False)
+        body = re.sub(r"\*\*([^*]{1,200})\*\*", r"<b>\1</b>", body)
+        body = re.sub(r"`([^`]{1,200})`", r"<code>\1</code>", body)
+        if found:
+            want = "ol" if found.group(1) else "ul"
+            if kind != want:
+                close()
+                out.append(f"<{want}>")
+                kind = want
+            out.append(f"<li>{body}</li>")
+        else:
+            close()
+            out.append(f"<p>{body}</p>")
+    close()
+    return "".join(out)
 
 
 def say(text):
@@ -237,8 +292,8 @@ class Glpi:
     def team(self, number, itemtype="Ticket"):
         return self.call("GET", self.ticket_path(number, "/TeamMember", itemtype)) or []
 
-    def add_member(self, number, kind, ident, itemtype="Ticket"):
-        self.call("POST", self.ticket_path(number, "/TeamMember", itemtype), {"type": kind, "id": ident, "role": "assigned"})
+    def add_member(self, number, kind, ident, itemtype="Ticket", role="assigned"):
+        self.call("POST", self.ticket_path(number, "/TeamMember", itemtype), {"type": kind, "id": ident, "role": role})
 
     def remove_member(self, number, kind, ident):
         self.call("DELETE", self.ticket_path(number, "/TeamMember"), {"type": kind, "id": ident, "role": "assigned"})
@@ -277,9 +332,10 @@ class Peer:
 
 
 class Classic:
-    """GLPI's classic API, used for one thing: the plans of a change (impacts, deployment, backup,
-    checklist), which the high-level API has no property for. A session for each write, ended at
-    once. Without its address and app token in glpi.json there is no classic API, and nothing is written."""
+    """GLPI's classic API, used for what the high-level API has no way to say: the plans of a change
+    (impacts, deployment, backup, checklist), and the tie between a change and the ticket it came
+    from. A session for each call, ended at once. Without its address and app token in glpi.json
+    there is no classic API, and nothing is written."""
 
     def __init__(self, cred):
         self.url, self.app = str(cred.get("classic_url") or "").rstrip("/"), str(cred.get("classic_app_token") or "")
@@ -288,23 +344,34 @@ class Classic:
     def ready(self):
         return bool(self.url and self.app)
 
-    def write(self, number, fields):
-        """Raises HttpError or Unreachable unless GLPI says it updated the change. A host is waiting
-        for its window while this runs, so each call is given ten seconds."""
+    def session(self, method, path, body):
+        """One call in a session of its own. A host may be waiting for its window while this runs,
+        so each step is given ten seconds."""
         head = {"App-Token": self.app}
         _, session = http_json("GET", self.url + "/initSession", headers=dict(head, Authorization=f"Basic {self.basic}"), timeout=10)
         if not isinstance(session, dict) or not session.get("session_token"):
             raise HttpError(200, "no session")
         head["Session-Token"] = session["session_token"]
         try:
-            _, reply = http_json("PUT", f"{self.url}/Change/{int(number)}", {"input": fields}, head, timeout=10)
-            if not (isinstance(reply, list) and reply and isinstance(reply[0], dict) and reply[0].get(str(int(number))) is True):
-                raise HttpError(200, f"not updated: {one_line(reply)}")
+            return http_json(method, self.url + path, body, head, timeout=10)[1]
         finally:
             try:
                 http_json("GET", self.url + "/killSession", headers=head, timeout=10)
             except (HttpError, Unreachable):
                 pass   # GLPI ends an idle session by itself
+
+    def write(self, number, fields):
+        """Raises HttpError or Unreachable unless GLPI says it updated the change."""
+        reply = self.session("PUT", f"/Change/{int(number)}", {"input": fields})
+        if not (isinstance(reply, list) and reply and isinstance(reply[0], dict) and reply[0].get(str(int(number))) is True):
+            raise HttpError(200, f"not updated: {one_line(reply)}")
+
+    def link(self, change, ticket):
+        """Tie a change to a ticket, as the Tickets tab of the change and the Changes tab of the
+        ticket show it. Raises HttpError or Unreachable unless GLPI says it made the link."""
+        reply = self.session("POST", "/Change_Ticket", {"input": {"changes_id": int(change), "tickets_id": int(ticket)}})
+        if not (isinstance(reply, dict) and reply.get("id")):
+            raise HttpError(200, f"not linked: {one_line(reply)}")
 
 
 class Grafana:
@@ -420,6 +487,8 @@ create table if not exists changes (
   ended_at real default 0, late integer default 0, baseline text default '[]', silences text default '[]',
   queue text default '[]');
 create index if not exists changes_host on changes(host);
+create table if not exists plans (id integer primary key, ticket integer not null, at real, outcome text default '',
+  cost real default 0, change_id integer, cleared integer default 0);
 """
 
 
@@ -439,6 +508,7 @@ class Desk:
         self.classic = Classic(config["glpi"])
         self.engine = Peer(config["engine_url"], config["engine_token"], 900)
         self.responder = Peer(config["responder_url"], config["responder_token"], 900)
+        self.planner = Peer(config["responder_url"], config["responder_token"], PLAN_TIMEOUT)
         self.anthropic = Anthropic(config["anthropic_url"], config["l1_key"])
         self.grafana = Grafana(config.get("grafana_url", ""), config.get("grafana_token", ""))
         self.prometheus = Prometheus(config.get("prometheus_url", ""))
@@ -449,6 +519,11 @@ class Desk:
         self.alert_map = config["alerts"]
         limit = config.get("investigations_per_day")
         self.cap = None if limit in (None, "") else int(limit)   # no limit unless one is set; 0 switches line 2 off
+        # The account a ticket is assigned to for a plan. Without it in glpi.json nothing is planned.
+        agent = str(config["glpi"].get("agent_user") or "")
+        self.agent = int(agent) if agent.isdigit() and int(agent) else None
+        limit = config.get("plans_per_day")
+        self.plan_cap = PLAN_LIMIT if limit in (None, "") else int(limit)   # 0 switches the planning agent off
         self.glpi_fails, self.glpi_wait = 0, 0
         self.next_poll = 0
         with self.lock:   # whatever a crash left running is started again from its stage
@@ -1052,9 +1127,11 @@ class Desk:
         """The group on the ticket shows the line. Only what is missing is added, only what is there removed."""
         cred, line, number = self.cfg["glpi"], arg["line"], t["glpi_id"]
         owner = next(iter(cred["users"].values()))
-        team = {(m.get("type"), m.get("id")) for m in self.glpi.team(number)}
+        team = assigned(self.glpi.team(number))
         want = {("Group", cred["groups"][f"line{line}"])} if line < 3 else {("Group", cred["groups"]["line3"]), ("User", owner)}
         ai = {("Group", cred["groups"]["line1"]), ("Group", cred["groups"]["line2"])}
+        if arg.get("release") and self.agent is not None:   # the planning agent has had its turn
+            ai.add(("User", self.agent))
         for kind, ident in sorted(want - team):
             self.glpi.add_member(number, kind, ident)
         for kind, ident in sorted((ai - want) & team):
@@ -1128,14 +1205,18 @@ class Desk:
     def adopt(self, got):
         """A ticket someone opened or mailed in: line 1 to 3 look at it, and a person always decides."""
         number, owner = int(got["id"]), next(iter(self.cfg["glpi"]["users"].values()))
-        team = {(m.get("type"), m.get("id")) for m in got.get("team") or []}
+        team = assigned(got.get("team"))
+        planning = self.agent is not None and ("User", self.agent) in team
         hands = ("User", owner) in team
+        stage = "plan" if planning else "hands" if hands else "l1"
         self.q("insert into tickets (glpi_id, kind, title, created_at, stage, line, text, summary) values (?, 'other', ?, ?, ?, ?, ?, ?)",
-               number, one_line(got.get("name"), 200), self.clock(), "hands" if hands else "l1", 0 if hands else 1,
+               number, one_line(got.get("name"), 200), self.clock(), stage, 1 if stage == "l1" else 0,
                plain(got.get("content")), "")
         t = self.one("select * from tickets where glpi_id = ?", number)
         self.count("tickets_opened_total", "other")
-        if not hands:
+        if planning:
+            self.say(t, PLAN_PICKED_UP)
+        elif not hands:
             self.say(t, "Line 1 has picked this ticket up.")
             self.post(t, "set_line", line=1)
 
@@ -1150,7 +1231,11 @@ class Desk:
             if (got.get("status") or {}).get("id") in (5, 6):
                 self.update(t["id"], stage="solved", solved_at=self.clock(), solved_line=max(t["line"] - 1, 0) if t["line"] < 3 else 3)
                 continue
-            team = {(m.get("type"), m.get("id")) for m in got.get("team") or []}
+            team = assigned(got.get("team"))
+            if self.agent is not None and self.plan_wanted(t, ("User", self.agent) in team):
+                self.say(t, PLAN_PICKED_UP)
+                self.update(t["id"], stage="plan", line=0, next_try=0, first_try=0, resolved_queued=0)
+                continue
             asked = [n for n, g in ai.items() if ("Group", g) in team]
             if t["stage"] in ("l3", "hands") and asked:
                 line = min(asked)
@@ -1179,7 +1264,7 @@ class Desk:
             step(t)
         except Exception as error:  # one bad ticket must not stop the line
             log(f"ticket {t['id']} failed at {stage}: {one_line(error)}")
-            self.up(self.ticket(t["id"]), 3 if stage == "l2" else 2,
+            self.up(self.ticket(t["id"]), 3 if stage in ("l2", "plan") else 2,
                     f"The desk hit an error ({one_line(error, 120)}).", "desk_error")
         finally:
             self.update(t["id"], busy=0)
@@ -1486,6 +1571,186 @@ class Desk:
         if self.all_resolved(t):
             return self.solve(t, f"The alert resolved while line 2 was investigating: {report[:500]}", "finding", 2)
         self.run_rule(t, rule, host, unit, "2")
+
+    # ---- the planning agent: a ticket assigned to its account gets an implementation plan
+    #
+    # The responder writes the plan, read-only and inside its own budget for a run; the desk files it as
+    # a change and gives the ticket back to the owner. A row in `plans` is written before anything is
+    # spent, so the daily limit counts every run, and a ticket is not planned again until the agent has
+    # been seen off it and put back on.
+
+    def plan_wanted(self, t, on):
+        """Whether a ticket the desk already has was just given to the planning agent; `on` is whether
+        the agent is assigned now. After a run the agent has to be seen off the ticket before it counts
+        again, so a removal GLPI refused cannot become a run a minute."""
+        last = self.one("select id, cleared from plans where ticket = ? order by id desc limit 1", t["id"])
+        if not on:
+            if last and not last["cleared"]:
+                self.q("update plans set cleared = 1 where id = ?", last["id"])
+            return False
+        return t["stage"] in ("l3", "hands") and (last is None or bool(last["cleared"]))
+
+    def plans_today(self):
+        return self.one("select count(*) as n from plans where at > ? and outcome not in ('off', 'limit')", self.clock() - DAY)["n"]
+
+    def plan_step(self, t):
+        """One ticket assigned to the planning agent, from the ask to the hand-back."""
+        try:
+            got, notes = self.glpi.get(t["glpi_id"]), self.plan_notes(t["glpi_id"])
+        except (Unreachable, HttpError) as error:   # nothing is spent while GLPI cannot be read
+            log(f"ticket {t['id']}: no plan yet, GLPI cannot be read: {one_line(error)}")
+            return self.update(t["id"], next_try=self.clock() + PLAN_RETRY)
+        if (got.get("status") or {}).get("id") in (5, 6) or ("User", self.agent) not in assigned(got.get("team")):
+            return self.update(t["id"], stage="hands", line=0)   # solved, or taken back before the agent began
+        self.q("insert into plans (ticket, at) values (?, ?)", t["id"], self.clock())
+        row = self.one("select max(id) as n from plans where ticket = ?", t["id"])["n"]
+        try:
+            self.plan_run(t, row, got, notes)
+        except Exception as error:  # whatever went wrong, the ticket goes back saying so
+            log(f"ticket {t['id']}: planning failed: {one_line(error)}")
+            self.plan_back(t, row, "failed", f"The planning agent did not finish: the desk hit an error ({one_line(error, 120)}).")
+
+    def plan_notes(self, number):
+        """What has been written on the ticket, oldest first: the owner's answers are among it."""
+        out = []
+        for entry in self.glpi.timeline(number):
+            item = entry.get("item") if isinstance(entry, dict) else None
+            if isinstance(item, dict) and entry.get("type") == "Followup":
+                out.append(f"{(item.get('user') or {}).get('name') or 'someone'}: {plain(item.get('content'))[:1500]}")
+        return "\n".join(out[-20:])
+
+    def plan_run(self, t, row, got, notes):
+        if self.plan_cap == 0:
+            return self.plan_back(t, row, "off", "The planning agent is switched off, so this ticket is yours.")
+        if self.plans_today() > self.plan_cap:   # this run's own row is among them
+            return self.plan_back(t, row, "limit", f"The planning agent has used its {self.plan_cap} runs for today. "
+                                  "Assign the ticket to it again tomorrow.")
+        title, text = one_line(got.get("name"), 200), plain(got.get("content"))
+        self.update(t["id"], title=title, text=text)   # as the ticket reads now, not as it did when first seen
+        t = self.ticket(t["id"])
+        try:
+            answer = self.planner.call("POST", "/plan", {"ticket": str(t["glpi_id"]), "title": title, "text": text, "notes": notes})
+        except Unreachable as error:
+            return self.plan_back(t, row, "failed", f"The planning agent could not be reached ({one_line(error, 120)}).")
+        answer = answer if isinstance(answer, dict) else {}
+        cost = float(answer.get("cost") or 0)
+        self.count("ai_cost_usd_total", "plan", cost)
+        verdict = str(answer.get("verdict") or "failed")
+
+        def part(key, limit=6000):
+            return str(answer.get(key) or "").strip()[:limit]
+        if verdict == "plan" and part("rollout"):
+            return self.plan_file(t, row, {key: part(key) for key in PLAN_PARTS}, cost)
+        if verdict == "questions":
+            return self.plan_back(t, row, "questions", "The planning agent needs answers before it can write a plan.\n\nQuestions:\n"
+                                  + (part("questions", 2000) or "It gave none.")
+                                  + (f"\n\nWhat it found so far:\n{part('summary', 2000)}" if part("summary") else "")
+                                  + "\n\nAnswer in a followup, then assign the ticket to the planning agent again.", cost)
+        if verdict in ("plan", "cannot"):
+            return self.plan_back(t, row, "cannot", "The planning agent could not write a plan.\n\n"
+                                  + (part("summary", 2000) or "It gave no reason."), cost)
+        self.plan_back(t, row, "failed", f"The planning agent did not finish: {one_line(answer.get('error') or 'it gave no reason', 300)}.", cost)
+
+    def plan_file(self, t, row, plan, cost):
+        """File a plan as a change: the reason in its description and the rest in GLPI's own fields,
+        tied to the ticket. A ticket whose earlier plan is a change still open keeps that change."""
+        number, owner = t["glpi_id"], next(iter(self.cfg["glpi"]["users"].values()))
+        short, fields = self.plan_fields(t, plan)
+        whole = short + "".join(f"<p><b>{label}</b></p>{fields[key]}" for key, label in PLAN_FIELDS.items())
+        try:
+            change = self.plan_change_of(t)
+            fresh = change is None
+            if fresh:   # with the whole plan in the description, until the classic API has moved it
+                change = self.glpi.create({"name": t["title"], "content": whole, "status": 1}, "Change")
+        except (Unreachable, HttpError) as error:
+            return self.plan_back(t, row, "unfiled", "The planning agent wrote a plan, but GLPI would not take it as a change "
+                                  f"({one_line(error, 120)}), so here it is.\n\n" + self.plan_text(plan), cost)
+        self.q("update plans set change_id = ? where id = ?", change, row)
+        if fresh:
+            self.plan_tie(change, number, owner)
+        moved = False
+        if self.classic.ready():
+            try:
+                self.classic.write(change, dict(fields, content=short))
+                moved = True
+            except (Unreachable, HttpError) as error:
+                log(f"change {change}: its plan stays in the description, as GLPI's classic API would not take it: {one_line(error)}")
+                self.count("change_plans_unwritten_total")
+        if not moved and not fresh:   # an earlier plan's change, and only its description can be written
+            try:
+                self.glpi.patch(change, {"content": whole}, "Change")
+            except (Unreachable, HttpError) as error:
+                log(f"change {change}: the new plan could not be written to it: {one_line(error)}")
+        asks = plan["questions"] and not NOTHING.fullmatch(plan["questions"])
+        self.plan_back(t, row, "plan", f"The planning agent has {'written' if fresh else 'rewritten'} a plan. It is change {change}: "
+                       f"{self.cfg['change_url'].format(id=change)}\n\n{plan['summary'][:2000]}"
+                       + (f"\n\nOpen questions:\n{plan['questions'][:2000]}" if asks else "")
+                       + "\n\nNothing has been changed: the plan is yours to judge, and to carry out or hand on.", cost)
+
+    def plan_change_of(self, t):
+        """The change an earlier plan for this ticket was filed as, if it is still open."""
+        last = self.one("select change_id from plans where ticket = ? and change_id is not null order by id desc limit 1", t["id"])
+        if last is None:
+            return None
+        try:
+            status = self.glpi.get(last["change_id"], "Change").get("status")
+        except HttpError:
+            return None   # deleted since
+        status = status.get("id") if isinstance(status, dict) else status
+        return None if status in CHANGE_ENDED else int(last["change_id"])
+
+    def plan_fields(self, t, plan):
+        """(the description, GLPI's four plan fields) as HTML. A model wrote the plan from a ticket
+        anyone may have written, so every part is escaped, and none of it can add the line
+        change-merge reads a change's pull request from."""
+        part = {key: value.replace("Pull request:", "Pull request") for key, value in plan.items()}
+        title = esc(t["title"]).replace("Pull request:", "Pull request")
+        files = "\n".join("- " + line.strip().lstrip("-* ").strip() for line in part["files"].splitlines() if line.strip())
+        asks = part["questions"] and not NOTHING.fullmatch(part["questions"])
+        short = (f"<p><b>Reason</b></p>{rich(part['summary']) or f'<p>{title}</p>'}"
+                 f"<p><b>Request:</b> <a href=\"{self.cfg['ticket_url'].format(id=t['glpi_id'])}\">ticket {t['glpi_id']}</a> – {title}</p>"
+                 + (f"<p><b>Files</b></p>{rich(files)}" if files else "")
+                 + (f"<p><b>Open questions</b></p>{rich(part['questions'])}" if asks else "")
+                 + "<p>Written by the planning agent from that ticket; nothing has been changed. To carry it out, open a pull "
+                   "request. If its description ends with the line \"Change:\" and this change's address, and this description "
+                   "is given the line \"Pull request:\" and its address, approving this change merges it; otherwise the pull "
+                   "request gets a change of its own.</p>")
+        return short, {key: rich(part[name]) for key, name in (("impactcontent", "impact"), ("rolloutplancontent", "rollout"),
+                                                                ("backoutplancontent", "backout"), ("checklistcontent", "checklist"))}
+
+    def plan_text(self, plan):
+        """A plan as plain text, for a followup when it could not be filed."""
+        heads = (("summary", "Summary"), ("impact", "Impact"), ("rollout", "Deployment plan"), ("backout", "Backup plan"),
+                 ("checklist", "Checklist"), ("files", "Files"), ("questions", "Open questions"))
+        return "\n\n".join(f"{label}:\n{plan[key]}" for key, label in heads if plan[key])[:8000]
+
+    def plan_tie(self, change, number, owner):
+        """The owner as the change's requester, and the ticket on its Tickets tab. Neither holds the
+        plan up: the description and the ticket's followup name each other whatever happens here."""
+        try:
+            self.glpi.add_member(change, "User", owner, "Change", role="requester")
+        except (Unreachable, HttpError) as error:
+            log(f"change {change}: the owner is not its requester: {one_line(error)}")
+        if not self.classic.ready():
+            return
+        try:
+            self.classic.link(change, number)
+        except (Unreachable, HttpError) as error:
+            log(f"change {change}: not tied to ticket {number} in GLPI: {one_line(error)}")
+
+    def plan_back(self, t, row, outcome, text, cost=None):
+        """Whatever came of it: the ticket goes to the owner with what there is, the agent comes off
+        it, and the phone is told once."""
+        self.q("update plans set outcome = ?, cost = ? where id = ?", outcome, cost or 0, row)
+        self.count("plans_total", outcome)
+        if cost is not None:
+            text += f"\n\nThis run cost ${cost:.2f}."
+        t = self.ticket(t["id"])
+        self.history_add(t, f"The planning agent {PLAN_OUTCOMES[outcome]}")
+        self.say(t, text)
+        self.update(t["id"], stage="l3", line=3, busy=0, resolved_queued=0)
+        self.post(t, "set_line", line=3, release=True)
+        self.post(t, "push", title=f"📝 {t['title']}"[:120], text=one_line(text, 300))
 
     # ---- patch windows: a host opens a standard change, its alerts are paused, and it closes the change
     #
@@ -1794,19 +2059,20 @@ class Desk:
         metric("tickets_opened_total", "counter", "Tickets opened by kind.", by("tickets_opened_total", "kind") or [("{kind=\"alert\"}", 0)])
         metric("tickets_folded_total", "counter", "Tickets that joined the ticket of their cause before GLPI saw them.",
                [("", counters.get(("tickets_folded_total", ""), 0))])
-        stages = {"l1": "1", "l1_wait": "1", "l2": "2", "l2_wait": "2", "l3": "3", "settling": "settling", "hands": "owner"}
+        stages = {"l1": "1", "l1_wait": "1", "l2": "2", "l2_wait": "2", "l3": "3", "settling": "settling", "hands": "owner", "plan": "plan"}
         open_by = {}
         for r in self.q("select stage, count(*) as n from tickets where stage != 'solved' group by stage"):
             open_by[stages.get(r["stage"], r["stage"])] = open_by.get(stages.get(r["stage"], r["stage"]), 0) + r["n"]
-        metric("tickets_open", "gauge", "Open tickets by line.", [(f'{{line="{k}"}}', open_by.get(k, 0)) for k in ("settling", "1", "2", "3", "owner")])
+        metric("tickets_open", "gauge", "Open tickets by line.", [(f'{{line="{k}"}}', open_by.get(k, 0)) for k in ("settling", "1", "2", "3", "owner", "plan")])
         solved = [(f'{{line="{k.split("|")[0]}",outcome="{k.split("|")[1]}"}}', v) for (n, k), v in sorted(counters.items()) if n == "tickets_solved_total"]
         metric("tickets_solved_total", "counter", "Tickets solved by line and outcome.", solved or [('{line="0",outcome="cleared"}', 0)])
         metric("runbooks_total", "counter", "Runbooks asked of the engine by outcome.", by("runbooks_total", "outcome") or [('{outcome="none"}', 0)])
         metric("escalations_total", "counter", "Escalations to line 3 by reason.", by("escalations_total", "reason") or [('{reason="none"}', 0)])
         metric("ai_cost_usd_total", "counter", "What the models cost by line.",
-               [(f'{{line="{k}"}}', counters.get(("ai_cost_usd_total", k), 0)) for k in ("1", "2")])
+               [(f'{{line="{k}"}}', counters.get(("ai_cost_usd_total", k), 0)) for k in ("1", "2", "plan")])
+        metric("plans_total", "counter", "Runs of the planning agent by outcome.", by("plans_total", "outcome") or [('{outcome="none"}', 0)])
         metric("changes_total", "counter", "Patch windows by outcome.", by("changes_total", "outcome") or [('{outcome="none"}', 0)])
-        metric("change_plans_unwritten_total", "counter", "Patch windows whose plan stayed in the description, as GLPI's classic API would not take it.",
+        metric("change_plans_unwritten_total", "counter", "Changes whose plan stayed in the description, as GLPI's classic API would not take it.",
                [("", counters.get(("change_plans_unwritten_total", ""), 0))])
         metric("change_windows_open", "gauge", "Patch windows open now.",
                [("", self.one("select count(*) as n from changes where state = 'open'")["n"])])
@@ -1827,14 +2093,15 @@ class Desk:
 # ---------------------------------------------------------------- threads and HTTP
 
 class Workers:
-    """Intake and the two lines each in a thread, so a ten-minute investigation never holds line 1."""
+    """Intake, the two lines and the planning agent each in a thread, so a ten-minute investigation
+    never holds line 1 and a plan never holds either."""
 
     IDLE = 2   # seconds a worker sleeps when it found nothing to do
 
     def __init__(self, desk):
         self.desk, self.stop = desk, threading.Event()
         self.threads = [threading.Thread(target=self.loop, args=(name, fn), daemon=True, name=name)
-                        for name, fn in (("intake", self.intake), ("line1", self.line1), ("line2", self.line2))]
+                        for name, fn in (("intake", self.intake), ("line1", self.line1), ("line2", self.line2), ("plan", self.plan))]
 
     def start(self):
         for thread in self.threads:
@@ -1852,6 +2119,9 @@ class Workers:
 
     def line2(self):
         return self.desk.work("l2", self.desk.line2)
+
+    def plan(self):
+        return self.desk.work("plan", self.desk.plan_step)
 
     def loop(self, name, step):
         while not self.stop.is_set():
@@ -1959,7 +2229,9 @@ def load_config(env=os.environ):
         "anthropic_url": env.get("ANTHROPIC_URL", "https://api.anthropic.com"), "l1_key": env["L1_API_KEY"],
         "loki_url": env.get("LOKI_URL", "https://loki.home:3100"), "ha_url": env["DESK_HA_URL"],
         "ticket_url": "https://itsm.sogode.com/front/ticket.form.php?id={id}",
+        "change_url": "https://itsm.sogode.com/front/change.form.php?id={id}",
         "investigations_per_day": env.get("DESK_INVESTIGATIONS_PER_DAY", ""),
+        "plans_per_day": env.get("DESK_PLANS_PER_DAY", ""),
         # Patch windows: without these, change calls are refused and nothing else is affected.
         "patch_key": env.get("PATCH_KEY", ""), "grafana_url": env.get("GRAFANA_URL", "https://grafana.home:3000"),
         "grafana_token": env.get("GRAFANA_SILENCE_TOKEN", ""),
