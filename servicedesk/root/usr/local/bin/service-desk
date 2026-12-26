@@ -58,6 +58,8 @@ PLAN_TIMEOUT = 1500       # a plan may wait behind an investigation before its o
 PLAN_RETRY = 300          # GLPI away when a plan was due: nothing is spent, and it is tried again after this
 CHANGE_ENDED = (6, 13, 14)   # closed, refused, cancelled: a new plan for the same ticket gets a new change
 CHANGE_CLOSED = 6
+CHANGE_REVIEW = 8
+CHANGE_TESTING = 11
 CHANGES_EVERY = 300       # a ticket with the owner is asked for the changes tied to it this often
 PLAN_PICKED_UP = "The planning agent has picked this ticket up. It reads and writes a plan; it changes nothing."
 PLAN_PARTS = ("summary", "impact", "rollout", "backout", "checklist", "files", "questions")
@@ -1456,7 +1458,70 @@ class Desk:
             self.say(t, f"The '{rule['name']}' runbook succeeded ({detail}). Waiting for the alert to resolve.")
         else:
             self.say(t, f"The '{rule['name']}' runbook did not fix it: {outcome}, {detail}.")
+        if outcome in ("succeeded", "failed") and rule.get("runbook") != "noop":   # it acted on a host: a change of its own
+            self.post(t, "runbook_change", rule=rule["name"], what=one_line(rule.get("description", ""), 300), host=host, unit=unit,
+                      line=n, outcome=outcome, detail=detail, run=one_line(result.get("id", ""), 40))
         return outcome, detail
+
+    # ---- a runbook that acted is a standard change, recorded once it has run
+
+    def do_runbook_change(self, t, arg):
+        """The owner approved this kind of change beforehand, so it is recorded after the fact: tied
+        to the ticket, closed if the runbook succeeded, in review with line 3 if it failed. The
+        runbook has already run, so nothing waits for this: an outage delays it, and what GLPI
+        refuses beyond the change itself is logged and let go."""
+        category = self.cfg["glpi"].get("runbook_category")
+        if not category:
+            return
+        key = f"runbook_change:{t['id']}:{arg['rule']}:{arg['host']}:{arg['unit']}"
+        gid, worked = self.kv(key), arg["outcome"] == "succeeded"
+        if gid is None:
+            gid = self.glpi.create(self.runbook_change_fields(t, arg, category), "Change")
+            self.set_kv(key, gid)   # made once, whatever becomes of the rest
+            self.count("runbook_changes_total", arg["outcome"])
+        if not worked:   # before its status, which GLPI moves when a change is assigned
+            try:
+                self.glpi.add_member(gid, "Group", self.cfg["glpi"]["groups"]["line3"], "Change")
+            except (Unreachable, HttpError) as error:
+                log(f"change {gid}: line 3 is not on it: {one_line(error)}")
+        self.glpi.patch(gid, {"status": CHANGE_CLOSED if worked else CHANGE_REVIEW}, "Change")
+        self.plan_tie(gid, t["glpi_id"], next(iter(self.cfg["glpi"]["users"].values())))
+        if self.classic.ready():
+            try:
+                self.classic.write(gid, self.runbook_change_plans(t, arg))
+            except (Unreachable, HttpError) as error:
+                log(f"change {gid}: its plan stays in the description, as GLPI's classic API would not take it: {one_line(error)}")
+                self.count("change_plans_unwritten_total")
+
+    def runbook_change_rows(self, t, arg):
+        target = arg["host"] + (f" ({arg['unit']})" if arg["unit"] else "")
+        return {
+            "Reason": f"Line {arg['line']} of the service desk ran the '{arg['rule']}' runbook for ticket {t['glpi_id']}, "
+                      f"“{t['title']}”: {self.cfg['ticket_url'].format(id=t['glpi_id'])}",
+            "Runbook": arg["what"] or arg["rule"],
+            "Target": target,
+            "Outcome": f"{arg['outcome']}: {arg['detail']}" + (f" (action log entry {arg['run']})" if arg["run"] else ""),
+            "Risk": "One runbook from the engine's list, on a target that list names. It restarts or reruns services, "
+                    "or clears caches and old journal; it changes no configuration.",
+            "Rollout": "Run by the runbook engine on lexie through the host's forced command, one runbook at a time, "
+                       "after the start line was written to the action log.",
+            "Backout": "Nothing to put back: a restart, a rerun or a clean-up keeps no state. If the service is worse for it, "
+                       "that shows on the ticket, which goes up a line.",
+            "Checks": "The alert on the ticket resolves within the wait. If it does not, the ticket goes to the next line.",
+        }
+
+    def runbook_change_fields(self, t, arg, category):
+        """With the whole plan in the description, as for a patch window, until the classic API has moved it."""
+        rows = self.runbook_change_rows(t, arg)
+        return {"name": f"Runbook: {arg['rule']} – {rows['Target']}", "category": int(category), "status": CHANGE_TESTING,
+                "content": "".join(f"<p><b>{label}:</b> {esc(value)}</p>" for label, value in rows.items()) + f"<p>Host: {esc(arg['host'])}</p>"}
+
+    def runbook_change_plans(self, t, arg):
+        rows = self.runbook_change_rows(t, arg)
+        row = lambda label: f"<p><b>{label}:</b> {esc(rows[label])}</p>"
+        return {"content": row("Reason") + row("Runbook") + row("Target") + row("Outcome") + f"<p>Host: {esc(arg['host'])}</p>",
+                "impactcontent": f"<p>{esc(rows['Risk'])}</p>", "rolloutplancontent": f"<p>{esc(rows['Rollout'])}</p>",
+                "backoutplancontent": f"<p>{esc(rows['Backout'])}</p>", "checklistcontent": f"<p>{esc(rows['Checks'])}</p>"}
 
     def run_rule(self, t, rule, host, unit, line):
         """Run one rule chosen by the model (line 1) or the responder (line 2) and move the ticket on."""
@@ -2211,6 +2276,8 @@ class Desk:
                [(f'{{line="{k}"}}', counters.get(("ai_cost_usd_total", k), 0)) for k in ("1", "2", "plan")])
         metric("plans_total", "counter", "Runs of the planning agent by outcome.", by("plans_total", "outcome") or [('{outcome="none"}', 0)])
         metric("changes_total", "counter", "Patch windows by outcome.", by("changes_total", "outcome") or [('{outcome="none"}', 0)])
+        metric("runbook_changes_total", "counter", "Standard changes recorded for a runbook that acted, by its outcome.",
+               by("runbook_changes_total", "outcome") or [('{outcome="none"}', 0)])
         metric("change_plans_unwritten_total", "counter", "Changes whose plan stayed in the description, as GLPI's classic API would not take it.",
                [("", counters.get(("change_plans_unwritten_total", ""), 0))])
         metric("change_windows_open", "gauge", "Patch windows open now.",

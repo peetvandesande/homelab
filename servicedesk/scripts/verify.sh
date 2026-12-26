@@ -39,6 +39,9 @@ echo "== service"
 [[ $($R 'systemctl is-active service-desk') == active ]] && pass "service-desk active" || bad "service-desk active" "not active"
 [[ $($R 'stat -c "%U:%G %a" /etc/service-desk/service-desk.env /etc/service-desk/glpi.json' | sort -u) == "root:root 600" ]] \
   && pass "its env file and GLPI login are root-only" || bad "its env file and GLPI login are root-only" "check /etc/service-desk"
+$R "grep -q '\"runbook_category\"' /etc/service-desk/glpi.json" \
+  && pass "the desk knows the category a runbook's change is filed under" \
+  || bad "the desk knows the category a runbook's change is filed under" "no runbook_category in glpi.json: run ci.yml --limit lexie after the glpi role has applied"
 $R 'runuser -u service-desk -- cat /etc/service-desk/glpi.json' >/dev/null 2>&1 \
   && bad "the account cannot read GLPI's login" "it can" || pass "the account cannot read GLPI's login"
 $R 'runuser -u service-desk -- sudo -n true' >/dev/null 2>&1 && bad "service-desk has no sudo" "it has" || pass "service-desk has no sudo"

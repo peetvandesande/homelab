@@ -197,10 +197,11 @@
              | map('combine', {'parent': {'id': glpi_change_parent_id | int}}) | list }}
 
     # Kept apart from glpi_category_ids, which the tickets' categories are read from.
-    - name: Keep the ids of the two the lexie side files changes under
+    - name: Keep the ids of the ones the lexie side files changes under
       ansible.builtin.set_fact:
         glpi_change_patching_id: "{{ glpi_hl_ids[glpi_change_patching] }}"
         glpi_change_pull_id: "{{ glpi_hl_ids[glpi_change_pull] }}"
+        glpi_change_runbook_id: "{{ glpi_hl_ids[glpi_change_runbook] }}"
 
     - name: Make the service level
       ansible.builtin.include_tasks: hl-ensure.yml
@@ -382,6 +383,7 @@
           category_alert: "{{ glpi_alert_id }}"
           change_category: "{{ glpi_change_patching_id }}"
           pull_category: "{{ glpi_change_pull_id }}"
+          runbook_category: "{{ glpi_change_runbook_id }}"
           categories: "{{ glpi_category_ids | dict2items | rejectattr('key', 'equalto', glpi_alert_parent) | items2dict }}"
           slas: "{{ glpi_sla_ids }}"
           request_type: "{{ glpi_request_type_ids[glpi_request_types[0].name] }}"

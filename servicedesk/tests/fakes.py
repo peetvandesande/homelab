@@ -395,7 +395,7 @@ ALERTS = {"systemd unit failed": {"category": "Availability"}, "Host down": {"ca
 CRED = {"url": "", "client_id": "c", "client_secret": "s", "username": "service-desk", "password": "p",
         "groups": {"line1": 1, "line2": 2, "line3": 3}, "users": {"peet": 7}, "agent_user": 8, "category_alert": 9,
         "categories": {"Monitoring": 10, "Availability": 11, "Capacity": 12, "Application": 13, "Network": 14},
-        "change_category": 15,
+        "change_category": 15, "runbook_category": 16,
         "slas": {"Critical": 21, "High": 22, "Medium": 23, "Low": 24}, "request_type": 5}
 
 

@@ -226,9 +226,29 @@ these runs with the plans, `responder-pr` opens at most five pull requests a day
 responder's budget is its own. The request's text is fenced for the model, and what the model
 writes reaches GLPI escaped and a pull request with the lines the programs read taken out.
 
-**Until fork pull requests can be merged on approval**, a pull request the agent opens is not
-checked by CI and `change-merge` asks nobody: the owner reads the diff and pushes the branch
-to origin, as for any fix the responder proposes (`responder/CLAUDE.md`, invariant 9).
+**While carrying over is in shadow** ("Carried over on approval" below), a pull request the agent
+opens is not checked by CI and `change-merge` asks nobody: the owner reads the diff and pushes the
+branch to origin, as for any fix the responder proposes (`responder/CLAUDE.md`, invariant 9).
+
+## Runbooks under changes
+
+Every runbook that acts on a host is a change in GLPI (decided 25 December 2026). The owner
+approved the kind beforehand – the engine's list, each rule on the targets it names – so it is a
+**standard change**, recorded once the runbook has run:
+
+- named `Runbook: <rule> – <host>`, with the unit where there is one, in the category
+  `Standard change > Runbook action` (`runbook_category` in `glpi.json`);
+- its description says which line ran it, for which ticket, what the rule does and how it ended,
+  with the engine's action-log entry; the risk, how it was run, the way back and what to check go
+  in GLPI's own fields ("The plans of a change" below);
+- the owner is its requester and the ticket is on its Tickets tab;
+- **closed** if the runbook succeeded, and **in review with `Line 3 – Owner`** if it failed.
+
+One for each run that acted: a ticket whose two alerts each had a runbook has two. A run the
+engine refused or only recorded in shadow acted on nothing and is no change, and neither is the
+engine's own test (`noop`). The record goes through the ticket's outbox, so it never holds a
+runbook up: GLPI being down delays it, and a change GLPI refuses is tried five times and dropped,
+with the action log still holding the run. Without `runbook_category` nothing is recorded.
 
 ## Patch windows
 
@@ -547,7 +567,8 @@ AI cost by line (the planning agent's as `line="plan"`), `service_desk_plans_tot
 carries requests out), `service_desk_l1_consecutive_failures`,
 the spool size, the last GLPI success and the file's own timestamp. Patch windows add `service_desk_changes_total{outcome}`
 (succeeded, failed, unverified, expired, cancelled), `service_desk_change_windows_open` and
-`service_desk_change_plans_unwritten_total`. `grafana/` alerts on the desk not working (critical)
+`service_desk_change_plans_unwritten_total`; `service_desk_runbook_changes_total{outcome}` counts the
+changes recorded for runbooks. `grafana/` alerts on the desk not working (critical)
 and the model failing (warning); neither goes through the desk.
 
 ## The check-in
@@ -585,6 +606,9 @@ GLPI refuses, a restart, and text that tries to pass as markup or as a pull requ
 itself, an incident that does not, the change handed on or only shown, one that could not be
 handed on, questions answered and the three runs the desk starts, the owner's own assignment, and
 the ticket solved when the pull request's change is closed.
+`RunbookChanges` covers a runbook's change: closed or in review by its outcome, its plan fields and
+its tie to the ticket, one for each target, none for a run that did nothing, GLPI refusing it and
+GLPI down.
 `test_change_merge.py` covers merging on approval, against local servers standing in for GLPI and
 Forgejo: whose approval counts, the pull request naming the change, a diff that changes before and
 after the approval, a rebase, a branch behind main, failed and pending checks, a refused merge, the

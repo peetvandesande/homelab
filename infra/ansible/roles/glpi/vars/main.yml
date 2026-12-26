@@ -218,9 +218,13 @@ glpi_change_patching: Security patching
 # A pull request that is not material is the other standard change: change-merge on lexie files the
 # change it opens for one here, and asks nobody for approval (servicedesk/CLAUDE.md).
 glpi_change_pull: Routine repository change
+# A runbook from the engine's list, run by the service desk for a ticket, is the third: the desk records
+# each run that acted as a change here, once it has run (servicedesk/CLAUDE.md, "Runbooks under changes").
+glpi_change_runbook: Runbook action
 glpi_change_categories:
   - { name: "{{ glpi_change_patching }}", comment: "Pre-approved by the owner on 17 December 2026 under apt/CLAUDE.md, so no approval step" }
   - { name: "{{ glpi_change_pull }}", comment: "Pre-approved by the owner under infra/README.md, Changing main: not material, so no approval step" }
+  - { name: "{{ glpi_change_runbook }}", comment: "Pre-approved by the owner on 25 December 2026: a runbook on the engine's list, run for a ticket and recorded afterwards" }
 # A change, not a ticket or a request: the tickets keep their own categories.
 glpi_change_visibility:
   is_change_visible: true

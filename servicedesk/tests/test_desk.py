@@ -361,6 +361,102 @@ class Line1Rule(Base):
         self.assertNotEqual(self.w.stage(), "l1")
 
 
+class RunbookChanges(Base):
+    """A runbook that acted is a standard change of its own in GLPI, tied to its ticket."""
+
+    def only(self):
+        (change,) = self.g.changes.values()
+        return change
+
+    def test_a_runbook_that_worked_is_a_closed_standard_change(self):
+        self.open_ticket()
+        change = self.only()
+        self.assertEqual(change["name"], "Runbook: restart-failed-unit – moby (nginx.service)")
+        self.assertEqual((change["category"], change["status"]), (16, {"id": 6}))
+        self.assertIn("Line 1 of the service desk ran the 'restart-failed-unit' runbook for ticket 1", change["content"])
+        self.assertIn("https://itsm.example/front/ticket.form.php?id=1", change["content"])
+        self.assertIn("<b>Outcome:</b> succeeded: done (action log entry x)", change["content"])
+        self.assertIn("<b>Runbook:</b> Restart a failed unit.", change["content"])
+        self.assertIn({"type": "User", "id": 7, "role": "requester"}, change["team"])
+        self.assertNotIn({"type": "Group", "id": 3, "role": "assigned"}, change["team"])
+        self.w.run(120)                           # however long it is looked at, it is recorded once
+        self.assertEqual(len(self.g.changes), 1)
+        self.d.write_metrics()
+        with open(self.d.cfg["prom"]) as f:
+            self.assertIn('service_desk_runbook_changes_total{outcome="succeeded"} 1', f.read())
+
+    def test_its_plan_goes_in_glpis_own_fields_and_it_is_on_the_tickets_tab(self):
+        self.d.classic = sd.Classic(dict(self.d.cfg["glpi"], classic_url=self.g.url + "/v1", classic_app_token="app"))
+        self.open_ticket()
+        change = self.only()
+        self.assertEqual(self.g.links, [(change["id"], 1)])
+        self.assertIn("changes no configuration", change["impactcontent"])
+        self.assertIn("forced command", change["rolloutplancontent"])
+        self.assertIn("Nothing to put back", change["backoutplancontent"])
+        self.assertIn("resolves within the wait", change["checklistcontent"])
+        self.assertNotIn("Risk", change["content"])
+        self.assertIn("<b>Outcome:</b> succeeded", change["content"])
+
+    def test_one_that_failed_is_in_review_with_the_owner(self):
+        self.w.engine.outcome = "failed"
+        self.open_ticket()
+        change = self.only()
+        self.assertEqual(change["status"], {"id": 8})
+        self.assertIn("<b>Outcome:</b> failed: done", change["content"])
+        self.assertIn({"type": "Group", "id": 3, "role": "assigned"}, change["team"])
+
+    def test_one_that_did_nothing_is_no_change(self):
+        for outcome in ("refused", "shadow"):
+            with self.subTest(outcome=outcome):
+                self.w.engine.outcome = outcome
+                self.open_ticket(alert(fp=outcome))
+                self.assertEqual(self.g.changes, {})
+        self.w.engine.outcome = "succeeded"
+        self.open_ticket(alert("Runbook engine test", host="lexie", fp="t"))
+        self.assertEqual(len(self.w.engine.runs()), 3)
+        self.assertEqual(self.g.changes, {})
+
+    def test_each_target_on_a_ticket_has_its_own(self):
+        self.open_together(alert(), alert("Root filesystem nearly full", fp="f2"))
+        self.assertEqual(sorted(c["name"] for c in self.g.changes.values()),
+                         ["Runbook: free-disk – moby", "Runbook: restart-failed-unit – moby (nginx.service)"])
+
+    def test_a_runbook_named_by_line_2_says_so(self):
+        self.w.anthropic.say()
+        self.w.responder.reply = dict(self.w.responder.reply, verdict="action-needed", report="Restart it.",
+                                      runbook={"rule": "restart-failed-unit", "host": "moby", "unit": "nginx.service"})
+        self.open_ticket(alert(name="other.service"))
+        self.assertIn("Line 2 of the service desk ran the 'restart-failed-unit' runbook", self.only()["content"])
+
+    def test_glpi_refusing_the_change_does_not_hold_the_ticket(self):
+        self.g.refuse_change = True
+        self.open_ticket()
+        self.assertEqual(self.g.changes, {})
+        self.w.send(alert(status="resolved"))
+        self.w.run(300)
+        self.assertEqual(self.w.stage(), "solved")
+        self.assertEqual(self.g.tickets[1]["status"], {"id": 5})
+
+    def test_glpi_down_delays_the_record_and_not_the_runbook(self):
+        self.w.send(alert())
+        self.w.run(130)
+        self.assertEqual(len(self.g.changes), 1)
+        self.w.glpi.login_status = 400            # the next ticket's run happens with GLPI refusing logins
+        self.w.glpi.expire_tokens()
+        self.w.send(alert("Root filesystem nearly full", fp="f2"))
+        self.w.run(200)
+        self.assertEqual(len(self.g.changes), 1)
+        self.w.glpi.login_status = 200
+        self.w.run(1800)
+        self.assertEqual(sorted(c["name"] for c in self.g.changes.values()),
+                         ["Runbook: free-disk – moby", "Runbook: restart-failed-unit – moby (nginx.service)"])
+
+    def test_without_a_category_nothing_is_recorded(self):
+        del self.d.cfg["glpi"]["runbook_category"]
+        self.open_ticket()
+        self.assertEqual(self.g.changes, {})
+
+
 class Line1AI(Base):
     def test_the_model_runs_an_offered_runbook_with_enums_in_any_case(self):
         self.w.anthropic.say(decision="Run_Runbook", runbook="Restart-Failed-Unit", unit="NGINX.service")
