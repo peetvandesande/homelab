@@ -234,7 +234,7 @@ the ticket in a private note, cut at 20,000 characters, and nothing is handed on
 request. `live` hands it on. Empty, the agent only plans, and only a ticket assigned to it.
 
 **What bounds it.** The desk starts the agent on one ticket at most three times by itself
-(the first run and two answers); after that it has to be assigned. `DESK_PLANS_PER_DAY` counts
+(the first run, then an answer or a refusal each time); after that it has to be assigned. `DESK_PLANS_PER_DAY` counts
 these runs with the plans, `responder-pr` opens at most five pull requests a day, and the
 responder's budget is its own. The request's text is fenced for the model, and what the model
 writes reaches GLPI escaped and a pull request with the lines the programs read taken out.
@@ -242,6 +242,27 @@ writes reaches GLPI escaped and a pull request with the lines the programs read 
 **No check has run on a pull request the agent opens**: it comes from responder-bot's fork. Its
 change asks the owner to approve the diff, and the approval is what has it pushed to origin, checked
 on talos and merged ("Carried over on approval" below), as for any fix the responder proposes.
+
+### Refused with a reason
+
+A refusal is the owner's answer to the agent, so it goes back to it (decided 25 December 2026):
+
+1. **Refuse the approval of the agent's change in GLPI and say why** in the approval's comment.
+   `change-merge` closes the pull request, ends the change as refused and tells the ticket.
+2. **The desk reads the refusal in GLPI itself** when it next looks at the ticket's changes, says on
+   the ticket what was refused and why, and gives the ticket to the agent again.
+3. **The agent amends, and does not start again.** The responder kept the change it wrote, puts it
+   back into the scratch copy and tells the agent the owner refused it; the reason comes with the
+   ticket. What it then writes is a new pull request with a change of its own, to approve or refuse.
+
+A refusal with no comment gives the agent nothing to go on: the ticket is told nothing was changed
+and stays the owner's, as does one refused after the desk's three runs for a ticket. Assigning it
+to the agent by hand still amends. Only a change the agent wrote is taken up again; a pull request a
+person opened is theirs.
+
+**Failed checks do not go back to the agent.** The pull request is closed and the change cancelled
+("Carried over on approval"), and the owner has the ticket: the agent cannot run the checks or read
+the failed run's log, which Forgejo's API does not give out, so another run would be a guess.
 
 ## Runbooks under changes
 
@@ -446,6 +467,11 @@ the forks in `servicedesk_change_merge_forks`, which is responder-bot's alone, a
 4. **If the checks fail**, the pull request is closed, its branch deleted and the change
    cancelled, and its tickets are told. Nothing was merged.
 
+5. **If the owner refuses**, with or without a reason, the fork's pull request is closed with the
+   owner's words in a comment, the change ends as refused, and its tickets are told. Nothing was
+   pushed. What the desk then does with a reason is in "Refused with a reason" above. A refusal that
+   was not asked of the owner by name, or of an approval already spent on an earlier diff, closes nothing.
+
 Never carried over, each said on the change and left for a person to push: a diff that changes
 `.forgejo/` (the workflows decide what the runners run, and where), one too big to read or with
 binary files, a fork that is not on the list, a change written by hand, and whatever a fork's
@@ -495,7 +521,8 @@ and put in review if not, as before.
 The desk asks GLPI every five minutes for the changes tied to each ticket someone raised that is
 with the owner. While any is open nothing happens. Once none is and one is closed, the ticket is
 solved, naming the change, and GLPI closes it a week later unless it is reopened. If every one was
-refused or cancelled the ticket is told so once and stays the owner's. An alert ticket is not asked:
+refused or cancelled the ticket is told so once and stays the owner's, unless the last was the
+agent's and refused with a reason ("Refused with a reason"). An alert ticket is not asked:
 its change may be the fix, but only its resolve proves it (invariant 2).
 
 ### Invariants
@@ -569,8 +596,8 @@ then says on each change what it would merge, opens no change, and merges and re
 `change_merge_merged_total`, `change_merge_refused_total`, `change_merge_approved_waiting`,
 `change_merge_oldest_approved_seconds`, `change_merge_changes_opened_total`,
 `change_merge_plans_unwritten_total`, `change_merge_pulls_without_change`, `change_merge_live`,
-`change_merge_closed_total`, `change_merge_unapplied_total`, `change_merge_promoted_total` and
-`change_merge_dropped_total`, the gauges `change_merge_applying`, `change_merge_waiting_for_person`,
+`change_merge_closed_total`, `change_merge_unapplied_total`, `change_merge_promoted_total`,
+`change_merge_dropped_total` and `change_merge_turned_down_total`, the gauges `change_merge_applying`, `change_merge_waiting_for_person`,
 `change_merge_unapplied` and `change_merge_promotes`, and when GLPI and Forgejo were last
 both read. `change-merge-stuck` in `grafana/` warns when an approved change has waited two hours or neither
 has been read for fifteen minutes, `change-merge-unrecorded` when a pull request has been open for
@@ -645,8 +672,9 @@ GLPI refuses, a restart, and text that tries to pass as markup or as a pull requ
 `Implementing` and `ImplementingInShadow` cover a request carried out: one that finds the agent by
 itself, an incident that does not, the change handed on or only shown, one that could not be
 handed on, questions answered and the three runs the desk starts, the owner's own assignment, what
-the agent cannot make a change of going to line 2 once and from there to an approval, and
-the ticket solved when the pull request's change is closed.
+the agent cannot make a change of going to line 2 once and from there to an approval, a
+change refused with a reason going back to the agent, one refused with none or after three runs
+staying the owner's, and the ticket solved when the pull request's change is closed.
 `Approvals` covers a runbook that waits for the owner: the change and the request, nothing run
 before the answer, one run on approval, a refusal, a failed or refused run, the engine or GLPI away,
 a ticket solved meanwhile, a week unanswered, and a ticket a person raised.
@@ -669,7 +697,7 @@ host or for another commit, a merge that got another commit, a run that proves n
 restart, and text in the log that tries to pass as what is left. And carrying over (`Carrying`,
 `CarryingInShadow`): the owner asked in its own words, nothing pushed before the approval, the
 approved commit carried over and merged on its checks, a push that spends the approval, failed
-checks, the diffs and forks never carried over, a refusal by Forgejo, a run that stopped halfway,
+checks, a refusal with and without a reason, the diffs and forks never carried over, a refusal by Forgejo, a run that stopped halfway,
 and shadow mode. `test_desk.py`'s
 `FollowsItsChanges` covers the desk's side: solved on a closed change, waiting while one is open,
 given back when all were dropped, and an alert ticket left to its resolve.

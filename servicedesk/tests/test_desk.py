@@ -1736,6 +1736,56 @@ class Implementing(Base):
         self.assertTrue(change["content"].startswith("<p>Runbook: restart-core-unit on moby (docker.service).</p>"))
         self.assertEqual((self.w.stage(), self.counter("plans_total", "line2")), ("l3", 1))
 
+    def refuse(self, ticket, number=40, why="<p>Only the OVH ones, please.</p>"):
+        """change-merge's part, as the desk finds it: the pull request's change, refused by the owner."""
+        self.g.changes[number] = {"id": number, "name": "A change", "content": "", "external_id": None, "status": {"id": 13},
+                                  "team": [], "followups": [], "solutions": [], "sla_ttr": None, "category": None, "global_validation": 4,
+                                  "validations": [{"id": 1, "requested_approver_type": "User", "requested_approver_id": 7, "status": 4,
+                                                   "approval_comment": why}]}
+        self.g.links.append((number, ticket))
+        self.w.clock.advance(400)
+        self.w.run(300)
+
+    def test_a_change_refused_with_a_reason_goes_back_to_the_agent(self):
+        number = self.mailed()
+        self.refuse(number)
+        first, second = self.asked()
+        self.assertEqual((first[3]["amend"], second[3]["amend"]), (False, True))    # the second run starts from the refused change
+        self.assertEqual(second[3]["notes"].count("Only the OVH ones, please."), 1)       # the owner's reason reaches the run, once
+        notes = self.w.notes(number)
+        self.assertIn("You refused change 40 (https://itsm.example/front/change.form.php?id=40): “Only the OVH ones, please.”", notes)
+        self.assertIn("So the agent takes this ticket up again, with what you said", notes)
+        self.assertNotIn("Nothing was changed for this ticket", notes)
+        self.assertEqual((self.w.stage(), self.counter("plans_total", "change"), self.d.kv(f"refused:{self.d.one('select id from tickets where glpi_id = ?', number)['id']}")), ("l3", 2, None))
+        self.w.clock.advance(400)
+        self.w.run(300)
+        self.assertEqual(len(self.asked()), 2)                              # once for a refusal
+
+    def test_a_refusal_with_no_reason_stays_with_the_owner(self):
+        number = self.mailed()
+        self.refuse(number, why="")
+        self.assertEqual(len(self.asked()), 1)
+        self.assertIn("Nothing was changed for this ticket: change 40 (", self.w.notes(number))
+
+    def test_after_three_runs_a_refusal_is_the_owners_and_their_assignment_still_amends(self):
+        number = self.mailed()
+        for change in (40, 41, 42):
+            self.refuse(number, change)
+        self.assertEqual(len(self.asked()), 3)                              # the first run and two refusals
+        self.assertIn("Nothing was changed for this ticket", self.w.notes(number))
+        self.g.tickets[number]["team"].append(dict(AGENT))                  # the owner gives it to the agent themselves
+        self.w.clock.advance(70)
+        self.w.run(300)
+        self.assertEqual([a[3]["amend"] for a in self.asked()], [False, True, True, True])
+
+    def test_a_refused_change_the_agent_did_not_write_starts_nothing(self):
+        number = self.g.add("Missing backups should be medium priority", "<p>x</p>", team=[REQUESTER, OWNER])
+        self.w.clock.advance(70)
+        self.w.run(100)
+        self.refuse(number)
+        self.assertEqual(self.asked(), [])
+        self.assertIn("Nothing was changed for this ticket", self.w.notes(number))
+
     def test_a_responder_that_is_away_gives_the_ticket_back(self):
         self.w.responder.change = None
         number = self.mailed()
@@ -1775,6 +1825,15 @@ class ImplementingInShadow(Implementing):
 
     def test_the_ticket_is_solved_when_the_pull_requests_change_is_closed(self):
         pass                                             # no pull request, so no change of its own
+
+    def test_a_change_refused_with_a_reason_goes_back_to_the_agent(self):
+        number = self.mailed()                           # no pull request of its own, so no change of its own to refuse
+        self.refuse(number)
+        self.assertEqual(len(self.asked()), 1)
+        self.assertIn("Nothing was changed for this ticket", self.w.notes(number))
+
+    def test_after_three_runs_a_refusal_is_the_owners_and_their_assignment_still_amends(self):
+        pass
 
 
 class NotImplementing(Base):

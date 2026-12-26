@@ -77,8 +77,9 @@ import urllib.parse
 import urllib.request
 
 EVERY = 60                 # seconds between looks at GLPI
-ACCEPTED = 3               # a validation's status, and a change's global one
+ACCEPTED, REFUSED = 3, 4   # a validation's status, and a change's global one
 CLOSED, REVIEW, TESTING, CANCELLED = 6, 8, 11, 14
+TURNED_DOWN = 13           # the status of a change the owner refused
 OVER = {5, 6, 8, 13, 14}   # applied, closed, in review, refused, cancelled: nothing is merged for these
 ENDED = {6, 13, 14}        # closed, refused, cancelled: a merged change a person ended is followed no further
 APPLY_WAIT = 2 * 3600      # a merge the action log has not shown applied by then is left in review
@@ -710,6 +711,10 @@ class Merger:
                    + (", and I am asking again." if asking else ". Ask for approval again.") if late else "")))
         if self.live and s.get("mine") and not s.get("asked") and not self.standard(p) and (self.promotes or not fork):
             return self.ask(number, s, p, name)
+        if fork and self.live and self.promotes and s.get("mine") and item.get("global_validation") == REFUSED:
+            why = self.refusal(number, s)
+            if why is not None:
+                return self.refused(number, s, repo, pr, name, why)
         counted = self.approvals(item, number, s)
         if not counted:
             return
@@ -797,6 +802,36 @@ class Merger:
             return []
         return [v["id"] for v in listed if v.get("requested_approver_type") == "User"
                 and v.get("requested_approver_id") == self.owner and v.get("id") not in s.get("void", [])]
+
+    def refusal(self, number, s):
+        """What the owner wrote when refusing an approval asked of them by name, '' if they wrote
+        nothing, and None if no such approval is refused. One spent on an earlier diff does not count."""
+        for v in self.validations(number):
+            if v.get("status") == REFUSED and v.get("requested_approver_type") == "User" \
+                    and v.get("requested_approver_id") == self.owner and v.get("id") not in s.get("void", []):
+                return one_line(plain(v.get("approval_comment")), 1000)
+        return None
+
+    def refused(self, number, s, repo, pr, name, why):
+        """The owner refused a pull request from a fork, which is the agent's: it is closed, the change
+        ends as refused, and its tickets are told. The desk reads the refusal in GLPI for itself and,
+        where a reason was given, has the agent write the change again (servicedesk/CLAUDE.md,
+        "Refused with a reason"). A pull request a person opened is theirs to close, and is left."""
+        words = f": “{why}”" if why else ", with no reason given"
+        if "refused:comment" not in s["said"]:
+            try:   # the comment says why it is closed; it is closed without it
+                self.forgejo("POST", f"/repos/{repo}/issues/{pr}/comments",
+                             {"body": f"Refused by {self.owner_name} on change {number}{words}. Closed unmerged: {self.cfg['change_url'].format(id=number)}"})
+            except HttpError as error:
+                log(f"change {number}: could not comment on {name}: {one_line(error)}")
+            s["said"] = (s["said"] + ["refused:comment"])[-40:]
+        self.forgejo("PATCH", f"/repos/{repo}/pulls/{pr}", {"state": "closed"})   # refused by Forgejo, it is tried again on the next look
+        self.note(s, "refused", f"Change {number} was refused by {self.owner_name}{words}. Nothing was merged, and pull request {name} is closed.")
+        self.count("turned_down")
+        s.update(done=True, end=TURNED_DOWN, note=f"{self.owner_name} refused this change{words}. Nothing was pushed or merged, and I have closed "
+                 f"pull request {name}." + (" The service desk passes these words to the agent, which writes the change again while it has runs left for the ticket."
+                                            if why and s.get("tickets") else ""))
+        return self.finish(number, s)
 
     def validations(self, number):
         return [e.get("item") if isinstance(e.get("item"), dict) else e
@@ -1165,6 +1200,7 @@ class Merger:
                  sum(1 for at in self.state["landing"].values() if at.get("state") == "unapplied")),
                 ("promoted_total", "counter", "Pull requests from a fork carried over to the repository on an approved change.", counters.get("promoted", 0)),
                 ("dropped_total", "counter", "Pull requests carried over from a fork and closed because their checks failed.", counters.get("dropped", 0)),
+                ("turned_down_total", "counter", "Pull requests from a fork closed because the owner refused their change.", counters.get("turned_down", 0)),
                 ("promotes", "gauge", "1 when an approved pull request from a fork is carried over, 0 in shadow mode or with no fork named.", int(self.promotes)),
                 ("approved_waiting", "gauge", "Approved changes whose pull request is not merged yet.", len(waiting)),
                 ("oldest_approved_seconds", "gauge", "How long the oldest of those has been approved.", max(waiting, default=0)),

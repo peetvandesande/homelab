@@ -1157,12 +1157,51 @@ class Carrying(Wired):
         self.assertEqual(change["status"], {"id": 8})
         self.assertEqual((len(self.branches()), len(self.asked()), self.merges(131)), (1, 1, []))
 
-    def test_an_approval_that_is_waiting_or_refused_pushes_nothing(self):
+    def test_an_approval_that_is_waiting_pushes_nothing(self):
         self.recorded_and_asked()
         self.run_once()
+        self.assertEqual((self.branches(), self.f.pulls[131]["state"], list(self.f.pulls)), ([], "open", [131]))
+
+    def refuse(self, why="<p>Only the OVH ones.</p>"):
+        self.recorded_and_asked()
+        self.g.changes[41]["validations"][-1]["approval_comment"] = why
         self.g.answer_all(41, status=4)
         self.run_once()
-        self.assertEqual((self.branches(), self.f.pulls[131]["state"], list(self.f.pulls)), ([], "open", [131]))
+
+    def closes(self, number=131):
+        return [c for c in self.f.to("PATCH", f"/api/v1/repos/{REPO}/pulls/{number}") if c[2] == {"state": "closed"}]
+
+    def test_a_refusal_closes_the_forks_pull_request_and_ends_the_change_with_the_owners_words(self):
+        self.refuse()
+        change = self.g.changes[41]
+        self.assertEqual((self.branches(), self.f.pulls[131]["state"], list(self.f.pulls), change["status"]), ([], "closed", [131], {"id": 13}))
+        self.assertIn("peet refused this change: “Only the OVH ones.”. Nothing was pushed or merged, and I have closed pull request peet/homelab#131.", self.g.said(41))
+        self.assertIn("The service desk passes these words to the agent", self.g.said(41))
+        self.assertIn("Change 41 was refused by peet: “Only the OVH ones.”. Nothing was merged, and pull request peet/homelab#131 is closed.", self.g.heard())
+        (comment,) = self.f.to("POST", f"/api/v1/repos/{REPO}/issues/131/comments")
+        self.assertIn("Refused by peet on change 41: “Only the OVH ones.”", comment[2]["body"])
+        self.assertEqual((self.metric("turned_down_total"), self.recorded()), (1, ""))
+        for _ in range(3):
+            self.run_once()
+        self.assertEqual((len(self.closes()), self.metric("turned_down_total"), self.g.heard().count("was refused")), (1, 1, 1))
+
+    def test_a_refusal_with_no_reason_says_so(self):
+        self.refuse(why="")
+        self.assertEqual((self.f.pulls[131]["state"], self.g.changes[41]["status"]), ("closed", {"id": 13}))
+        self.assertIn("peet refused this change, with no reason given.", self.g.said(41))
+        self.assertNotIn("passes these words to the agent", self.g.said(41))
+        self.assertIn("was refused by peet, with no reason given.", self.g.heard())
+
+    def test_a_refusal_by_someone_else_or_of_a_spent_approval_closes_nothing(self):
+        self.recorded_and_asked()
+        self.g.ask(41, who=99, status=4)                  # not the owner's to refuse
+        self.run_once()
+        self.assertEqual((self.f.pulls[131]["state"], self.g.changes[41]["status"]), ("open", {"id": 1}))
+
+    def test_a_comment_forgejo_refuses_does_not_keep_a_refused_pull_request_open(self):
+        self.f.comment_reply = (403, {"message": "token does not have at least one of required scope(s): [write:issue]"})
+        self.refuse()
+        self.assertEqual((self.f.pulls[131]["state"], self.g.changes[41]["status"]), ("closed", {"id": 13}))
 
     def test_a_push_to_the_fork_after_the_approval_spends_it(self):
         self.recorded_and_asked()
@@ -1310,6 +1349,12 @@ class CarryingInShadow(Carrying):
         self.run_once()
         self.assertIn("Shadow mode: approved. I would push commit h1 of pull request peet/homelab#131 to peet/homelab as branch agent/131-fix-backup-severity", self.g.said(41))
         self.assertEqual((self.branches(), self.recorded(), self.f.pulls[131]["state"]), ([], "", "open"))
+
+    def test_a_refusal_closes_the_forks_pull_request_and_ends_the_change_with_the_owners_words(self):
+        self.recorded_and_asked()
+        self.g.ask(41, status=4)                  # asked by hand, and refused: a person closes it, as a person pushes it
+        self.run_once()
+        self.assertEqual((self.f.pulls[131]["state"], self.g.changes[41]["status"]), ("open", {"id": 1}))
 
 
 for _name in [n for n in vars(Carrying) if n.startswith("test_") and n not in vars(CarryingInShadow)]:

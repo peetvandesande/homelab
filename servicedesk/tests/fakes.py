@@ -211,6 +211,8 @@ class FakeGlpi(Server):
             return 200, [{"type": "Followup", "item": {"id": n, "itemtype": "Ticket", "items_id": t["id"], "content": f["content"],
                                                         "is_private": f["is_private"], "user": {"id": f["user_id"], "name": f["user"]}}}
                          for n, f in enumerate(t["followups"], 1)]
+        if tail == "/Timeline/Validation" and method == "GET":
+            return 200, [{"type": "Validation", "item": dict(v)} for v in t.get("validations", [])]
         if tail == "/Timeline/Validation" and method == "POST":   # an approval is asked: GLPI's own verdict becomes "waiting"
             if self.refuse_ask:
                 return 400, {"title": "Bad request"}

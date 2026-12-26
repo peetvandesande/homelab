@@ -70,6 +70,13 @@ behaves. The verdict is `change` only if the copy really differs from main; a ru
 `change` and changed nothing is a `plan` or a `cannot`, and what was written while it only
 asked is dropped.
 
+**A refused change is amended.** The responder keeps the last change it wrote for each ticket in
+`/var/lib/responder/changes/`, for a month. With `"amend": true` – the desk's word that the owner
+refused that change – it puts it back into the scratch copy before Claude starts, and the task shows
+it and says it was refused; the owner's reason is among the ticket's notes. A change that no longer
+applies to main is shown and not applied. Claude cannot write that directory, and what comes of the
+run is a pull request the owner approves like any other.
+
 With `propose` true the patch goes to `responder-pr` with the plan and the ticket's number, and
 the answer says `proposed`. With it false – the desk's shadow mode – the patch comes back in
 the answer as `diff` and goes nowhere else. Its own prompt (`implement-prompt.md`), and limits

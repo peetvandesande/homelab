@@ -66,6 +66,9 @@ CHANGE_OVER = {5, 6, 8, 13, 14}    # applied, closed, in review, refused, cancel
 VALIDATION_ACCEPTED, VALIDATION_REFUSED = 3, 4   # a change's global_validation
 APPROVAL_WAIT = 7 * 86400         # a proposed runbook nobody answers is dropped after this
 CHANGES_EVERY = 300       # a ticket with the owner is asked for the changes tied to it this often
+# A change the agent wrote and the owner refused with a reason is the agent's again.
+AGENT_REFUSED = ("So the agent takes this ticket up again, with what you said: it amends the change it wrote, "
+                 "and what it writes waits for your approval as the first did.")
 PLAN_PICKED_UP = "The planning agent has picked this ticket up. It reads and writes a plan; it changes nothing."
 PLAN_PARTS = ("summary", "impact", "rollout", "backout", "checklist", "files", "questions")
 PLAN_FIELDS = {"impactcontent": "Impact", "rolloutplancontent": "Deployment plan", "backoutplancontent": "Backup plan",
@@ -1293,7 +1296,9 @@ class Desk:
     def follow_changes(self, t):
         """A ticket someone raised follows the changes tied to it. Once none is still open and one is
         closed, the work it asked for was approved, carried out and shown applied, and the ticket is
-        solved naming it. If every one was refused or cancelled the owner is told, once. True if solved.
+        solved naming it. If every one was refused or cancelled the owner is told, once, unless the last
+        was the agent's and refused with a reason: then the agent has the ticket again. True if the
+        ticket is solved or the agent's.
 
         This is the one way the program solves a ticket nobody raised from an alert: on a change a
         person approved, or one of a kind they approved beforehand. An alert ticket is not asked: it
@@ -1324,9 +1329,42 @@ class Desk:
             return True
         told = self.kv(f"changes_ended:{t['id']}", [])
         if sorted(states) != told:
+            fresh = [n for n in sorted(states) if n not in told and states[n] == CHANGE_REFUSED]
+            try:
+                again = bool(fresh) and self.refused(t, fresh[-1], name(fresh[-1:]))
+            except (Unreachable, HttpError) as error:   # asked again at the next look, and nothing said until then
+                log(f"ticket {t['glpi_id']}: the refusal of change {fresh[-1]} could not be read: {one_line(error)}")
+                return False
             self.set_kv(f"changes_ended:{t['id']}", sorted(states))
+            if again:
+                return True
             self.say(t, f"Nothing was changed for this ticket: {name(sorted(states))} was refused or cancelled. It stays open, and is yours.")
         return False
+
+    def refusal(self, number):
+        """What the owner wrote when refusing a change, or '' if they wrote nothing or it was not they
+        who were asked."""
+        owner, words = next(iter(self.cfg["glpi"]["users"].values())), ""
+        for entry in self.glpi.call("GET", self.glpi.ticket_path(number, "/Timeline/Validation", "Change")) or []:
+            v = entry.get("item") if isinstance(entry, dict) and isinstance(entry.get("item"), dict) else entry
+            if isinstance(v, dict) and v.get("status") == VALIDATION_REFUSED and v.get("requested_approver_type") == "User" \
+                    and v.get("requested_approver_id") == owner:
+                words = one_line(plain(v.get("approval_comment")), 1500) or words
+        return words
+
+    def refused(self, t, number, named):
+        """The change the agent wrote for this ticket was refused. With the owner's reason the agent has
+        the ticket again, and that run amends what it wrote; with none there is nothing to go on, and
+        the ticket stays the owner's. True if the agent has it. Bounded as every run the desk starts
+        by itself is: ROUNDS for a ticket."""
+        last = self.one("select outcome from plans where ticket = ? order by id desc limit 1", t["id"])
+        if not self.implement or not last or last["outcome"] != "change":
+            return False
+        why = self.refusal(number)
+        if not why:
+            return False
+        self.set_kv(f"refused:{t['id']}", {"change": number, "why": why})   # the next run amends, whoever starts it
+        return self.to_agent(t, f"You refused {named}: “{why}”\n\n{AGENT_REFUSED}")
 
     # ---- working a line
 
@@ -1973,9 +2011,15 @@ class Desk:
         self.update(t["id"], title=title, text=text)   # as the ticket reads now, not as it did when first seen
         t = self.ticket(t["id"])
         ask = {"ticket": str(t["glpi_id"]), "title": title, "text": text, "notes": notes}
+        # Its last change was refused: the responder starts from that one, and is given the owner's reason
+        # here as well, because the note on the ticket may not have reached GLPI when this run read it.
+        refusal = self.kv(f"refused:{t['id']}")
+        amend = isinstance(refusal, dict)
+        if amend and refusal["why"] not in notes:
+            ask["notes"] = f"{notes}\nThe owner, refusing change {refusal['change']}: {refusal['why']}".strip()
         try:
             if self.implement:
-                answer = self.implementer.call("POST", "/implement", dict(ask, propose=self.implement == "live"))
+                answer = self.implementer.call("POST", "/implement", dict(ask, propose=self.implement == "live", amend=amend))
             else:
                 answer = self.planner.call("POST", "/plan", ask)
         except Unreachable as error:
@@ -1988,6 +2032,7 @@ class Desk:
         def part(key, limit=6000):
             return str(answer.get(key) or "").strip()[:limit]
         if verdict == "change" and self.implement:
+            self.set_kv(f"refused:{t['id']}", None)   # the refused change is answered by this one
             return self.change_written(t, row, answer, part, cost)
         if verdict == "plan" and part("rollout"):
             return self.plan_file(t, row, {key: part(key) for key in PLAN_PARTS}, cost)
