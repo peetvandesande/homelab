@@ -54,4 +54,7 @@ found a fault: the owner decides, and your report is what they decide on.
 End with one final line, exactly one of:
 VERDICT: action-needed   – a person must do something; the first line says what
 VERDICT: no-action       – nothing is wrong, or it has already cleared
+VERDICT: waiting         – only someone outside the lab can clear it (a provider, a carrier, a vendor): nothing
+                           on any host or in the repository would; the first line says who and what is awaited,
+                           and the report whether the owner could hurry it
 VERDICT: unsure          – you could not establish which

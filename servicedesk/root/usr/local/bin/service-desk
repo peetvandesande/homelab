@@ -46,6 +46,10 @@ SETTLE = 120              # seconds a new ticket waits for the rest of a burst, 
 JOIN_WINDOW = 600         # an alert joins the ticket of what it depends on, if that was opened this recently
 BURST = 60                # joins inside this window are one followup
 FOLLOWUP_GAP = 3600       # a still-firing alert adds at most one followup an hour
+OWNER_GAP = 86400         # and one a day once the owner has the ticket: they know, and Grafana repeats every four hours
+# Line 2's verdict when only someone outside the lab can clear an alert: the ticket is the owner's and pending.
+WAITING = ("Nothing in the lab or the repository can clear this. The ticket is solved when the alert resolves. "
+           "You are told once, now; whether to chase it is yours to decide.")
 REOPEN_WINDOW = 86400     # a solved ticket is reopened, not duplicated, for this long
 STALE = 9 * 3600          # Grafana repeats every 4 hours; nine without a repeat is a resolve
 WAIT = 1200               # after a runbook, how long to wait for Grafana's resolve
@@ -752,7 +756,7 @@ class Desk:
             self.q("update alerts set status = 'firing', resolved_at = null, last_followup = ? where id = ?", now, row["id"])
             if t["glpi_id"] or t["stage"] != "settling":
                 self.say(t, f"{alert['title']} is firing again.")
-        elif now - (row["last_followup"] or row["first_seen"]) >= FOLLOWUP_GAP and t["stage"] != "settling":
+        elif now - (row["last_followup"] or row["first_seen"]) >= (OWNER_GAP if t["stage"] == "l3" else FOLLOWUP_GAP) and t["stage"] != "settling":
             self.q("update alerts set last_followup = ? where id = ?", now, row["id"])
             self.say(t, f"{alert['title']} is still firing.")
 
@@ -1203,10 +1207,15 @@ class Desk:
         for kind, ident in sorted((ai - want) & team):
             self.glpi.remove_member(number, kind, ident)
 
+    def do_pending(self, t, arg):
+        self.glpi.patch(t["glpi_id"], {"status": 4})
+
     def do_l3_resolved(self, t, arg):
-        """The alert cleared while the owner has it: say so, and solve unless they are working on it."""
+        """The alert cleared while the owner has it: say so, and solve unless they are working on it.
+        Pending is the owner's sign of that, unless the desk set it because the ticket waits on a third party."""
         got = self.glpi.get(t["glpi_id"])
-        pending = (got.get("status") or {}).get("id") == 4
+        waiting = bool(self.kv(f"waiting:{t['id']}"))
+        pending = (got.get("status") or {}).get("id") == 4 and not waiting
         written = self.glpi.written_by_others(t["glpi_id"])
         if pending or written:
             return self.do_followup(t, {"text": "The alert has resolved. I have left the ticket open because you are working on it."})
@@ -1214,6 +1223,8 @@ class Desk:
         self.glpi.solve(t["glpi_id"], esc("The alert resolved while the ticket was waiting for the owner."))
         self.update(t["id"], stage="solved", solved_at=self.clock(), solved_line=3, solution="resolved at line 3")
         self.count("tickets_solved_total", "3|resolved")
+        if waiting:
+            self.set_kv(f"waiting:{t['id']}", None)
         self.recurred(t)
 
     # ---- problems: an alert that keeps coming back
@@ -1954,6 +1965,8 @@ class Desk:
         self.update(t["id"], ai_done=1, finding=report[:3000])
         self.say(t, f"Investigation (verdict: {verdict}):\n{report[:3000]}", private=True)
         self.history_add(t, f"Line 2 investigated: {verdict}")
+        if self.kv(f"waiting:{t['id']}"):
+            self.set_kv(f"waiting:{t['id']}", None)   # a new finding replaces the old one
         t = self.ticket(t["id"])
         wanted = answer.get("runbook")
         if isinstance(wanted, dict) and not t["weekly"]:
@@ -1964,7 +1977,22 @@ class Desk:
             return self.solve(t, f"Line 2 found nothing to do: {report[:500]}", "finding", 2)
         if verdict == "no-action" and t["kind"] == "alert" and self.all_resolved(t):
             return self.solve(t, f"Line 2 found nothing to do: {report[:500]}", "finding", 2)
+        if verdict == "waiting" and t["kind"] == "alert" and not t["weekly"] and not self.all_resolved(t):
+            return self.wait_on(t, report)
         self.up(t, 3, "Line 2 has finished investigating.", "findings")
+
+    def wait_on(self, t, report):
+        """Only someone outside the lab can clear this alert: a provider, a carrier, a vendor. The
+        ticket is the owner's, as on line 3, and pending in GLPI with the finding; the owner hears
+        once, and its resolve solves it like any other. Only an alert ticket: nothing else resolves."""
+        self.history_add(t, "Line 2 found that it waits on someone outside the lab.")
+        self.set_kv(f"waiting:{t['id']}", True)
+        self.update(t["id"], stage="l3", line=3, busy=0, resolved_queued=0)
+        self.post(t, "set_line", line=3)
+        self.say(t, f"This ticket waits on someone outside the lab, so it is pending.\n{report[:1500]}\n\n{WAITING}")
+        self.post(t, "pending")   # after the owner is assigned, which GLPI answers with a status of its own
+        self.post(t, "push", title=f"⏳ {t['title']}", reason="waiting")
+        self.count("escalations_total", "waiting")
 
     def line2_run(self, t, wanted, rules, report):
         rule = next((r for r in rules if r["name"] == wanted.get("rule")), None)

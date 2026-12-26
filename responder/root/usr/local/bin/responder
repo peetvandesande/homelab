@@ -9,8 +9,8 @@ inside the cooldown, is queued; one worker runs `claude -p` on them in turn,
 read-only, and the result is written to REPORTS and sent to Home Assistant's
 existing Grafana webhook, so it reaches the phone without any change on the HA
 side. The report ends with a VERDICT line that picks the push: action-needed is
-a warning titled with a wrench, unsure a plain warning, no-action a silent
-"resolved" one. A failed investigation is itself pushed as a warning.
+a warning titled with a wrench, unsure and waiting plain warnings, no-action a
+silent "resolved" one. A failed investigation is itself pushed as a warning.
 
 Claude reads the repository from a copy of the public GitHub mirror (MIRROR),
 refreshed before each run. An action-needed report that ends in a diff is left
@@ -75,7 +75,7 @@ PROPOSALS = "/var/spool/responder-pr"
 # account and the textfile directory is root's.
 STATE_METRICS = f"{HOME}/metrics.json"
 PROM = os.environ.get("RESPONDER_PROM", "/var/lib/responder-metrics/responder.prom")
-VERDICTS = ("action-needed", "no-action", "unsure", "failed")
+VERDICTS = ("action-needed", "no-action", "unsure", "waiting", "failed")
 # A plan ends in a verdict of its own; these are counted beside the investigations'.
 PLAN_VERDICTS = ("plan", "questions", "cannot")
 # The sections of a plan, by the heading the prompt asks for.
@@ -83,7 +83,7 @@ PLAN_SECTIONS = {"summary": "summary", "impact": "impact", "deployment plan": "r
                  "checklist": "checklist", "files": "files", "open questions": "questions"}
 DIFF = re.compile(r"^```diff[ \t]*\n.*?^```[ \t]*$", re.S | re.M)
 
-VERDICT = re.compile(r"^\s*VERDICT:\s*(action-needed|no-action|unsure)\s*$", re.I | re.M)
+VERDICT = re.compile(r"^\s*VERDICT:\s*(action-needed|no-action|unsure|waiting)\s*$", re.I | re.M)
 PLAN_VERDICT = re.compile(r"^\s*VERDICT:\s*(plan|questions|cannot)\b.*$", re.I | re.M)
 IMPLEMENT_VERDICT = re.compile(r"^\s*VERDICT:\s*(change|plan|questions|cannot)\b.*$", re.I | re.M)
 HEADING = re.compile(r"^#{1,6}[ \t]*(.+?)[ \t]*:?[ \t]*$")
@@ -750,6 +750,8 @@ def worker():
                 push(f"🔧 Responder: {name}", text)
             elif verdict == "no-action":
                 push(f"Responder: {name} – no action", text, status="resolved")
+            elif verdict == "waiting":
+                push(f"⏳ Responder: {name} – waiting on a third party", text)
             else:
                 push(f"Responder: {name} (unsure)", text)
         except Exception as e:  # one bad alert must not stop the worker

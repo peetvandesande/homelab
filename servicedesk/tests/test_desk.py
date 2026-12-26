@@ -40,7 +40,7 @@ class Base(unittest.TestCase):
 
 
 class Grouping(Base):
-    def test_a_same_fingerprint_adds_one_followup_an_hour_at_most(self):
+    def test_a_same_fingerprint_adds_one_followup_a_day_once_the_owner_has_it(self):
         self.w.anthropic.say()
         self.open_ticket(alert(name="x.service"))
         before = len(self.g.tickets[1]["followups"])
@@ -51,10 +51,15 @@ class Grouping(Base):
         self.w.run()
         self.assertEqual(len(self.g.tickets), 1)
         self.assertEqual(len(self.g.tickets[1]["followups"]), before)   # noted, not repeated
+        self.assertEqual(self.w.stage(), "l3")
         self.w.clock.advance(3600)
         self.w.send(alert(name="x.service"))
         self.w.run()
-        self.assertIn("still firing", self.w.notes())
+        self.assertNotIn("still firing", self.w.notes())                 # the owner has it, and knows
+        self.w.clock.advance(23 * HOUR)
+        self.w.send(alert(name="x.service"))
+        self.w.run()
+        self.assertEqual(self.w.notes().count("still firing"), 1)
 
     def test_b_solved_in_the_last_day_is_reopened_one_line_higher(self):
         self.w.anthropic.say(decision="run_runbook", runbook="restart-failed-unit", unit="nginx.service")
@@ -598,6 +603,63 @@ class Line2AndThree(Base):
         self.open_ticket(alert(name="other.service"))
         self.assertEqual(self.w.engine.runs(), [])
         self.assertEqual(self.w.stage(), "l3")
+
+    def waits(self, **what):
+        self.w.anthropic.say()
+        self.w.responder.reply = dict(self.w.responder.reply, verdict="waiting", report="OVH has to make ruby's backup.\n- The newest is 40 hours old.")
+        self.open_ticket(alert(name="other.service", **what))
+
+    def test_a_ticket_that_waits_on_a_third_party_is_the_owners_and_pending(self):
+        self.waits()
+        self.assertEqual((self.w.stage(), self.g.tickets[1]["status"]), ("l3", {"id": 4}))
+        self.assertEqual({(m["type"], m["id"]) for m in self.g.tickets[1]["team"]}, {("Group", 3), ("User", 7)})
+        notes = self.w.notes(private=False)
+        self.assertIn("This ticket waits on someone outside the lab, so it is pending.<br>OVH has to make ruby's backup.", notes)
+        self.assertIn("The ticket is solved when the alert resolves.", notes)
+        self.assertNotIn("This ticket needs you.", notes)
+        (push,) = self.w.home.to("/hook")
+        self.assertEqual(push[3]["alerts"][0]["labels"]["alertname"], "⏳ systemd unit failed – moby (other.service)")
+        self.assertEqual(self.d.one("select value from counters where name = 'escalations_total' and label = 'waiting'")["value"], 1)
+
+    def test_its_resolve_solves_it_though_it_is_pending(self):
+        self.waits()
+        self.w.send(alert(name="other.service", status="resolved"))
+        self.w.run()
+        self.assertEqual((self.w.stage(), self.g.tickets[1]["status"]["id"]), ("solved", 5))
+        self.assertIsNone(self.d.kv("waiting:1"))
+
+    def test_the_owners_word_on_a_waiting_ticket_still_keeps_it_open(self):
+        self.waits()
+        self.g.write(self.g.tickets[1], "I have asked OVH.", user="peet")
+        self.w.send(alert(name="other.service", status="resolved"))
+        self.w.run()
+        self.assertEqual(self.g.tickets[1]["status"]["id"], 4)
+        self.assertIn("left the ticket open", self.w.notes())
+
+    def test_a_ticket_a_person_raised_does_not_wait_on_a_resolve(self):
+        self.d.tick()
+        self.w.anthropic.say(category="Application", summary="A question.", kind="incident")
+        self.w.responder.reply = dict(self.w.responder.reply, verdict="waiting", report="The vendor has to answer.")
+        number = self.g.add("The printer is offline", "<p>It says so.</p>", team=[{"type": "User", "id": 7, "role": "requester"}])
+        self.w.clock.advance(70)
+        self.w.run(300)
+        self.assertEqual(self.w.stage(), "l3")
+        self.assertNotEqual(self.g.tickets[number]["status"]["id"], 4)
+        self.assertIn("This ticket needs you.", self.w.notes(number))
+
+    def test_the_owner_hears_still_firing_once_a_day(self):
+        self.waits()
+        before = self.w.notes().count("still firing")
+        for _ in range(5):                               # Grafana repeats every four hours
+            self.w.clock.advance(4 * HOUR)
+            self.w.send(alert(name="other.service"))
+            self.w.run()
+        self.assertEqual(self.w.notes().count("still firing") - before, 0)
+        self.w.clock.advance(4 * HOUR)
+        self.w.send(alert(name="other.service"))
+        self.w.run()
+        self.assertEqual(self.w.notes().count("still firing") - before, 1)
+        self.assertEqual(self.g.tickets[1]["status"]["id"], 4)
 
     def test_no_action_at_line_2_solves_only_a_resolved_alert(self):
         self.w.anthropic.say()

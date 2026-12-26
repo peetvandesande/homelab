@@ -139,8 +139,10 @@ the owner has approved it. `servicedesk/CLAUDE.md`, "Carrying a request out".
    automation knows only firing and resolved, so: `action-needed` is a
    warning titled 🔧 (a *warning*, not critical, until the verdicts have proved
    reliable – a wrong one at critical wakes you), `unsure` a plain warning,
-   and `no-action` is sent as *resolved*, which that automation delivers
-   silently. A missing verdict counts as `unsure`. A run that fails or times
+   `waiting` one titled ⏳, and `no-action` is sent as *resolved*, which that
+   automation delivers silently. `waiting` says that only someone outside the
+   lab can clear the alert – a provider, a carrier, a vendor – and the desk then
+   keeps the ticket pending (`servicedesk/CLAUDE.md`, "Waiting on a third party"). A missing verdict counts as `unsure`. A run that fails or times
    out pushes "could not investigate" rather than staying silent. The push
    cannot link to the report – the tap-through URL is fixed in the HA
    automation – so the message ends with the report's file name; read it with

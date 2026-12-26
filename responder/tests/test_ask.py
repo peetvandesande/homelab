@@ -179,6 +179,13 @@ class Http(unittest.TestCase):
         self.assertEqual((status, body["verdict"], body["runbook"]), (200, "no-action", None))
         self.assertEqual(self.pushes, [])
 
+    def test_waiting_is_a_verdict_of_its_own(self):
+        responder.investigate = lambda alert, task=None: responder.Result("OVH has to make the backup.\nVERDICT: waiting", [], 0.01)
+        status, body = self.post(ASK)
+        self.assertEqual((status, body["verdict"], body["report"], body["proposed"]), (200, "waiting", "OVH has to make the backup.", False))
+        self.assertIn("waiting", responder.VERDICTS)
+        self.assertIn("VERDICT: waiting ", (SCRIPT.parents[3] / "etc/responder/prompt.md").read_text())
+
     def test_needs_the_token_and_a_well_formed_body(self):
         self.assertEqual(self.post(ASK, token="wrong")[0], 401)
         self.assertEqual(self.post({"ticket": 1})[0], 400)

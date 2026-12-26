@@ -25,7 +25,8 @@ TLS off the lab certificate and `Authorization: Bearer <DESK_TOKEN>` for both:
 
 Each firing alert goes through these in order:
 
-1. its fingerprint is on an open ticket: at most one followup an hour, otherwise noted;
+1. its fingerprint is on an open ticket: at most one followup an hour, and one a day once the
+   owner has it, otherwise noted;
 2. it was solved in the last 24 hours: reopen that ticket and start it **one line higher**
    than where it was solved;
 3. its service or host depends (`depends_on`, `hosts`, `runs_on` in `glpi/services.json`,
@@ -97,6 +98,17 @@ AI's notes are private.
 
 An unreachable engine or responder moves the ticket up a line with a note. A runbook runs
 once per ticket.
+
+**Waiting on a third party.** Line 2's verdict can be `waiting`: only someone outside the lab can
+clear the alert – OVH's missing backups were tickets 16 and 18. The ticket is then the owner's as on
+line 3, but **pending** in GLPI, with the finding and one push titled `⏳ <ticket title>`, and it is
+solved by its resolve like any other, pending or not. What the owner writes on it still keeps it
+open (invariant 2). Only an alert ticket waits: one a person raised resolves by nothing, so there the
+verdict is an ordinary finding.
+
+**"Still firing" once a day.** Grafana repeats a firing alert every four hours, and each repeat was a
+followup: ticket 16 got nine in a day and a half. Once the owner has the ticket it is one a day; on
+lines 1 and 2 it stays at most one an hour.
 
 ## Invariants
 
@@ -713,7 +725,7 @@ empty `DESK_PROBLEMS_MODE`. Each needs `ci.yml` or an edit and a restart by a pe
 
 `python3 -m unittest discover -s servicedesk/tests` (in CI): the grouping rules (one ticket
 for each alert, dependants joining and folding in), the settle,
-reopening, every path through the lines, enum casing, a refusal and a 429, no daily limit unless one is set, proof
+reopening, every path through the lines, a ticket that waits on a third party, enum casing, a refusal and a 429, no daily limit unless one is set, proof
 of resolve, injection, HTML escaping, GLPI down then up, a restart in mid-ticket, hand-opened
 tickets and the owner's reassignments, against local servers standing in for GLPI, the engine,
 the responder, Anthropic and Home Assistant, with a clock the tests move.
