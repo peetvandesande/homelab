@@ -35,7 +35,8 @@ servicedesk_change_merge_repos:
 servicedesk_change_merge_loki: https://loki.home:3100
 # The forks whose pull requests change-merge carries over to the repository once the owner has approved
 # their diff: the approved commit is pushed as a branch, so the checks run on talos, and merged when
-# they pass. The responder's fork alone. `shadow` makes it say what it would carry over, and ask nobody.
+# they pass. The responder's fork alone. `shadow` makes it say what it would carry over, and ask nobody:
+# that is how to switch it off.
 servicedesk_change_merge_forks:
   - responder-bot/homelab
-servicedesk_change_merge_promote: shadow
+servicedesk_change_merge_promote: live

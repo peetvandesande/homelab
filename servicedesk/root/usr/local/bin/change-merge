@@ -953,9 +953,12 @@ class Merger:
             self.save()
         if not m.get("closed"):
             link = self.cfg["change_url"].format(id=number)
-            try:
+            try:   # the comment says why it is closed; it is closed without it
                 self.forgejo("POST", f"/repos/{repo}/issues/{m['from']}/comments",
                              {"body": f"Carried over as #{m['to']} on {self.owner_name}'s approval of change {number}: {link}"})
+            except HttpError as error:
+                log(f"change {number}: could not comment on {old}: {one_line(error)}")
+            try:
                 self.forgejo("PATCH", f"/repos/{repo}/pulls/{m['from']}", {"state": "closed"})
             except HttpError as error:
                 log(f"change {number}: could not close {old}: {one_line(error)}")

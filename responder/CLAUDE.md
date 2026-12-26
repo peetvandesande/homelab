@@ -164,8 +164,8 @@ the owner has approved it. `servicedesk/CLAUDE.md`, "Carrying a request out".
    (`git fetch <fork> <branch> && git push origin FETCH_HEAD:refs/heads/<branch>`),
    which is what runs it on talos. `change-merge` can make that push on the
    owner's approval of the pull request's change in GLPI, and then merge it once
-   it passes (`servicedesk/CLAUDE.md`, "Carried over on approval"); that ships
-   in shadow, and until it is live the push stays a person's. Until task 22's
+   it passes (`servicedesk/CLAUDE.md`, "Carried over on approval"), so the push
+   by hand is only for when that is switched off. Until task 22's
    required review exists, merging stays by hand. Claude reads the repo from a shallow copy of the
    public GitHub mirror in `/var/lib/responder/repo`, refreshed before each run.
 

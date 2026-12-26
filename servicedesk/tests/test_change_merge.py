@@ -208,6 +208,7 @@ class Forgejo(Web):
         self.merged_as = None      # the commit a merge makes on main, when a rebase gave it another than the head
         self.later = set()         # commits whose history has every merge: a checkout as main is now
         self.branches, self.branch_reply = {}, None   # branches made here by name; a (status, body) to refuse one with
+        self.comment_reply = None                      # a (status, body) to refuse a comment with
 
     def add(self, number=131, body="Change: https://itsm.example/front/change.form.php?id=4", head="h1", checks="success", head_ref="branch", **more):
         self.pulls[number] = dict({"number": number, "title": "glpi-agent: 1.22", "body": body, "state": "open", "merged": False,
@@ -253,7 +254,7 @@ class Forgejo(Web):
             return 200, {"state": self.checks.get(status.group(1), "pending")}
         comment = re.fullmatch(rf"/repos/{REPO}/issues/(\d+)/comments", path)
         if comment:
-            return 201, {"id": 1}
+            return self.comment_reply or (201, {"id": 1})
         compare = re.fullmatch(rf"/repos/{REPO}/compare/(\w+)\.\.\.(\w+)", path)
         if compare:   # what the second has that the first lacks
             if compare.group(1) == "unknown":
@@ -1279,6 +1280,14 @@ class Carrying(Wired):
         self.run_once()
         self.assertEqual((len(self.merges()), len(self.branches()), list(self.f.pulls)), (1, 1, [131, 132]))
         self.assertEqual(self.recorded().count("start --action=promote:pull-request"), 1)
+
+    def test_a_comment_forgejo_refuses_does_not_leave_the_forks_open(self):
+        self.recorded_and_asked()
+        self.g.answer_all(41)
+        self.f.comment_reply = (403, {"message": "token does not have at least one of required scope(s): [write:issue]"})
+        self.run_once()
+        self.assertEqual((self.f.pulls[131]["state"], self.f.pulls[132]["state"]), ("closed", "open"))
+        self.assertNotIn("could not close", self.g.said(41))
 
     def test_nothing_is_pushed_unless_the_action_log_can_be_written(self):
         self.recorded_and_asked()

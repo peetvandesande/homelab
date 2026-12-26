@@ -226,9 +226,9 @@ these runs with the plans, `responder-pr` opens at most five pull requests a day
 responder's budget is its own. The request's text is fenced for the model, and what the model
 writes reaches GLPI escaped and a pull request with the lines the programs read taken out.
 
-**While carrying over is in shadow** ("Carried over on approval" below), a pull request the agent
-opens is not checked by CI and `change-merge` asks nobody: the owner reads the diff and pushes the
-branch to origin, as for any fix the responder proposes (`responder/CLAUDE.md`, invariant 9).
+**No check has run on a pull request the agent opens**: it comes from responder-bot's fork. Its
+change asks the owner to approve the diff, and the approval is what has it pushed to origin, checked
+on talos and merged ("Carried over on approval" below), as for any fix the responder proposes.
 
 ## Runbooks under changes
 
@@ -412,11 +412,11 @@ Never carried over, each said on the change and left for a person to push: a dif
 binary files, a fork that is not on the list, a change written by hand, and whatever a fork's
 description says about being a standard change.
 
-**`servicedesk_change_merge_promote: shadow`** is how it ships: the change says what would be asked
-and carried over, nobody is asked, and a person pushes the branch as before. `live` turns it on.
-One thing is not proven until then: that this Forgejo makes a branch from a commit it knows only
-through a fork's pull request. The first live approval shows it, and a refusal is said on the
-change with nothing pushed.
+**`servicedesk_change_merge_promote: shadow`** switches it off: the change says what would be asked
+and carried over, nobody is asked, and a person pushes the branch as they did before. It shipped
+that way and is `live` now. The calls were tried on 26 December 2026 against a throwaway repository
+with a real fork: a branch made from the commit of a fork's pull request, a pull request for it
+with the same diff, the fork's closed, and the branch deleted again.
 
 ### Closing on evidence
 
