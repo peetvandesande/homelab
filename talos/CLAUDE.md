@@ -15,7 +15,7 @@ checks, so a person can run them without the runner.
 
 1. Reservation, `pct create`, then `ca/scripts/enrol.sh 192.168.8.59 talos`.
 2. `ansible-playbook ci.yml --limit talos` from `infra/ansible`, then `fleet.yml`
-   limited to it, and `responder/scripts/hosts.sh`.
+   limited to it.
 3. A rebuilt `talos` has new keys. A person adds the new
    `/var/lib/forgejo-runner/.ssh/github.pub` to the GitHub repository as a deploy key
    with write access and removes the old one, copies `.ssh/pistis-mint.pub` over

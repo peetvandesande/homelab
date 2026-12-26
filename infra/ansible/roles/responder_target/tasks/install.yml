@@ -1,0 +1,47 @@
+---
+- name: See whether the account is there
+  ansible.builtin.getent:
+    database: passwd
+    key: responder
+    fail_key: false
+
+# A new account gets a fixed uid well clear of 1000: on moby, old stack files and n8n's
+# container processes run as 1000, and the first account created would inherit them. An
+# account that is there keeps the uid it has; on lexie it is the responder's own service account.
+- name: Create the account
+  ansible.builtin.user:
+    name: responder
+    uid: 1500
+    create_home: true
+    shell: /bin/bash
+    comment: alert responder
+  when: (getent_passwd.responder | default(none)) is none
+
+- name: Let it read the journal and the logs, with no password
+  ansible.builtin.user:
+    name: responder
+    groups: [systemd-journal, adm]
+    append: true
+    password_lock: true
+
+# The account's real home, not an assumed one: on lexie it is /var/lib/responder.
+- name: Read where its home is
+  ansible.builtin.getent:
+    database: passwd
+    key: responder
+
+- name: Make its key directory
+  ansible.builtin.file:
+    path: "{{ getent_passwd.responder[4] }}/.ssh"
+    state: directory
+    owner: responder
+    group: responder
+    mode: "0700"
+
+- name: Authorise the responder's key, from lexie only
+  ansible.builtin.copy:
+    content: "from=\"{{ responder_target_from }}\" {{ lookup('ansible.builtin.file', responder_target_pub) | trim }}\n"
+    dest: "{{ getent_passwd.responder[4] }}/.ssh/authorized_keys"
+    owner: responder
+    group: responder
+    mode: "0600"

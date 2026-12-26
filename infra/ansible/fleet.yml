@@ -24,6 +24,9 @@
     # runbooks/root/etc/runbook/rules.toml names this host.
     - role: runbook_target
       tags: runbook_target
+    # Lets the alert responder on lexie read this host's logs and unit states, and nothing more.
+    - role: responder_target
+      tags: responder_target
 
 # Last, on each host that got this far: change-merge closes a merged change in GLPI on
 # this entry, where the runner could not apply the merge itself.

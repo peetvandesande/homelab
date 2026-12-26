@@ -1,0 +1,12 @@
+---
+# Gives the alert responder on lexie an unprivileged way into this host: a `responder` account
+# in the journal and adm groups, with lexie's key, accepted from lexie only. It can read logs
+# and run systemctl status; it cannot write anything or become root.
+- name: Say why nothing is installed until the responder's key is in the repository
+  ansible.builtin.debug:
+    msg: "responder/responder.pub does not exist yet, so the responder cannot log in here: skipped"
+  when: responder_target_pub_found | length == 0
+
+- name: Let the responder in
+  ansible.builtin.include_tasks: install.yml
+  when: responder_target_pub_found | length > 0

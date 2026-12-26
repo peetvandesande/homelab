@@ -41,6 +41,22 @@
     group: responder
     mode: "0600"
 
+# Every fleet host by the name `lab ssh` uses and by its address, from the keys pinned in
+# infra/ansible/known_hosts. The service cannot write this file and an unknown key is a refusal,
+# so a host is reachable from the day it is in the fleet, and by the key a person pinned.
+- name: Pin the hosts lab may reach
+  ansible.builtin.copy:
+    content: |
+      {% for h in groups['fleet'] | sort %}
+      {% for line in responder_pinned if line.split()[0] == hostvars[h].ansible_host %}
+      {{ h }}.home,{{ hostvars[h].ansible_host }} {{ line.split()[1:] | join(' ') }}
+      {% endfor %}
+      {% endfor %}
+    dest: /var/lib/responder/.ssh/known_hosts
+    owner: responder
+    group: responder
+    mode: "0600"
+
 - name: Create the settings directory
   ansible.builtin.file:
     path: /etc/responder

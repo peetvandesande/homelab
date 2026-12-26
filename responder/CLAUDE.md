@@ -8,8 +8,8 @@ called until December 2026 and which pushes to the phone instead, still works bu
 nothing uses it.
 
 `root/` mirrors lexie's filesystem. `infra/ansible/ci.yml` pushes it,
-`scripts/hosts.sh` creates the matching unprivileged account on the fleet, and
-`scripts/verify.sh` checks it. `homelab-private/responder/secrets.env` holds
+`fleet.yml`'s `responder_target` role creates the matching unprivileged account on every
+fleet host, and `scripts/verify.sh` checks it. `homelab-private/responder/secrets.env` holds
 `HA_WEBHOOK_ID` and the generated `RESPONDER_TOKEN`; `infra/ansible/monitoring.yml`
 reads the token from there.
 
@@ -20,8 +20,10 @@ reads the token from there.
    `infra/scripts/vault.py import servicedesk/L2_API_KEY`. Then
    `infra/ansible/ci.yml`, which writes it to `/etc/responder/api.env`. There is
    no login to do.
-2. `scripts/hosts.sh` to let it SSH to the fleet (journal and adm groups, key
-   accepted from lexie only).
+2. Put lexie's `/var/lib/responder/.ssh/id_ed25519.pub` in `responder/responder.pub`, and
+   `fleet.yml` lets it SSH to the fleet (journal and adm groups, key accepted from lexie
+   only). Until 26 December 2026 a script run by hand did that, so the hosts added after
+   its last run – metis, forgejo and glpi – had no account and could not be looked at.
 3. `infra/ansible/monitoring.yml` to add the `responder` contact point. Do this
    last: it rewrites the live notification policy.
 4. `scripts/verify.sh`.
@@ -118,9 +120,10 @@ the owner has approved it. `servicedesk/CLAUDE.md`, "Carrying a request out".
    entry carries `from="192.168.8.24"`, so the responder's `~/.ssh/config`
    pins `AddressFamily inet` – a name that resolved to a ULA would otherwise
    be refused. Lexie's own entry also allows `127.0.0.1`, because its own name
-   resolves to loopback. Host keys are scanned into `known_hosts` by
-   `hosts.sh` (non-interactive ssh cannot prompt); rerun it after rebuilding a
-   host. All of this was found by the first live report, which said it could
+   resolves to loopback. `known_hosts` is written by the `responder` role from the keys
+   pinned in `infra/ansible/known_hosts`, by name and by address (non-interactive ssh
+   cannot prompt, and the service cannot write the file); a rebuilt host is reachable
+   again once its new key is pinned there and `ci.yml` has run. All of this was found by the first live report, which said it could
    not reach lexie.
 
 8. **The report ends in a verdict, and the verdict picks the push.** Home Assistant's

@@ -41,6 +41,12 @@ $R 'runuser -u responder -- lab ssh -oProxyCommand=id prometheus uptime' >/dev/n
   && bad "lab refuses an option as a host" "it ran" || pass "lab refuses an option as a host"
 $R 'runuser -u responder -- lab prom up' 2>&1 | grep -q '^up{' \
   && pass "lab reaches Prometheus over verified TLS" || bad "lab reaches Prometheus" "no result"
+# Every host on lab's list: an account there that takes lexie's key, and a pinned host key here.
+for h in $($R 'cat /etc/responder/hosts' </dev/null); do
+  [[ $h == hermes ]] && continue   # off unless a lab is running
+  $R "runuser -u responder -- lab ssh $h true" </dev/null >/dev/null 2>&1 \
+    && pass "the responder can look at $h" || bad "the responder can look at $h" "no account there (fleet.yml for it), or no pinned key here (ci.yml)"
+done
 $R 'grep -q "^responder_consecutive_failures " /var/lib/node_exporter/textfile/responder.prom' \
   && pass "responder metrics are published" || bad "responder metrics are published" "no responder.prom"
 

@@ -1,0 +1,7 @@
+---
+# The responder's public key, the half of the pair ci.yml generates on lexie that may be shown.
+responder_target_pub: "{{ role_path }}/../../../../responder/responder.pub"
+responder_target_pub_found: "{{ lookup('ansible.builtin.fileglob', responder_target_pub) }}"
+# The key is accepted from lexie alone. Lexie's own name resolves to loopback there, so when
+# the responder looks at lexie it arrives from 127.0.0.1.
+responder_target_from: "{{ hostvars['lexie'].ansible_host ~ (',127.0.0.1' if inventory_hostname == 'lexie' else '') }}"

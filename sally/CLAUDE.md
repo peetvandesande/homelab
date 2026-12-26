@@ -63,7 +63,7 @@ reconnects lenora using that key and makes a new token.
 ## Invariants
 
 1. **Not in `FLEET`.** Every script that reads `FLEET` in `ca/scripts/enrol.sh`
-   acts on the whole list, and `responder/scripts/hosts.sh` would give the alert
+   acts on the whole list, and `fleet.yml` would give the alert
    responder an account here. Enrol it by hand, as `ca/scripts/enrol.sh <ip>
    sally`; `--all` will not reach it.
 
