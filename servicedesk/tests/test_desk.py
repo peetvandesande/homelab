@@ -1718,14 +1718,21 @@ class Implementing(Base):
         self.assertEqual((len(self.asked()), len(self.w.responder.to("/investigate")), self.w.stage()), (2, 1, "l3"))
         self.assertIn("The agent could not carry this out as a change to the repository.", self.w.notes(number).split("line 2 looks at it next")[-1])
 
-    def test_a_ticket_the_owner_gave_the_agent_comes_back_to_the_owner(self):
-        self.w.responder.change = {"verdict": "cannot", "summary": "Nothing to change.", "cost": 0.02}
-        number = self.g.add("Mine", "<p>x</p>", team=[REQUESTER, OWNER, AGENT])
+    def test_a_ticket_the_owner_gave_the_agent_goes_to_line_two_as_well(self):
+        # Tickets 24 and 30 of 26 December: the owner raised "Restart Grafana" and gave it to the agent.
+        self.w.responder.change = {"verdict": "cannot", "summary": "A restart is an act, not a change.", "cost": 0.02}
+        self.w.responder.reply = dict(self.w.responder.reply, verdict="action-needed", report="A restart is what is asked.",
+                                      runbook={"rule": "restart-core-unit", "host": "moby", "unit": "docker.service"})
+        number = self.g.add("Restart docker", "<p>x</p>", team=[REQUESTER, OWNER, AGENT])
         self.w.clock.advance(70)
         self.w.run(300)
-        self.assertEqual((len(self.asked()), self.w.responder.to("/investigate"), self.w.stage()), (1, [], "l3"))
-        self.assertIn("The agent could not carry this out as a change to the repository.", self.w.notes(number))
-        self.assertEqual(self.counter("plans_total", "cannot"), 1)
+        self.assertEqual(self.w.anthropic.calls, [])                # line 1 was not needed: the owner chose the agent
+        (asked,) = self.w.responder.to("/investigate")
+        self.assertIn("A person raised this ticket. If one of the runbooks offered does what it asks for, name that runbook", asked[3]["notes"])
+        self.assertIn("So line 2 looks at it next", self.w.notes(number))
+        (change,) = self.g.changes.values()
+        self.assertTrue(change["content"].startswith("<p>Runbook: restart-core-unit on moby (docker.service).</p>"))
+        self.assertEqual((self.w.stage(), self.counter("plans_total", "line2")), ("l3", 1))
 
     def test_a_responder_that_is_away_gives_the_ticket_back(self):
         self.w.responder.change = None

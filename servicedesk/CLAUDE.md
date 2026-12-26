@@ -215,13 +215,14 @@ it writes the change itself, and the owner's part is to approve it (decided 25 D
    is still a plan, filed as a change as in "Planning a request". Something that changes
    nothing (a look, a decision, a word with a third party) is neither: the agent says what the
    owner should look at, and no change is opened. Change 8 of 25 December was one of those.
-6. **What the agent cannot make a change of goes to line 2**, when the desk gave it the ticket.
-   A request can be for an act and not for a change – "restart Grafana" was ticket 24, on
-   26 December, and ended with the agent saying a person had to do it. Line 2 investigates
-   with what the agent found, and may propose a runbook for the owner's approval ("A runbook
-   that waits for your approval"). Once for a ticket, and with no push of its own: line 2 ends
-   on the owner as it always does. A ticket the owner gave the agent by hand comes back to the
-   owner instead, as they asked for the agent and nothing else.
+6. **What the agent cannot make a change of goes to line 2**, whoever gave it the ticket.
+   A request can be for an act and not for a change – "restart Grafana" was tickets 24 and 30,
+   on 26 December, which the owner raised and gave to the agent, and which ended there. Line 2
+   investigates with what the agent found, and may propose a runbook for the owner's approval
+   ("A runbook that waits for your approval"). Once for a ticket, and with no push of its own:
+   line 2 ends on the owner as it always does. Line 2 is told that a person asked, and to name
+   a runbook that does what is asked even where it finds no fault: the owner decides, by
+   approving or refusing.
 
 **The two modes.** `shadow` is how it ships: the agent writes the change, the desk shows it on
 the ticket in a private note, cut at 20,000 characters, and nothing is handed on for a pull
