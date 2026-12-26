@@ -5,7 +5,7 @@
     "homelab",
     "fleet"
   ],
-  "description": "Every enrolled host, plus scrape and log-shipping health. Managed from homelab/grafana.",
+  "description": "Every enrolled host, plus scrape and log-shipping health. Managed from homelab/grafana. It's a beautiful day.",
   "schemaVersion": 39,
   "version": 1,
   "editable": false,
