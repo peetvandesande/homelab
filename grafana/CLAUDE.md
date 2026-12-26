@@ -343,7 +343,8 @@ The service desk pauses a host's alerts while it patches it: one silence per lab
 is `alertname =~ ".+"` on its own silence, for every guest. The desk makes these with its own service
 account, `service-desk` (Editor), which the `servicedesk` role creates in Grafana's API the first time
 and keeps the token for in `/etc/service-desk`. Nothing here provisions the account. `servicedesk/CLAUDE.md`,
-"Patch windows", has the matching rules.
+"Patch windows", has the matching rules. The desk pauses a guest the same way for a reboot the owner approved
+("A runbook that waits for your approval" there), ten minutes at most.
 
 ## Retiring an alert rule
 

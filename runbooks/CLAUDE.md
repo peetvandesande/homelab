@@ -82,6 +82,19 @@ What this does not stop: the desk's account can edit a change, so it could rewri
 change to begin with another run on this list. The list bounds that – nothing off it runs – and
 GLPI's history shows the edit. A live rule needs no approval at all, so this is the stricter gate.
 
+`reboot-guest` is the second: a reboot of one of the eleven containers the runner reaches
+(the DNS stack, monitoring, the media servers, moby, forgejo, glpi). Not lexie, where the engine
+and the desk run, nor talos or metis, nor the four of invariant 7. A reboot is only ever an
+approval rule: `validate` refuses one in any other mode. The guest's forced command only
+**schedules** it, five seconds on, so the call returns; the engine asked the guest for its start
+marker first (`booted`: its boot id and when its first process began), and then asks every ten
+seconds until it answers with another. That is `succeeded`. No other answer in four minutes is
+`failed`, as is a guest that cannot name its start beforehand, which is then not rebooted at all.
+The service desk pauses the guest's alerts around the run (`servicedesk/CLAUDE.md`, "A runbook that
+waits for your approval"). Not yet seen on a real guest when this was written: that a container's
+boot id is new after a reboot from inside. If it were not, a reboot that worked would be reported
+failed, never the other way round.
+
 `restart-core-unit` is the first: the daemon each core service is (dnsdist, the recursor and
 PowerDNS, Prometheus, Grafana, Loki, Forgejo, GLPI's nginx and PHP, Docker on moby). None of
 those is on the list a failed unit is restarted from by itself, and a test keeps it so. The
@@ -112,12 +125,14 @@ On each:
   `runbooks/runbook.pub`, the public half of the one `ci.yml` generates on lexie; until
   that file exists the role skips with a message.
 - **`homelab-runbook`**, the forced command: reads `SSH_ORIGINAL_COMMAND`, full-matches
-  `restart-unit <unit>`, `rerun-job <unit>`, `restart-services`, `free-disk` or `noop`,
+  `restart-unit <unit>`, `rerun-job <unit>`, `restart-services`, `free-disk`, `noop`, or
+  `reboot` and `booted` where a reboot rule names the host,
   requires it in `/etc/homelab-runbook/allowed`, and runs a fixed `sudo -n` argv. Anything
   else exits 2, `refused`. `restart-unit` and `rerun-job` wait and exit non-zero if the
   unit is failed afterwards.
 - **`/etc/sudoers.d/homelab-runbook`**, checked with `visudo -cf`: exact commands, no
-  wildcards – `systemctl reset-failed <unit>` with `restart` or `start` for each listed
+  wildcards – `systemd-run --on-active=5 systemctl reboot` where a reboot rule names the host,
+  `systemctl reset-failed <unit>` with `restart` or `start` for each listed
   unit, since a unit that failed repeatedly will not start until that is cleared, and the
   two root programs with no arguments.
 - **`homelab-free-disk`** (`apt-get clean`, journal to 14 days, root use before and
@@ -142,7 +157,9 @@ host.
 ## Tests
 
 `python3 -m unittest discover -s runbooks/tests` (in CI) covers the engine and the host
-parsers; `Approval` covers a rule that waits: the one run an approved change allows, every
+parsers; `Reboot` covers a reboot: back with a new start, never back, the same start, a guest
+that cannot say when it started or refuses, and output that tries to pass for a start;
+`Approval` covers a rule that waits: the one run an approved change allows, every
 way a change is not an approval of it, GLPI unread, and the limit. `tests/docker-host.sh` applies the real role to a throwaway `rb-dev-moby`
 container and drives sshd, sudoers and both root programs; it needs docker and the
 network, so it is run by hand.

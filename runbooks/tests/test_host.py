@@ -22,10 +22,17 @@ def load(name, path):
 forced = load("forced", ROOT / "bin/homelab-runbook")
 patched = load("patched", ROOT / "sbin/homelab-restart-patched")
 
-ALLOWED = {"restart-unit a.service", "rerun-job b.service", "restart-services", "free-disk", "noop"}
+ALLOWED = {"restart-unit a.service", "rerun-job b.service", "restart-services", "free-disk", "noop", "reboot", "booted"}
 
 
 class Parser(unittest.TestCase):
+    def test_a_reboot_and_the_question_that_proves_it(self):
+        for verb in ("reboot", "booted"):
+            self.assertEqual(forced.parse(verb, ALLOWED), (verb, ""))
+            self.assertIsNone(forced.parse(verb, {"noop"}), verb)            # not on a host no reboot rule names
+        for command in ("reboot now", "reboot -f", "reboot;id", "reboot\n", "REBOOT", "booted x", "reboot a.service"):
+            self.assertIsNone(forced.parse(command, ALLOWED | {command}), repr(command))
+
     def test_the_five_forms(self):
         self.assertEqual(forced.parse("restart-unit a.service", ALLOWED), ("restart-unit", "a.service"))
         self.assertEqual(forced.parse("rerun-job b.service", ALLOWED), ("rerun-job", "b.service"))
@@ -82,6 +89,34 @@ class Main(unittest.TestCase):
             with self.assertRaises(SystemExit) as caught:
                 forced.main()
         self.assertEqual(caught.exception.code, 2)
+
+    def test_a_reboot_is_scheduled_through_sudo_with_a_fixed_argv(self):
+        calls = []
+
+        def fake(argv, **kwargs):
+            calls.append(argv)
+            return mock.Mock(returncode=0)
+        with mock.patch.object(forced.subprocess, "run", fake):
+            self.run_main("reboot", "reboot\nbooted\n")
+        self.assertEqual(calls, [["/usr/bin/sudo", "-n", "--", "/usr/bin/systemd-run", "--on-active=5", "/usr/bin/systemctl", "reboot"]])
+
+    def test_a_reboot_that_cannot_be_scheduled_exits_1(self):
+        with mock.patch.object(forced.subprocess, "run", lambda argv, **kwargs: mock.Mock(returncode=1)):
+            with self.assertRaises(SystemExit) as caught:
+                self.run_main("reboot", "reboot\nbooted\n")
+        self.assertEqual(caught.exception.code, 1)
+
+    def test_a_reboot_is_refused_where_it_is_not_listed(self):
+        with self.assertRaises(SystemExit) as caught:
+            self.run_main("reboot")
+        self.assertEqual(caught.exception.code, 2)
+
+    def test_when_it_started_is_read_with_no_privilege(self):
+        files = {"/proc/sys/kernel/random/boot_id": "8f1c2d3e-0000-4000-8000-aaaaaaaaaaaa\n",
+                 "/proc/1/stat": "1 (systemd (x) y) S 0 1 1 0 -1 4194560 1 2 3 4 5 6 7 8 20 0 1 0 4242 9 9 9\n"}
+        with mock.patch("builtins.open", lambda path, *a, **k: mock.mock_open(read_data=files[path])()), \
+                mock.patch.object(forced.subprocess, "run", side_effect=AssertionError("booted runs nothing")):
+            self.assertEqual(forced.booted(), "8f1c2d3e-0000-4000-8000-aaaaaaaaaaaa:4242")
 
     def test_restart_uses_fixed_argv_through_sudo(self):
         calls = []

@@ -4,6 +4,7 @@ Every peer is a local HTTP server and the clock is moved by hand, so a settle, a
 stale alert or an hour of retries takes no time.
 """
 import ast
+import datetime
 import json
 import re
 import threading
@@ -581,7 +582,7 @@ class Line2AndThree(Base):
         body_req = self.w.responder.to("/investigate")[0][3]
         self.assertEqual(body_req["ticket"], "1")
         self.assertEqual({r["name"] for r in body_req["runbooks"]},
-                         {"restart-failed-unit", "free-disk", "engine-test", "restart-patched-services", "restart-core-unit"})
+                         {"restart-failed-unit", "free-disk", "engine-test", "restart-patched-services", "restart-core-unit", "reboot-guest"})
         self.assertIn("Line 1 triage", body_req["notes"])
         self.assertIs(body_req["asked"], False)                     # an alert asks for nothing: a runbook is named only as a fix
 
@@ -818,6 +819,71 @@ class Approvals(Base):
             text = f.read()
         self.assertIn('service_desk_approvals_total{outcome="asked"} 1', text)
         self.assertIn('service_desk_approvals_total{outcome="succeeded"} 1', text)
+
+    def propose_reboot(self):
+        self.w.anthropic.say()
+        self.w.responder.reply = dict(self.w.responder.reply, verdict="action-needed", report="The container is wedged.\nReboot it.",
+                                      runbook={"rule": "reboot-guest", "host": "moby", "unit": ""})
+        self.open_ticket(alert(name="docker.service"))
+        self.during = []
+        self.w.engine.on_run = lambda: self.during.append(dict(self.w.grafana.silences))
+
+    def span(self, silence):
+        at = lambda key: datetime.datetime.strptime(silence[key], "%Y-%m-%dT%H:%M:%SZ")
+        return (at("endsAt") - at("startsAt")).total_seconds()
+
+    def test_a_reboot_pauses_the_guests_alerts_for_the_run_and_a_little_after(self):
+        self.propose_reboot()
+        self.assertIn("Runbook: reboot-guest on moby.", self.g.changes[500]["content"])
+        self.assertEqual((self.w.grafana.silences, self.w.engine.runs()), ({}, []))     # nothing before the answer
+        self.g.answer_approval(500)
+        self.w.run(120)
+        (run,) = self.w.engine.runs()
+        self.assertEqual((run["rule"], run["host"], run["unit"], run["change"]), ("reboot-guest", "moby", "", "500"))
+        (paused,) = self.during
+        labels = len(self.d.silence_groups("moby"))
+        self.assertEqual(len(paused), labels)
+        for silence in paused.values():
+            self.assertEqual(self.span(silence), sd.REBOOT_PAUSE)
+            self.assertIn({"name": "heartbeat", "value": "true", "isRegex": False, "isEqual": False}, silence["matchers"])
+            self.assertIn("Change 500: moby reboots", silence["comment"])
+        after = self.w.grafana.silences                       # the long ones are gone, short ones took over
+        self.assertEqual((len(after), set(after) & set(paused)), (labels, set()))
+        for silence in after.values():
+            self.assertEqual(self.span(silence), sd.CLOSE_SETTLE)
+            self.assertIn("moby is back from its reboot", silence["comment"])
+        self.assertEqual(self.g.changes[500]["status"], {"id": 6})
+
+    def test_a_reboot_that_failed_hides_nothing(self):
+        self.propose_reboot()
+        self.w.engine.outcome = "failed"
+        self.g.answer_approval(500)
+        self.w.run(120)
+        self.assertEqual((len(self.during[0]) > 0, self.w.grafana.silences), (True, {}))
+        self.assertEqual(self.g.changes[500]["status"], {"id": 8})
+
+    def test_grafana_refusing_the_pause_does_not_stop_an_approved_reboot(self):
+        self.propose_reboot()
+        self.w.grafana.refuse_after = 0
+        self.g.answer_approval(500)
+        self.w.run(120)
+        self.assertEqual((len(self.w.engine.runs()), self.during, self.w.grafana.silences), (1, [{}], {}))
+
+    def test_an_engine_that_is_away_leaves_no_pause_behind(self):
+        self.propose_reboot()
+        self.w.engine.down = True
+        self.g.answer_approval(500)
+        self.w.run(120)
+        self.assertEqual(self.w.grafana.silences, {})
+        self.assertEqual(self.waiting()["state"], "asked")
+
+    def test_a_restart_pauses_nothing(self):
+        self.propose()
+        during = []
+        self.w.engine.on_run = lambda: during.append(dict(self.w.grafana.silences))
+        self.g.answer_approval(500)
+        self.w.run(120)
+        self.assertEqual((during, self.w.grafana.silences), ([{}], {}))
 
     def test_a_refusal_runs_nothing(self):
         self.propose()
@@ -1296,7 +1362,7 @@ class OtherTickets(Base):
         self.assertEqual(self.g.groups(1), [3])
         self.assertEqual(self.w.engine.runs(), [])
         # nothing runs unasked for a ticket a person raised: only what waits for the owner's approval is offered
-        self.assertEqual([r["name"] for r in self.w.responder.to("/investigate")[0][3]["runbooks"]], ["restart-core-unit"])
+        self.assertEqual([r["name"] for r in self.w.responder.to("/investigate")[0][3]["runbooks"]], ["restart-core-unit", "reboot-guest"])
         self.w.clock.advance(30 * HOUR)
         self.w.run(300)
         self.assertEqual(self.g.tickets[1]["solutions"], [])
@@ -1782,7 +1848,7 @@ class Implementing(Base):
         self.assertNotIn("planning agent", notes)
         (asked,) = self.w.responder.to("/investigate")
         self.assertIn("The agent could not make it a change to the repository: A restart changes no file. Docker answers.", asked[3]["notes"])
-        self.assertEqual([r["name"] for r in asked[3]["runbooks"]], ["restart-core-unit"])
+        self.assertEqual([r["name"] for r in asked[3]["runbooks"]], ["restart-core-unit", "reboot-guest"])
         (change,) = self.g.changes.values()
         self.assertTrue(change["content"].startswith("<p>Runbook: restart-core-unit on moby (docker.service).</p>"))
         self.assertEqual(len(change["validations"]), 1)

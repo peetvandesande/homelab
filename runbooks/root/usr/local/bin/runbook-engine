@@ -59,7 +59,11 @@ RUN_TIMEOUT = 600
 DETAIL_CHARS = 300
 MAX_BODY = 256 * 1024
 
-RUNBOOKS = {"restart-unit", "restart-services", "free-disk", "rerun-job", "noop"}
+RUNBOOKS = {"restart-unit", "restart-services", "free-disk", "rerun-job", "noop", "reboot"}
+REBOOT_WAIT = 240          # a guest not back this long after its reboot was asked for has failed to
+REBOOT_POLL = 10
+# What a host says of its own start: the kernel's boot id and when its first process began.
+BOOTED = re.compile(r"[0-9a-f-]{1,40}:[0-9]{1,20}")
 MODES = {"shadow", "live", "approval"}
 # What an approval rule says of itself, for the change that asks the owner.
 PLAN = ("impact", "backout", "checks")
@@ -109,6 +113,8 @@ def validate(rules):
             raise ValueError(f"{where}: a rule that waits for an approval is asked for by name, and takes no alert")
         if rule["runbook"] not in RUNBOOKS:
             raise ValueError(f"{where}: unknown runbook {rule['runbook']}")
+        if rule["runbook"] == "reboot" and not waits:
+            raise ValueError(f"{where}: a reboot waits for an approval, whatever asks for it")
         if rule["name"] in names:
             raise ValueError(f"{where}: name is used twice")
         names.add(rule["name"])
@@ -332,22 +338,51 @@ def tail(text):
     return re.sub(r"\s*\n\s*", " | ", text)[-DETAIL_CHARS:]
 
 
+def ssh_once(address, command, timeout):
+    """(exit code, cleaned output) of one command on the target; the code is None if ssh gave no result."""
+    try:
+        done = subprocess.run(ssh_argv(address, command), stdin=subprocess.DEVNULL,
+                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+                              errors="replace", timeout=timeout, check=False)
+    except subprocess.TimeoutExpired:
+        return None, f"no result after {timeout // 60} minutes" if timeout >= 60 else f"no result after {timeout} seconds"
+    except OSError as error:
+        return None, f"could not start ssh: {tail(str(error))}"
+    return done.returncode, tail(done.stdout)
+
+
+def reboot_remote(address, sleep=time.sleep, clock=time.monotonic):
+    """Reboot a guest and wait for it. The guest only schedules the reboot, so the call that
+    asks for it returns; what proves it is the guest answering again and naming another start
+    than it did before. One that cannot say when it started is not rebooted at all."""
+    code, before = ssh_once(address, "booted", 30)
+    if code != 0 or not BOOTED.fullmatch(before):
+        return "failed", f"it could not say when it started, so it was not rebooted: {before}"[:DETAIL_CHARS]
+    code, out = ssh_once(address, "reboot", 60)
+    if code != 0:
+        return "failed", out if code is None else f"exit {code}: {out}"
+    asked = clock()
+    while clock() - asked < REBOOT_WAIT:
+        sleep(REBOOT_POLL)
+        code, now = ssh_once(address, "booted", 30)
+        if code == 0 and BOOTED.fullmatch(now) and now != before:
+            return "succeeded", f"rebooted, and back {int(clock() - asked)} seconds after it was asked"
+    return "failed", f"not back {REBOOT_WAIT // 60} minutes after its reboot was asked for"
+
+
 def run_remote(rule, host, unit):
     """Run the runbook on the target. Returns (outcome, detail)."""
     address = address_of(host)
     if address is None:
         return "failed", "no address is installed for this host"
-    try:
-        done = subprocess.run(ssh_argv(address, command_for(rule, unit)), stdin=subprocess.DEVNULL,
-                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
-                              errors="replace", timeout=RUN_TIMEOUT, check=False)
-    except subprocess.TimeoutExpired:
-        return "failed", f"no result after {RUN_TIMEOUT // 60} minutes"
-    except OSError as error:
-        return "failed", f"could not start ssh: {tail(str(error))}"
-    if done.returncode == 0:
-        return "succeeded", tail(done.stdout) or "done"
-    return "failed", f"exit {done.returncode}: {tail(done.stdout)}"
+    if rule["runbook"] == "reboot":
+        return reboot_remote(address)
+    code, out = ssh_once(address, command_for(rule, unit), RUN_TIMEOUT)
+    if code is None:
+        return "failed", out
+    if code == 0:
+        return "succeeded", out or "done"
+    return "failed", f"exit {code}: {out}"
 
 
 def action_log(env, *args):

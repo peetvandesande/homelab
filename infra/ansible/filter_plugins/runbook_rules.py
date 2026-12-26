@@ -25,7 +25,7 @@ def runbook_targets(text):
         for host, units in pairs.items():
             entry = targets.setdefault(host, {"restart-unit": [], "rerun-job": [],
                                               "restart-services": False, "free-disk": False,
-                                              "noop": False})
+                                              "noop": False, "reboot": False})
             if kind in ("restart-unit", "rerun-job"):
                 entry[kind] = sorted(set(entry[kind]) | set(units))
             else:

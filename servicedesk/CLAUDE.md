@@ -316,6 +316,14 @@ may propose one**, for an alert ticket or for a ticket a person raised, and then
    closed if the runbook succeeded and put in review if it failed or the engine refused; both the
    change and the ticket say how it ended. An alert ticket is then solved by its resolve as ever;
    a ticket a person raised stays theirs to close.
+   **A reboot pauses the guest's alerts.** For `reboot-guest` the desk silences the guest in Grafana
+   just before it asks the engine, one silence for each label as a patch window does and never
+   the heartbeat, for ten minutes at most. When the guest is back, shorter silences take over
+   for two and a half minutes, since what Prometheus last scraped may be from before, and end
+   by themselves. If the reboot failed, or the engine was away, the pause is lifted at once so
+   nothing is hidden. If Grafana will not make the silences the reboot goes ahead: it was
+   approved, and its alerts are then tickets like any other. The desk's tick waits for the
+   engine while the guest reboots, up to four minutes.
 4. **Refused**, or the change closed or cancelled by hand: nothing runs, and the ticket says so. If
    the ticket is solved before the answer comes, or a week passes with none, the desk cancels the
    change.
@@ -761,7 +769,9 @@ hour after the agent's was handed on, and not when one came, when GLPI could not
 was handed on.
 `Approvals` covers a runbook that waits for the owner: the change and the request, nothing run
 before the answer, one run on approval, a refusal, a failed or refused run, the engine or GLPI away,
-a ticket solved meanwhile, a week unanswered, and a ticket a person raised.
+a ticket solved meanwhile, a week unanswered, a ticket a person raised, and a reboot: its alerts
+paused for the run and a little after, nothing left paused when it failed or the engine was away,
+Grafana refusing the pause, and a restart pausing nothing.
 `RunbookChanges` covers a runbook's change: closed or in review by its outcome, its plan fields and
 its tie to the ticket, one for each target, none for a run that did nothing, GLPI refusing it and
 GLPI down.

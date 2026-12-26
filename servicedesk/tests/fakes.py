@@ -335,17 +335,23 @@ class FakeEngine(Server):
         {"name": "restart-core-unit", "alert": "", "runbook": "restart-unit", "mode": "approval",
          "description": "Restart a core daemon, once approved.", "impact": "i", "backout": "b", "checks": "c",
          "hosts": ["themis", "moby"], "units": {"themis": ["dnsdist.service"], "moby": ["docker.service"]}},
+        {"name": "reboot-guest", "alert": "", "runbook": "reboot", "mode": "approval",
+         "description": "Reboot a container, once approved.", "impact": "i", "backout": "b", "checks": "c",
+         "hosts": ["themis", "moby"], "units": {}},
     ]
 
     def __init__(self):
         super().__init__()
         self.outcome = "succeeded"
         self.by_host = {}
+        self.on_run = None     # called as a run arrives, to see what the desk had done by then
 
     def answer(self, method, path, query, body, raw_query):
         if path == "/runbooks":
             return 200, {"runbooks": self.RUNBOOKS}
         if path == "/run":
+            if self.on_run:
+                self.on_run()
             return 200, {"outcome": self.by_host.get((body or {}).get("host"), self.outcome), "detail": "done", "id": "x"}
         return 404, None
 

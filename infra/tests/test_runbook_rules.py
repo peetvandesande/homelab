@@ -32,6 +32,14 @@ class Targets(unittest.TestCase):
             self.assertEqual(targets["themis"]["restart-unit"], ["x.service"], mode)
             self.assertTrue(targets["moby"]["free-disk"])
 
+    def test_a_reboot_is_granted_only_where_a_rule_names_the_host(self):
+        rules = RULES.format(mode="live") + '\n[[rule]]\nname = "c"\nrunbook = "reboot"\nmode = "approval"\nhosts = ["moby"]\n'
+        targets = plugin.runbook_targets(rules)
+        self.assertEqual((targets["moby"]["reboot"], targets["themis"]["reboot"]), (True, False))
+        shipped = plugin.runbook_targets((PLUGIN.parents[3] / "runbooks" / "root" / "etc" / "runbook" / "rules.toml").read_text())
+        self.assertEqual({host for host, grant in shipped.items() if grant["reboot"]},
+                         {"themis", "delphi", "pythia", "prometheus", "grafana", "loki", "moby", "jellyfin", "navidrome", "forgejo", "glpi"})
+
     def test_a_shadow_rule_asks_nothing_of_a_host(self):
         self.assertEqual(list(plugin.runbook_targets(RULES.format(mode="shadow"))), ["moby"])
 

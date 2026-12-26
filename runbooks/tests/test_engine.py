@@ -33,7 +33,7 @@ class ShippedRules(unittest.TestCase):
 
     def test_the_rest_wait_for_an_approval_and_say_what_they_risk(self):
         waiting = [rule for rule in RULES if "alert" not in rule]
-        self.assertEqual([rule["name"] for rule in waiting], ["restart-core-unit"])
+        self.assertEqual([rule["name"] for rule in waiting], ["restart-core-unit", "reboot-guest"])
         for rule in waiting:
             self.assertEqual(rule["mode"], "approval")
             self.assertTrue(all(rule[field].strip() for field in ("impact", "backout", "checks")))
@@ -43,6 +43,14 @@ class ShippedRules(unittest.TestCase):
         unasked = next(r for r in RULES if r["name"] == "restart-failed-unit")["units"]
         for host, units in core.items():
             self.assertFalse(set(units) & set(unasked.get(host, [])), host)
+
+    def test_a_reboot_is_for_the_containers_the_runner_reaches_and_never_for_where_the_engine_runs(self):
+        rule = next(r for r in RULES if r["name"] == "reboot-guest")
+        self.assertEqual((rule["runbook"], rule["mode"]), ("reboot", "approval"))
+        self.assertEqual(set(rule["hosts"]), {"themis", "delphi", "pythia", "prometheus", "grafana", "loki", "moby",
+                                              "jellyfin", "navidrome", "forgejo", "glpi"})
+        self.assertFalse(set(rule["hosts"]) & {"lexie", "talos", "metis", "hermes", "pistis", "lenora", "ruby", "jennie"})
+        self.assertEqual([r["name"] for r in RULES if r["runbook"] == "reboot"], ["reboot-guest"])
 
     def test_every_rule_has_a_one_line_description(self):
         for rule in RULES:
@@ -157,6 +165,14 @@ class Validation(unittest.TestCase):
                 engine.validate([bad])
         with self.assertRaises(ValueError):                      # a rule an alert matches needs its alert
             engine.validate([{k: v for k, v in self.rule().items() if k != "alert"}])
+
+    def test_a_reboot_always_waits_for_an_approval(self):
+        waits = dict(self.rule(mode="approval", runbook="reboot", impact="i", backout="b", checks="c"))
+        del waits["alert"]
+        engine.validate([waits])
+        for mode in ("live", "shadow"):
+            with self.assertRaises(ValueError, msg=mode):
+                engine.validate([self.rule(mode=mode, runbook="reboot")])
 
     def test_any_other_mode_is_refused(self):
         for mode in ("Live", "off", "", None, True):
@@ -295,6 +311,68 @@ class Live(Sandbox):
         for _ in range(5):
             engine.perform(self.decision(mode="shadow"), "t")
         self.assertEqual(engine.perform(self.decision(), "t")[0], "succeeded")
+
+
+class Reboot(Sandbox):
+    """A reboot is asked of the guest, which only schedules it; a new start time is the proof."""
+
+    A, B = "8f1c2d3e-0000-4000-8000-aaaaaaaaaaaa:4242", "8f1c2d3e-0000-4000-8000-aaaaaaaaaaaa:99999"
+
+    def setUp(self):
+        super().setUp()
+        self.answers, self.asked, self.now = [], [], 0.0
+
+        def once(address, command, timeout):
+            self.asked.append((address, command, timeout))
+            return self.answers.pop(0) if self.answers else (255, "ssh: connect to host: Connection refused")
+        patcher = mock.patch.object(engine, "ssh_once", once)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def sleep(self, seconds):
+        self.now += seconds
+
+    def reboot(self):
+        return engine.reboot_remote("192.168.8.60", sleep=self.sleep, clock=lambda: self.now)
+
+    def test_it_is_back_when_it_names_another_start(self):
+        self.answers = [(0, self.A), (0, "rebooting in 5 seconds"), (255, "Connection refused"), (0, self.A), (0, self.B)]
+        self.assertEqual(self.reboot(), ("succeeded", "rebooted, and back 30 seconds after it was asked"))
+        self.assertEqual([c for _, c, _ in self.asked], ["booted", "reboot", "booted", "booted", "booted"])
+        self.assertEqual({a for a, _, _ in self.asked}, {"192.168.8.60"})
+
+    def test_one_that_does_not_come_back_has_failed_after_four_minutes(self):
+        self.answers = [(0, self.A), (0, "rebooting in 5 seconds")]
+        self.assertEqual(self.reboot(), ("failed", "not back 4 minutes after its reboot was asked for"))
+        self.assertEqual(self.now, 240)
+
+    def test_one_that_answers_with_the_same_start_never_rebooted(self):
+        self.answers = [(0, self.A), (0, "rebooting in 5 seconds")] + [(0, self.A)] * 30
+        self.assertEqual(self.reboot()[0], "failed")
+
+    def test_one_that_cannot_say_when_it_started_is_not_rebooted(self):
+        for answer in ((2, "refused: not an allowed command"), (0, "yesterday"), (None, "no result after 30 seconds")):
+            self.answers, self.asked = [answer], []
+            outcome, detail = self.reboot()
+            self.assertEqual((outcome, [c for _, c, _ in self.asked]), ("failed", ["booted"]), answer)
+            self.assertIn("so it was not rebooted", detail)
+
+    def test_a_reboot_the_guest_refuses_is_a_failure_and_nothing_is_waited_for(self):
+        self.answers = [(0, self.A), (1, "the reboot could not be scheduled")]
+        self.assertEqual(self.reboot(), ("failed", "exit 1: the reboot could not be scheduled"))
+        self.assertEqual(self.now, 0)
+
+    def test_what_the_guest_prints_cannot_pass_for_a_start(self):
+        self.answers = [(0, self.A), (0, "ok"), (0, self.B + " $(id)"), (0, "x" * 500)]
+        self.assertEqual(self.reboot()[0], "failed")
+
+    def test_the_engine_reboots_for_the_rule_and_nothing_else(self):
+        (self.dir / "addresses").write_text("moby 192.168.8.27\n")
+        rule = dict(self.rule("reboot-guest"))
+        self.answers = [(0, self.A), (0, "rebooting in 5 seconds"), (0, self.B)]
+        with mock.patch.object(engine.time, "sleep", lambda s: None):
+            self.assertEqual(engine.run_remote(rule, "moby", "")[0], "succeeded")
+        self.assertEqual(engine.command_for(rule, ""), "reboot")
 
 
 class DailyLimit(Sandbox):

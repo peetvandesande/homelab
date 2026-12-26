@@ -19,5 +19,6 @@ runbook_target_allowed: >-
   {{ (['noop'] if runbook_target_mine['noop'] | default(false) else [])
      + (['free-disk'] if runbook_target_mine['free-disk'] | default(false) else [])
      + (['restart-services'] if runbook_target_mine['restart-services'] | default(false) else [])
+     + (['reboot', 'booted'] if runbook_target_mine['reboot'] | default(false) else [])
      + (runbook_target_mine['restart-unit'] | default([]) | map('regex_replace', '^', 'restart-unit ') | list)
      + (runbook_target_mine['rerun-job'] | default([]) | map('regex_replace', '^', 'rerun-job ') | list) }}

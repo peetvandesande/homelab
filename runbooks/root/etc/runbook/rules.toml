@@ -96,3 +96,18 @@ impact = "The service is down while its daemon restarts, seconds to a minute, an
 backout = "None is needed: a restart keeps no state. If the daemon does not come back the runbook says so, and the ticket is the owner's."
 checks = "The unit is active after the restart, and the alert on the ticket resolves."
 units = { themis = ["dnsdist.service"], delphi = ["pdns-recursor.service"], pythia = ["pdns.service"], prometheus = ["prometheus.service"], grafana = ["grafana-server.service"], loki = ["loki.service"], forgejo = ["forgejo.service"], glpi = ["nginx.service", "php8.4-fpm.service"], moby = ["docker.service"] }
+
+# A reboot of a container, asked for and approved like the rule above. The guest schedules it
+# and the engine waits for it to answer again with a new start, four minutes at most. The
+# containers the runner reaches, and no more: not lexie, which the engine and the desk run
+# on, nor talos, which runs the checks, nor metis, a VM that holds the GPU, and never the CA,
+# the hypervisor or the hosts outside. The service desk pauses the guest's alerts for the run.
+[[rule]]
+name = "reboot-guest"
+description = "Reboot a container, once the owner has approved the change that asks for it."
+runbook = "reboot"
+mode = "approval"
+impact = "Everything on the guest is down while it restarts, usually under a minute, and whatever depends on it fails for that long. Its alerts are paused from the start of the run until a few minutes after it is back."
+backout = "A reboot cannot be taken back. If the guest is not back within four minutes the runbook says so, its alerts are resumed at once, and the ticket is the owner's."
+checks = "The guest answers again with a new start time, and its alerts are quiet once they resume."
+hosts = ["themis", "delphi", "pythia", "prometheus", "grafana", "loki", "moby", "jellyfin", "navidrome", "forgejo", "glpi"]

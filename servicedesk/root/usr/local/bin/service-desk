@@ -69,6 +69,7 @@ CHANGE_CANCELLED = 14
 CHANGE_OVER = {5, 6, 8, 13, 14}    # applied, closed, in review, refused, cancelled: nothing is run under these
 VALIDATION_ACCEPTED, VALIDATION_REFUSED = 3, 4   # a change's global_validation
 APPROVAL_WAIT = 7 * 86400         # a proposed runbook nobody answers is dropped after this
+REBOOT_PAUSE = 600                # a guest's alerts are paused this long at most for a reboot the owner approved
 CHANGES_EVERY = 300       # a ticket with the owner is asked for the changes tied to it this often
 # A change the agent wrote and the owner refused with a reason is the agent's again.
 AGENT_REFUSED = ("So the agent takes this ticket up again, with what you said: it amends the change it wrote, "
@@ -2037,7 +2038,8 @@ class Desk:
         except (Unreachable, HttpError) as error:
             return self.up(t, 3, f"Line 2 proposes the '{name}' runbook on {where}, which needs your approval, but GLPI would not "
                            f"take the change that asks for it ({one_line(error, 100)}).", "findings")
-        self.set_kv(f"approval:{t['id']}", {"change": gid, "rule": name, "host": host, "unit": unit, "at": self.clock(), "state": "asked"})
+        self.set_kv(f"approval:{t['id']}", {"change": gid, "rule": name, "host": host, "unit": unit, "at": self.clock(), "state": "asked",
+                                            "pause": rule.get("runbook") == "reboot"})
         self.count("approvals_total", "asked")
         self.plan_tie(gid, t["glpi_id"], owner)
         asked = True
@@ -2120,8 +2122,14 @@ class Desk:
             return self.say(t, f"Change {gid} waited a week for an answer, so I cancelled it: the '{a['rule']}' runbook was not run on {where}.")
         if got.get("global_validation") != VALIDATION_ACCEPTED:
             return
-        result = self.engine.call("POST", "/run", {"rule": a["rule"], "host": a["host"], "unit": a["unit"],
-                                                  "ticket": str(t["glpi_id"] or ""), "line": "2", "change": str(gid)}) or {}
+        paused = self.pause(a["host"], gid) if a.get("pause") else []
+        try:
+            result = self.engine.call("POST", "/run", {"rule": a["rule"], "host": a["host"], "unit": a["unit"],
+                                                      "ticket": str(t["glpi_id"] or ""), "line": "2", "change": str(gid)}) or {}
+        except Unreachable:
+            self.resume(paused)   # nothing ran, and the next look pauses again
+            raise
+        self.resume(paused, (a["host"], gid) if result.get("outcome") == "succeeded" else None)
         a.update(state="ran", outcome=str(result.get("outcome", "failed")), detail=one_line(result.get("detail", ""), 200),
                  run=one_line(result.get("id", ""), 40))
         self.set_kv(key, a)   # before GLPI is told: the engine runs a change once, so this must not be asked again
@@ -2130,6 +2138,35 @@ class Desk:
         self.count("runbooks_total", a["outcome"])
         self.count("approvals_total", a["outcome"])
         self.approval_end(key, t, a)
+
+    def pause(self, host, gid):
+        """Pause a guest's alerts for a reboot the owner approved, as a patch window does, and for
+        ten minutes at most. The silences made; fewer than all if Grafana would not, and the reboot
+        goes ahead all the same: it was approved, and its alerts are then tickets like any other."""
+        now, made = self.clock(), []
+        try:
+            for matchers in self.silence_groups(host):
+                made.append(self.grafana.silence(matchers, now, now + REBOOT_PAUSE, f"Change {gid}: {host} reboots, approved by the owner"))
+        except (Unreachable, HttpError) as error:
+            log(f"change {gid}: the alerts of {host} are not all paused for its reboot: {one_line(error)}")
+        return made
+
+    def resume(self, made, back=None):
+        """Lift a pause. After a reboot that worked (`back` is the host and its change) monitoring is
+        not believed at once: what Prometheus last scraped may be from before, so shorter silences
+        take over for CLOSE_SETTLE and end by themselves. After one that failed, nothing is hidden."""
+        if not made:
+            return
+        if back:
+            host, gid = back
+            now = self.clock()
+            try:
+                for matchers in self.silence_groups(host):
+                    self.grafana.silence(matchers, now, now + CLOSE_SETTLE, f"Change {gid}: {host} is back from its reboot")
+            except (Unreachable, HttpError) as error:   # the first ones stay, and end by themselves
+                return log(f"change {gid}: the pause on {host} runs its ten minutes, as Grafana would not shorten it: {one_line(error)}")
+        for sid in made:
+            self.unsilence_one(sid)
 
     def approval_end(self, key, t, a):
         """Say how the approved run ended, on the change and on the ticket, and give the change its last status."""
