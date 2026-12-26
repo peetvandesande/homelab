@@ -15,7 +15,7 @@
     create_home: true
     shell: /bin/bash
     comment: alert responder
-  when: (getent_passwd.responder | default(none)) is none
+  when: (ansible_facts.getent_passwd.responder | default(none)) is none
 
 - name: Let it read the journal and the logs, with no password
   ansible.builtin.user:
@@ -32,7 +32,7 @@
 
 - name: Make its key directory
   ansible.builtin.file:
-    path: "{{ getent_passwd.responder[4] }}/.ssh"
+    path: "{{ ansible_facts.getent_passwd.responder[4] }}/.ssh"
     state: directory
     owner: responder
     group: responder
@@ -41,7 +41,7 @@
 - name: Authorise the responder's key, from lexie only
   ansible.builtin.copy:
     content: "from=\"{{ responder_target_from }}\" {{ lookup('ansible.builtin.file', responder_target_pub) | trim }}\n"
-    dest: "{{ getent_passwd.responder[4] }}/.ssh/authorized_keys"
+    dest: "{{ ansible_facts.getent_passwd.responder[4] }}/.ssh/authorized_keys"
     owner: responder
     group: responder
     mode: "0600"
