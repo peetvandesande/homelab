@@ -159,9 +159,14 @@ def ensure_clone():
                            capture_output=True, text=True, env=git_env(), timeout=600)
         if r.returncode:
             raise Refused(f"git clone failed: {r.stderr.strip()[-300:]}")
+    # Both addresses are set each time: the clone outlives a move of Forgejo, and a fork remote added
+    # under the old name was still pushed to on 26 December 2026, a month after the name had gone.
     git("remote", "set-url", "origin", f"{FORGEJO}/{UPSTREAM}.git")
+    fork = f"{FORGEJO}/{BOT}/homelab.git"
     if git("remote", "get-url", "fork", check=False).returncode:
-        git("remote", "add", "fork", f"{FORGEJO}/{BOT}/homelab.git")
+        git("remote", "add", "fork", fork)
+    else:
+        git("remote", "set-url", "fork", fork)
 
 
 def slug(name):

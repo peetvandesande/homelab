@@ -132,5 +132,31 @@ class Words(unittest.TestCase):
             self.assertEqual(len(pr.opened_recently(1002.5 + 86400)), 2)
 
 
+class Clone(unittest.TestCase):
+    """The clone outlives a move of Forgejo, so both its addresses are set on every run."""
+
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.dir.cleanup)
+        saved, pr.REPO = pr.REPO, f"{self.dir.name}/repo"
+        self.addCleanup(lambda: setattr(pr, "REPO", saved))
+        subprocess.run(["git", "init", "-q", pr.REPO], check=True)
+
+    def url(self, remote):
+        return subprocess.run(["git", "-C", pr.REPO, "remote", "get-url", remote], capture_output=True, text=True).stdout.strip()
+
+    def test_a_fork_remote_under_an_old_name_is_set_right(self):
+        for remote in ("origin", "fork"):
+            subprocess.run(["git", "-C", pr.REPO, "remote", "add", remote, f"https://git.old.example/{remote}.git"], check=True)
+        pr.ensure_clone()
+        self.assertEqual(self.url("origin"), "https://git.sogode.com/peet/homelab.git")
+        self.assertEqual(self.url("fork"), "https://git.sogode.com/responder-bot/homelab.git")
+
+    def test_a_clone_with_no_fork_remote_gets_one(self):
+        subprocess.run(["git", "-C", pr.REPO, "remote", "add", "origin", "https://git.sogode.com/peet/homelab.git"], check=True)
+        pr.ensure_clone()
+        self.assertEqual(self.url("fork"), "https://git.sogode.com/responder-bot/homelab.git")
+
+
 if __name__ == "__main__":
     unittest.main()
