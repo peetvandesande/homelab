@@ -244,6 +244,9 @@ approved the kind beforehand – the engine's list, each rule on the targets it 
 - the owner is its requester and the ticket is on its Tickets tab;
 - **closed** if the runbook succeeded, and **in review with `Line 3 – Owner`** if it failed.
 
+A rule that waits for an approval (`runbooks/CLAUDE.md`) is not offered to line 1 or line 2 yet: the
+desk cannot open the change that asks the owner, so it leaves those rules out.
+
 One for each run that acted: a ticket whose two alerts each had a runbook has two. A run the
 engine refused or only recorded in shadow acted on nothing and is no change, and neither is the
 engine's own test (`noop`). The record goes through the ticket's outbox, so it never holds a

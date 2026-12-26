@@ -1346,7 +1346,8 @@ class Desk:
     def runbooks(self):
         """The engine's rules, or None if it cannot be reached."""
         try:
-            return (self.engine.call("GET", "/runbooks") or {}).get("runbooks") or []
+            # A rule that waits for an approval is not offered to a line: it is asked for under a change.
+            return [r for r in (self.engine.call("GET", "/runbooks") or {}).get("runbooks") or [] if r.get("mode") != "approval"]
         except Unreachable:
             return None
 

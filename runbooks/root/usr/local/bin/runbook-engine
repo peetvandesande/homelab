@@ -12,11 +12,18 @@ Over TLS (the lab certificate), each with `Authorization: Bearer <token>`:
 
 A rule in `shadow` mode records what would have run and does nothing else. A `live`
 rule writes the action log's start line, runs the runbook over SSH on the target and
-writes the outcome; if the start line cannot be written, nothing runs. Request text
+writes the outcome; if the start line cannot be written, nothing runs. A rule in
+`approval` mode is matched by no alert: it is asked for through /run with the number
+of a change in GLPI, and runs only if the engine itself reads there that the owner
+approved a change that begins with exactly this run, within the last day, and that
+the change has not been used for a run before. The service desk talks to models, so
+its word for an approval is not taken. Request text
 is untrusted, since log lines reach labels: it is only ever compared against
 /etc/runbook/rules.toml, and the SSH command is built from the rule's own strings.
 """
+import datetime
 import hmac
+import html
 import json
 import os
 import queue
@@ -27,6 +34,9 @@ import sys
 import threading
 import time
 import tomllib
+import urllib.error
+import urllib.parse
+import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 RULES = "/etc/runbook/rules.toml"
@@ -38,6 +48,7 @@ SSH_USER = "runbook-run"
 ACTION_LOG = "/usr/local/bin/action-log"
 STATE = "/var/lib/runbook/seen.json"
 RUNS = "/var/lib/runbook/runs.json"
+USED = "/var/lib/runbook/used.json"
 CERT = "/etc/homelab-tls/host.crt"
 KEY = "/etc/homelab-tls/host.key"
 PORT = 9096
@@ -49,7 +60,16 @@ DETAIL_CHARS = 300
 MAX_BODY = 256 * 1024
 
 RUNBOOKS = {"restart-unit", "restart-services", "free-disk", "rerun-job", "noop"}
-MODES = {"shadow", "live"}
+MODES = {"shadow", "live", "approval"}
+# What an approval rule says of itself, for the change that asks the owner.
+PLAN = ("impact", "backout", "checks")
+APPROVAL_MAX = DAY         # an approval older than this runs nothing
+USED_KEPT = 30 * DAY       # how long a used change is remembered: far longer than an approval lasts
+ACCEPTED = 3               # a validation's status in GLPI, and a change's global one
+ENDED = {5, 6, 8, 13, 14}  # applied, closed, in review, refused, cancelled: nothing runs under these
+TAGS = re.compile(r"<[^>]*>")
+# How a change that asks for a run begins: "Runbook: restart-core-unit on themis (dnsdist.service)."
+FIRST = re.compile(r"Runbook: ([a-z0-9-]{1,63}) on ([a-z0-9-]{1,63})(?: \(([A-Za-z0-9@_.:-]{1,80})\))?\.(?: |$)")
 # The runbooks that take a unit; the others take no argument.
 WITH_UNIT = {"restart-unit", "rerun-job"}
 INSTANCE = re.compile(r"([a-z0-9-]{1,63})\.home:[0-9]{1,5}")
@@ -57,6 +77,7 @@ FINGERPRINT = re.compile(r"[0-9a-f]{1,32}")
 HOSTNAME = re.compile(r"[a-z0-9-]{1,63}")
 ADDRESS = re.compile(r"[0-9]{1,3}(\.[0-9]{1,3}){3}")
 TICKET = re.compile(r"[0-9]{0,10}")
+CHANGE = re.compile(r"[0-9]{0,10}")
 LINES = {"rule", "1", "2"}
 
 work = queue.Queue(maxsize=16)
@@ -76,21 +97,25 @@ def validate(rules):
     alerts, names = set(), set()
     for rule in rules:
         where = rule.get("name", "unnamed rule")
-        for field in ("name", "alert", "runbook", "mode", "description"):
+        waits = rule.get("mode") == "approval"
+        for field in ("name", "runbook", "mode", "description") + (PLAN if waits else ("alert",)):
             if not isinstance(rule.get(field), str) or not rule[field]:
                 raise ValueError(f"{where}: {field} is required")
         if rule["mode"] not in MODES:
-            raise ValueError(f"{where}: mode must be shadow or live")
-        if "\n" in rule["description"]:
-            raise ValueError(f"{where}: description is one line")
+            raise ValueError(f"{where}: mode must be shadow, live or approval")
+        if any("\n" in rule[field] for field in ("description",) + (PLAN if waits else ())):
+            raise ValueError(f"{where}: description, impact, backout and checks are one line each")
+        if waits and "alert" in rule:
+            raise ValueError(f"{where}: a rule that waits for an approval is asked for by name, and takes no alert")
         if rule["runbook"] not in RUNBOOKS:
             raise ValueError(f"{where}: unknown runbook {rule['runbook']}")
         if rule["name"] in names:
             raise ValueError(f"{where}: name is used twice")
         names.add(rule["name"])
-        if rule["alert"] in alerts:
-            raise ValueError(f"{where}: another rule already matches {rule['alert']}")
-        alerts.add(rule["alert"])
+        if not waits:
+            if rule["alert"] in alerts:
+                raise ValueError(f"{where}: another rule already matches {rule['alert']}")
+            alerts.add(rule["alert"])
         if sum(key in rule for key in ("host", "hosts", "units")) != 1:
             raise ValueError(f"{where}: needs exactly one of host, hosts or units")
         if rule["runbook"] in WITH_UNIT and not (
@@ -126,7 +151,7 @@ def permits(rule, host, unit):
 def decide(rules, labels):
     """The rule an alert matches and whether its target is allowed, or None."""
     name = label(labels, "alertname")
-    rule = next((r for r in rules if r["alert"] == name), None)
+    rule = next((r for r in rules if r.get("alert") == name), None)   # an approval rule has none
     if rule is None:
         return None
     if "host" in rule:
@@ -191,6 +216,82 @@ def take_run(key):
         runs.setdefault(key, []).append(now)
         write_json(RUNS, runs)
         return True
+
+
+def plain(content):
+    """A GLPI body as one line of text: tags out, entities read, whichever way round GLPI kept them."""
+    return " ".join(html.unescape(TAGS.sub(" ", html.unescape(str(content or "")))).split())
+
+
+def stamp(text):
+    """GLPI's time as seconds, or 0."""
+    try:
+        return datetime.datetime.fromisoformat(str(text).replace("Z", "+00:00")).timestamp()
+    except ValueError:
+        return 0
+
+
+def glpi_call(method, url, form=None, token=None):
+    data = urllib.parse.urlencode(form).encode() if form else None
+    request = urllib.request.Request(url, data=data, method=method, headers={"Authorization": f"Bearer {token}"} if token else {})
+    with urllib.request.urlopen(request, timeout=15) as reply:
+        return json.loads(reply.read(MAX_BODY) or b"null")
+
+
+def glpi_read(change):
+    """(the change, its approvals, the owner's user ids), read from GLPI by the engine itself with
+    the login systemd hands it. Raises OSError, ValueError, KeyError or TypeError if it cannot."""
+    with open(os.path.join(os.environ.get("CREDENTIALS_DIRECTORY", "/nonexistent"), "glpi.json")) as f:
+        cred = json.load(f)
+    token = glpi_call("POST", cred["url"] + "/token", form={
+        "grant_type": "password", "scope": "api", "client_id": cred["client_id"], "client_secret": cred["client_secret"],
+        "username": cred["username"], "password": cred["password"]})["access_token"]
+    item = glpi_call("GET", f"{cred['url']}/Assistance/Change/{change}", token=token)
+    listed = glpi_call("GET", f"{cred['url']}/Assistance/Change/{change}/Timeline/Validation", token=token)
+    return item, listed, {int(n) for n in cred["users"].values()}
+
+
+def approved(decision, change):
+    """(True, "") if GLPI shows the owner's approval of exactly this run, else (False, why). Every
+    doubt refuses: a change that cannot be read, that has ended, that begins with another run, an
+    approval that is not all accepted, not asked of the owner and answered by them, or older than a day."""
+    if not change:
+        return False, "this rule runs only under a change the owner has approved, and none was named"
+    if change in read_json(USED):
+        return False, f"change {change} has already been used for a run"
+    try:
+        item, listed, owners = glpi_read(change)
+    except urllib.error.HTTPError as error:
+        if error.code == 404:
+            return False, f"change {change} is not there"
+        return False, f"the approval of change {change} could not be read from GLPI (HTTP {error.code})"
+    except (OSError, ValueError, KeyError, TypeError) as error:
+        return False, f"the approval of change {change} could not be read from GLPI ({clean(type(error).__name__)})"
+    if not isinstance(item, dict) or item.get("is_deleted") or (item.get("status") or {}).get("id") in ENDED:
+        return False, f"change {change} is not open"
+    first = FIRST.match(plain(item.get("content")))
+    wanted = (decision["rule"]["name"], decision["host"], decision["unit"])
+    if not first or (first.group(1), first.group(2), first.group(3) or "") != wanted:
+        return False, f"change {change} does not begin with this run"
+    listed = [e.get("item") if isinstance(e.get("item"), dict) else e for e in listed or [] if isinstance(e, dict)]
+    if item.get("global_validation") != ACCEPTED or not listed or any(v.get("status") != ACCEPTED for v in listed):
+        return False, f"change {change} is not approved"
+    given = [stamp(v.get("approval_date")) for v in listed if v.get("requested_approver_type") == "User"
+             and v.get("requested_approver_id") in owners and (v.get("approver") or {}).get("id") in owners]
+    if not given:
+        return False, f"no approval of change {change} was asked of the owner and given by them"
+    if not -300 <= time.time() - max(given) <= APPROVAL_MAX:
+        return False, f"the approval of change {change} is more than a day old"
+    return True, ""
+
+
+def spend(change):
+    """Remember that a change has had its run: one approval, one run."""
+    now = time.time()
+    with lock:
+        used = {k: v for k, v in read_json(USED).items() if isinstance(v, (int, float)) and now - v < USED_KEPT}
+        used[change] = now
+        write_json(USED, used)
 
 
 def commit():
@@ -270,11 +371,15 @@ def perform(decision, trigger):
         outcome, detail = "refused", "target is not on the rule's allowlist"
     elif rule["mode"] == "shadow":
         outcome, detail = "shadow", f"would run {command_for(rule, unit)}"
+    elif rule["mode"] == "approval" and not (verdict := approved(decision, decision.get("change", "")))[0]:
+        outcome, detail = "refused", verdict[1]
     # noop changes nothing, and verify.sh uses it every time it runs.
     elif rule["runbook"] != "noop" and not take_run(f"{rule['runbook']}|{host}|{unit}"):
         outcome = "refused"
         detail = f"already run {DAILY_LIMIT} times in 24 hours on this target"
     else:
+        if rule["mode"] == "approval":
+            spend(decision["change"])   # before it runs: an approval is for one run, however that run ends
         outcome, detail = run_remote(rule, host, unit)
     try:
         action_log(env, "end", action_id, f"--action={action}", outcome, f"--detail={detail}")
@@ -332,9 +437,11 @@ def parse_run(payload):
     if not isinstance(payload, dict):
         return None
     request = {key: payload.get(key) for key in ("rule", "host", "unit", "ticket", "line")}
+    if "change" in payload:   # the change an approval rule runs under; other rules take none
+        request["change"] = payload["change"]
     if not all(isinstance(value, str) for value in request.values()):
         return None
-    if not TICKET.fullmatch(request["ticket"]) or request["line"] not in LINES:
+    if not TICKET.fullmatch(request["ticket"]) or request["line"] not in LINES or not CHANGE.fullmatch(request.get("change", "")):
         return None
     return request
 
@@ -342,7 +449,10 @@ def parse_run(payload):
 def run_now(rules, request):
     """Run one rule for the service desk and wait. Returns (status, body)."""
     decision = decide_run(rules, request)
-    trigger = f"service desk ticket {request['ticket'] or 'none'} line {request['line']}"
+    trigger = f"service desk ticket {request['ticket'] or 'none'} line {request['line']}" \
+        + (f" change {request['change']}" if request.get("change") else "")
+    if decision is not None:
+        decision["change"] = request.get("change", "")
     if decision is None:
         decision = {"rule": {"name": "unknown", "runbook": "noop", "mode": "shadow"},
                     "host": clean(request["host"]), "unit": clean(request["unit"]), "allowed": False}
@@ -362,8 +472,9 @@ def describe(rule):
         units = rule["units"]
     else:
         units = {rule["host"]: [rule["unit"]]} if rule.get("unit") else {}
-    return {"name": rule["name"], "alert": rule["alert"], "runbook": rule["runbook"],
-            "mode": rule["mode"], "description": rule["description"], "hosts": hosts, "units": units}
+    return dict({"name": rule["name"], "alert": rule.get("alert", ""), "runbook": rule["runbook"],
+                 "mode": rule["mode"], "description": rule["description"], "hosts": hosts, "units": units},
+                **{field: rule[field] for field in PLAN if field in rule})
 
 
 class Handler(BaseHTTPRequestHandler):

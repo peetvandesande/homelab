@@ -1,9 +1,11 @@
 # What each alert would run. `alert` is the rule's exact title in Grafana, and a host
 # or unit that is not listed here is refused. Managed from homelab/runbooks.
 #
-# Every rule is live: the owner decided on 16 December 2026 that all of them act from
-# day one. `mode = "shadow"` switches one off (it records and does nothing), and the
-# hosts lose their permission for it at the next fleet.yml run. `description` is one
+# Every rule an alert matches is live: the owner decided on 16 December 2026 that all of
+# them act from day one. `mode = "shadow"` switches one off (it records and does nothing),
+# and the hosts lose their permission for it at the next fleet.yml run. `mode = "approval"`
+# is for what should not run unasked: such a rule is matched by no alert, and runs only
+# under a change in GLPI that the owner has approved (the last rule here). `description` is one
 # line, offered to the service desk's AI, so it says what the rule does and to whom.
 
 [[rule]]
@@ -78,3 +80,19 @@ alert = "Runbook engine test"
 runbook = "noop"
 mode = "live"
 host = "lexie"
+
+# Asked for by name, never by an alert: the service desk opens a change that begins with
+# the run, and the engine runs it only once it reads in GLPI that the owner approved that
+# change, within a day and once. Each unit is the daemon its service is, so a restart is
+# an outage of that service, seconds to a minute: that is why none of them is on the
+# list a failed unit restarts from by itself. `impact`, `backout` and `checks` go on the
+# change the owner is asked to approve.
+[[rule]]
+name = "restart-core-unit"
+description = "Restart the main daemon of a core service on its host, once the owner has approved the change that asks for it."
+runbook = "restart-unit"
+mode = "approval"
+impact = "The service is down while its daemon restarts, seconds to a minute, and whatever depends on it fails for that long."
+backout = "None is needed: a restart keeps no state. If the daemon does not come back the runbook says so, and the ticket is the owner's."
+checks = "The unit is active after the restart, and the alert on the ticket resolves."
+units = { themis = ["dnsdist.service"], delphi = ["pdns-recursor.service"], pythia = ["pdns.service"], prometheus = ["prometheus.service"], grafana = ["grafana-server.service"], loki = ["loki.service"], forgejo = ["forgejo.service"], glpi = ["nginx.service", "php8.4-fpm.service"], moby = ["docker.service"] }

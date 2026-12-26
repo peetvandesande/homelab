@@ -2,8 +2,9 @@
 
 The rules file is the only list of hosts and units. The runbook_target role and the
 runbook role (the engine's address list) both read it through this, so a rule and the
-permission it needs cannot drift apart. Only live rules count: a shadow rule acts on
-nothing, so it asks nothing of a host.
+permission it needs cannot drift apart. A live rule counts, and so does one that waits
+for an approval, since the engine must be able to carry it out once the owner has
+approved it. A shadow rule acts on nothing, so it asks nothing of a host.
 """
 import tomllib
 
@@ -12,7 +13,7 @@ def runbook_targets(text):
     """{host: {"restart-unit": [units], "rerun-job": [units], "restart-services": bool, ...}}"""
     targets = {}
     for rule in tomllib.loads(text).get("rule", []):
-        if rule.get("mode") != "live":
+        if rule.get("mode") not in ("live", "approval"):
             continue
         kind = rule["runbook"]
         if "units" in rule:

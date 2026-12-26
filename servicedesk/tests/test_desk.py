@@ -589,6 +589,15 @@ class Line2AndThree(Base):
         self.assertEqual(self.w.stage(), "solved")
         self.assertEqual(self.w.ticket()["solved_line"], 2)
 
+    def test_a_rule_that_waits_for_an_approval_is_not_a_lines_to_run(self):
+        self.w.anthropic.say()
+        self.w.responder.reply = dict(self.w.responder.reply, verdict="action-needed", report="Restart docker.",
+                                      runbook={"rule": "restart-core-unit", "host": "moby", "unit": "docker.service"})
+        self.open_ticket(alert(name="docker.service"))
+        self.assertEqual(self.w.engine.runs(), [])
+        self.assertEqual(self.w.stage(), "l3")
+        self.assertNotIn("restart-core-unit", json.dumps(self.w.anthropic.calls))
+
     def test_line_2_runbook_outside_the_engines_list_is_not_run(self):
         self.w.anthropic.say()
         self.w.responder.reply = dict(self.w.responder.reply, verdict="action-needed", report="x",

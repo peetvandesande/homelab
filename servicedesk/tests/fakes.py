@@ -292,6 +292,9 @@ class FakeEngine(Server):
          "description": "Does nothing.", "hosts": ["lexie"], "units": {}},
         {"name": "restart-patched-services", "alert": "Patched but not running the patch", "runbook": "restart-services",
          "mode": "live", "description": "Restart what apt patched.", "hosts": ["moby", "themis", "lexie"], "units": {}},
+        {"name": "restart-core-unit", "alert": "", "runbook": "restart-unit", "mode": "approval",
+         "description": "Restart a core daemon, once approved.", "impact": "i", "backout": "b", "checks": "c",
+         "hosts": ["themis", "moby"], "units": {"themis": ["dnsdist.service"], "moby": ["docker.service"]}},
     ]
 
     def __init__(self):
