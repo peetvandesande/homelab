@@ -253,11 +253,11 @@ after the table was numbered.
   gets a plan as a GLPI change (25 December 2026). The `glpi` role makes the
   account on merge; the desk and the responder need a person's `ci.yml --limit lexie`
   – `servicedesk/CLAUDE.md`, "Planning a request".
-- **The agent carries requests out**, outside the task list: in shadow since its merge
-  (26 December 2026): it writes the change and shows it on the ticket. Going live is one
-  line, `servicedesk_implement_mode: live`, and a person's `ci.yml --limit lexie`. Until
-  fork pull requests are merged on approval, the owner pushes its branch to origin by hand –
-  `servicedesk/CLAUDE.md`, "Carrying a request out".
+- **The agent carries requests out**, outside the task list: live since 26 December 2026,
+  after a shadow run that wrote a file. A request becomes a pull request from
+  responder-bot's fork, and the owner's approval of its change has it checked on talos and
+  merged. `servicedesk_implement_mode: shadow` and a person's `ci.yml --limit lexie` take
+  it back – `servicedesk/CLAUDE.md`, "Carrying a request out".
 - **Problems on recurrence**, outside the task list: in shadow since its merge
   (26 December 2026). Going live is one line, `servicedesk_problems_mode: live`, and a
   person's `ci.yml --limit lexie`, after the calls have been tried against the real GLPI –

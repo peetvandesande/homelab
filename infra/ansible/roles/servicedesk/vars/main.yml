@@ -22,7 +22,7 @@ servicedesk_grafana_password: "{{ (servicedesk_grafana_admin | regex_search(\"(?
 # The agent that carries a request out as a change. `shadow`: it writes the change and shows it on the
 # ticket in a private note, and no pull request is opened. `live`: the change goes on to a pull request from
 # responder-bot's fork. Empty: the agent only plans, and only a ticket assigned to it.
-servicedesk_implement_mode: shadow
+servicedesk_implement_mode: live
 # An alert solved three times in thirty days for one target is a problem. `shadow`: the desk writes to its
 # journal what it would open. `live`: it opens the problem in GLPI, ties the tickets to it, and opens a
 # ticket that asks the agent for a lasting fix. Empty: recurrence is left alone.

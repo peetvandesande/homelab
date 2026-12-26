@@ -230,9 +230,11 @@ line 2's finding is what they decide on. Left to its usual rule – name a runbo
 it answered ticket 30 with "Grafana doesn't need a restart. I'm not naming the runbook." It is the
 desk that says so and never the ticket's text, and all it can lead to is a change that asks the owner.
 
-**The two modes.** `shadow` is how it ships: the agent writes the change, the desk shows it on
+**The two modes.** `shadow` is how it shipped: the agent writes the change, the desk shows it on
 the ticket in a private note, cut at 20,000 characters, and nothing is handed on for a pull
-request. `live` hands it on. Empty, the agent only plans, and only a ticket assigned to it.
+request. `live` hands it on, and is what it is set to since 26 December 2026, after a shadow run
+that wrote a file (ticket 31: one line of a dashboard, nothing outside the scratch copy, no tool
+refused). Empty, the agent only plans, and only a ticket assigned to it.
 
 **What bounds it.** The desk starts the agent on one ticket at most three times by itself
 (the first run, then an answer or a refusal each time); after that it has to be assigned. `DESK_PLANS_PER_DAY` counts
