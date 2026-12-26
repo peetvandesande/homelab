@@ -85,8 +85,6 @@ AGENT_HAS_IT = ("Line 1 reads this as a request, so the agent has it. It writes 
                 "nothing is merged or applied until you have approved it.")
 AGENT_AGAIN = "The questions have an answer, so the agent has taken this ticket up again."
 AGENT_CANNOT = "The agent could not carry this out as a change to the repository."
-ASKED_BY_A_PERSON = ("A person raised this ticket. If one of the runbooks offered does what it asks for, name that runbook even where "
-                     "you find no fault: naming it only asks the owner, who approves or refuses it.")
 AGENT_TO_LINE2 = ("So line 2 looks at it next: it investigates, and where a runbook would do what is asked it proposes "
                   "that runbook for your approval.")
 # What the ticket's history says of a run where the agent carries requests out, where it differs from a plan's.
@@ -1727,11 +1725,11 @@ class Desk:
         rules = self.runbooks() or []
         # A ticket a person raised resolves by nothing, so nothing is run for it unasked: line 2 may only
         # propose what waits for the owner's approval.
-        notes = json.loads(t["history"])
-        if t["kind"] == "other":   # what a person asks for is theirs to ask: the owner decides, by approving or refusing
-            notes = notes + [ASKED_BY_A_PERSON]
-        body = {"ticket": str(t["glpi_id"]), "title": t["title"], "text": t["text"], "notes": "\n".join(notes),
-                "runbooks": [r for r in rules if r.get("mode") == "approval"] if t["kind"] == "other" else rules}
+        # What a person asks for is theirs to ask, so the responder is told that one did, and in its own
+        # instructions, not among the notes: there it is data, and its rule is to name a runbook only as a fix.
+        asked = t["kind"] == "other"
+        body = {"ticket": str(t["glpi_id"]), "title": t["title"], "text": t["text"], "notes": "\n".join(json.loads(t["history"])),
+                "runbooks": [r for r in rules if r.get("mode") == "approval"] if asked else rules, "asked": asked}
         self.q("insert into investigations (at) values (?)", self.clock())
         try:
             answer = self.responder.call("POST", "/investigate", body) or {}

@@ -577,6 +577,7 @@ class Line2AndThree(Base):
         self.assertEqual({r["name"] for r in body_req["runbooks"]},
                          {"restart-failed-unit", "free-disk", "engine-test", "restart-patched-services", "restart-core-unit"})
         self.assertIn("Line 1 triage", body_req["notes"])
+        self.assertIs(body_req["asked"], False)                     # an alert asks for nothing: a runbook is named only as a fix
 
     def test_line_2_can_name_a_runbook_and_the_resolve_solves(self):
         self.w.anthropic.say()
@@ -1728,7 +1729,8 @@ class Implementing(Base):
         self.w.run(300)
         self.assertEqual(self.w.anthropic.calls, [])                # line 1 was not needed: the owner chose the agent
         (asked,) = self.w.responder.to("/investigate")
-        self.assertIn("A person raised this ticket. If one of the runbooks offered does what it asks for, name that runbook", asked[3]["notes"])
+        self.assertIs(asked[3]["asked"], True)                      # the responder is told a person asked, and not in the notes
+        self.assertNotIn("A person raised", asked[3]["notes"])
         self.assertIn("So line 2 looks at it next", self.w.notes(number))
         (change,) = self.g.changes.values()
         self.assertTrue(change["content"].startswith("<p>Runbook: restart-core-unit on moby (docker.service).</p>"))

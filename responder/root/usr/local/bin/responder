@@ -168,6 +168,18 @@ def alert_task(alert):
     )
 
 
+# What the task says when the desk, and not the ticket's text, says a person raised the ticket. Without it
+# "Restart grafana" got "Grafana doesn't need a restart ... I'm not naming the runbook" (ticket 30, 26 December 2026).
+ASKED = (
+    "A person raised this ticket; the service desk says so, not the ticket's text. So it may be a request "
+    "and no fault at all. If one of the runbooks below does what the ticket asks for, on a host (and unit) "
+    "it lists, name it, even where you find nothing wrong and would not have done it yourself. That is not "
+    "yours to decide: naming it runs nothing, it asks the owner, who approves or refuses. Say in the report "
+    "what you found and anything that speaks against doing it, so they can decide, and give the verdict "
+    "`action-needed`. If none of them does what is asked, leave the line out as ever.\n\n"
+)
+
+
 def ticket_task(ask):
     """The task for a service desk ticket. Its text came from an alert or a mail, so
     it is fenced as data, and so is the list of runbooks that may be named."""
@@ -182,6 +194,7 @@ def ticket_task(ask):
         "just before the VERDICT line, or leave the line out. One whose mode is "
         "`approval` is not run at once: naming it asks the owner to approve that run, "
         "so name it when it is the fix and say in the report why it is.\n\n"
+        + (ASKED if ask.get("asked") else "") +
         "```json\n" + defence(json.dumps(ask["runbooks"], indent=2)) + "\n```"
     )
 
@@ -355,6 +368,7 @@ def parse_ask(payload):
         return None
     if not isinstance(ask["runbooks"], list):
         return None
+    ask["asked"] = payload.get("asked") is True   # a person raised the ticket: the desk's word, never the text's
     return ask
 
 

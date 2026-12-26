@@ -220,9 +220,14 @@ it writes the change itself, and the owner's part is to approve it (decided 25 D
    on 26 December, which the owner raised and gave to the agent, and which ended there. Line 2
    investigates with what the agent found, and may propose a runbook for the owner's approval
    ("A runbook that waits for your approval"). Once for a ticket, and with no push of its own:
-   line 2 ends on the owner as it always does. Line 2 is told that a person asked, and to name
-   a runbook that does what is asked even where it finds no fault: the owner decides, by
-   approving or refusing.
+   line 2 ends on the owner as it always does.
+
+**Line 2 is told when a person raised the ticket** (`"asked": true` in what the desk sends, for every
+ticket that did not come from an alert), and the responder then instructs it to name a runbook that
+does what is asked even where it finds no fault: the owner decides, by approving or refusing, and
+line 2's finding is what they decide on. Left to its usual rule – name a runbook only as the fix –
+it answered ticket 30 with "Grafana doesn't need a restart. I'm not naming the runbook." It is the
+desk that says so and never the ticket's text, and all it can lead to is a change that asks the owner.
 
 **The two modes.** `shadow` is how it ships: the agent writes the change, the desk shows it on
 the ticket in a private note, cut at 20,000 characters, and nothing is handed on for a pull

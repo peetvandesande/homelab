@@ -30,7 +30,7 @@ reads the token from there.
 
 ## `/investigate`, for the service desk
 
-`POST /investigate` with the same token takes `{"ticket","title","text","notes","runbooks"}`
+`POST /investigate` with the same token takes `{"ticket","title","text","notes","runbooks"}`, and `"asked"`
 and answers `{"verdict","report","runbook","cost","file","proposed"}` once the
 investigation is done. It queues behind alerts in the same single worker and waits in the
 request, so the desk's line 2 calls it synchronously. It sends **no push of its own**: the
@@ -38,7 +38,9 @@ desk decides what the owner hears. The ticket text is untrusted and fenced like 
 and the prompt lists the runbooks offered (the engine's `GET /runbooks`). Claude may end
 the report with `RUNBOOK: <rule> <host> [unit]` before the VERDICT line; the program
 accepts it only if it names an offered rule and a host (and unit) that rule covers, and
-returns it as `runbook`. A proposed fix goes to `responder-pr` named `Ticket <n>: <title>`.
+returns it as `runbook`. With `"asked": true` – the desk's word that a person raised the ticket – the
+task also says to name a runbook that does what the ticket asks for, fault or none, since naming one
+that waits for approval only asks the owner; only the literal `true` counts. A proposed fix goes to `responder-pr` named `Ticket <n>: <title>`.
 A failed run is a 502 with the reason. `servicedesk/CLAUDE.md`.
 
 ## `/plan`, for the planning agent
