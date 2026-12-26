@@ -1898,6 +1898,75 @@ class ImplementingInShadow(Implementing):
         pass
 
 
+class PullRequestThatNeverCame(Base):
+    """The ticket was told a pull request is being opened; if none comes, it is told that too."""
+
+    def setUp(self):
+        super().setUp()
+        self.d.tick()
+        self.d.implement = "live"
+        self.d.classic = sd.Classic(dict(self.d.cfg["glpi"], classic_url=self.g.url + "/v1", classic_app_token="app"))
+
+    mailed = Implementing.mailed
+    counter = Implementing.counter
+
+    def change(self, ticket, number, status=1):
+        self.g.changes[number] = {"id": number, "name": "A change", "content": "", "external_id": None, "status": {"id": status},
+                                  "team": [], "followups": [], "solutions": [], "sla_ttr": None, "category": None}
+        self.g.links.append((number, ticket))
+
+    def later(self, seconds):
+        self.w.clock.advance(seconds)
+        self.w.run(100)
+
+    def test_the_ticket_is_told_once_when_no_change_names_it_after_a_quarter_of_an_hour(self):
+        number = self.mailed()
+        self.assertIn("its pull request is being opened", self.w.notes(number))
+        self.later(300)
+        self.assertNotIn("no change in GLPI names this ticket", self.w.notes(number))
+        self.later(700)
+        self.assertEqual(self.w.notes(number).count("no change in GLPI names this ticket"), 1)
+        self.assertIn("assign this ticket to the agent again", self.w.notes(number))
+        self.assertEqual(self.counter("plans_total", "unopened"), 1)
+        self.later(3600)
+        self.assertEqual(self.w.notes(number).count("no change in GLPI names this ticket"), 1)
+        self.assertEqual(self.g.sessions, 0)
+
+    def test_nothing_is_said_when_its_change_came(self):
+        number = self.mailed()
+        self.change(number, 40)
+        self.later(2000)
+        self.assertNotIn("no change in GLPI names this ticket", self.w.notes(number))
+        self.assertEqual(self.counter("plans_total", "unopened"), 0)
+
+    def test_an_earlier_change_on_the_ticket_is_not_the_one_awaited(self):
+        self.w.responder.change = dict(self.w.responder.change, verdict="questions", questions="Which alerts?")
+        number = self.mailed()
+        self.change(number, 40, status=14)               # one from before, dropped
+        self.w.responder.change = dict(self.w.responder.change, verdict="change")
+        self.g.tickets[number]["team"].append(dict(AGENT))
+        self.later(70)
+        self.assertEqual(self.w.notes(number).count("its pull request is being opened"), 1)
+        self.later(1000)
+        self.assertEqual(self.w.notes(number).count("no change in GLPI names this ticket"), 1)
+
+    def test_glpi_away_at_the_quarter_hour_asks_again(self):
+        number = self.mailed()
+        self.g.refuse_tied = True
+        self.later(1000)
+        self.assertNotIn("no change in GLPI names this ticket", self.w.notes(number))
+        self.g.refuse_tied = False
+        self.later(100)
+        self.assertIn("no change in GLPI names this ticket", self.w.notes(number))
+
+    def test_a_change_that_could_not_be_handed_on_is_not_waited_for(self):
+        self.w.responder.hands_over = False
+        number = self.mailed()
+        self.later(2000)
+        self.assertIn("could not be handed on", self.w.notes(number))
+        self.assertNotIn("no change in GLPI names this ticket", self.w.notes(number))
+
+
 class NotImplementing(Base):
     """Without DESK_IMPLEMENT_MODE nothing goes to the agent by itself, and the agent only plans."""
 

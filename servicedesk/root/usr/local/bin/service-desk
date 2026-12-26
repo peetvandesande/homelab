@@ -87,6 +87,11 @@ PLAN_OUTCOMES = {"plan": "wrote a plan.", "questions": "asked questions.", "cann
 IMPLEMENT_MODES = ("shadow", "live")
 IMPLEMENT_TIMEOUT = 2700  # its twenty minutes, and a wait behind an investigation and a plan
 ROUNDS = 3                # runs of the agent on one ticket that the desk starts by itself
+PR_WAIT = 900             # a change handed on for a pull request has its change in GLPI within minutes, or never
+NO_PULL_REQUEST = ("The agent's change was handed on for a pull request a quarter of an hour ago, and no change in GLPI names "
+                   "this ticket. Most likely responder-pr could not open the pull request: its journal on lexie says why, and "
+                   "the phone was told. Nothing waits for your approval. Once that is put right, assign this ticket to the "
+                   "agent again.")
 SHOWN_DIFF = 20000        # of a change shown on the ticket in shadow mode
 AGENT_HAS_IT = ("Line 1 reads this as a request, so the agent has it. It writes the change the request asks for; "
                 "nothing is merged or applied until you have approved it.")
@@ -1459,6 +1464,7 @@ class Desk:
                 self.update(t["id"], stage="solved", solved_at=self.clock(), solved_line=max(t["line"] - 1, 0) if t["line"] < 3 else 3)
                 self.recurred(t)
                 continue
+            self.pull_request_due(t)
             if t["kind"] == "other" and t["stage"] in ("l3", "hands") and self.follow_changes(t):
                 continue
             team = assigned(got.get("team"))
@@ -2181,6 +2187,7 @@ class Desk:
         if asks and not NOTHING.fullmatch(asks):
             wrote += f"\n\nOpen questions:\n{asks}"
         if self.implement == "live" and answer.get("proposed") is True:
+            self.handed_on(t)
             return self.plan_back(t, row, "change", "The agent has written the change this ticket asks for, and its pull request is being opened.\n\n"
                                   f"{wrote}\n\nThe pull request gets a change in GLPI, which is named here as soon as it exists. Nothing is "
                                   "merged or applied until you approve that change, and this ticket is solved when it is closed.", cost)
@@ -2192,6 +2199,35 @@ class Desk:
                  + (f"\n\n(cut: {len(shown)} characters in all)" if len(shown) > SHOWN_DIFF else ""), private=True)
         self.plan_back(t, row, "shadow", f"Shadow mode: the agent wrote the change this ticket asks for, and no pull request was opened.\n\n{wrote}\n\n"
                        "The change itself is in the private note above. Nothing has been changed anywhere.", cost)
+
+    def handed_on(self, t):
+        """Note which changes the ticket had when its change went for a pull request, so that one which
+        never comes can be told from those. Nothing is noted if GLPI cannot say, and nothing claimed later."""
+        if not self.classic.ready():
+            return
+        try:
+            tied = self.classic.changes_of(t["glpi_id"])
+        except (Unreachable, HttpError) as error:
+            return log(f"ticket {t['glpi_id']}: the changes tied to it could not be read: {one_line(error)}")
+        self.set_kv(f"handed:{t['id']}", {"at": self.clock(), "after": max(tied or [0])})
+
+    def pull_request_due(self, t):
+        """The ticket was told a pull request is being opened. change-merge ties that pull request's
+        change to the ticket within minutes; if none has come in a quarter of an hour, responder-pr
+        could not open it, which only its journal and the phone were told. The ticket is told once."""
+        key = f"handed:{t['id']}"
+        handed = self.kv(key)
+        if not isinstance(handed, dict) or self.clock() - handed["at"] < PR_WAIT or not self.classic.ready():
+            return
+        try:
+            tied = self.classic.changes_of(t["glpi_id"])
+        except (Unreachable, HttpError) as error:   # asked again at the next poll
+            return log(f"ticket {t['glpi_id']}: the changes tied to it could not be read: {one_line(error)}")
+        self.set_kv(key, None)
+        if any(number > handed["after"] for number in tied):
+            return
+        self.say(t, NO_PULL_REQUEST)
+        self.count("plans_total", "unopened")
 
     def plan_notes(self, number):
         """What has been written on the ticket, oldest first: the owner's answers are among it."""

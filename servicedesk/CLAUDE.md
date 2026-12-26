@@ -254,6 +254,12 @@ these runs with the plans, `responder-pr` opens at most five pull requests a day
 responder's budget is its own. The request's text is fenced for the model, and what the model
 writes reaches GLPI escaped and a pull request with the lines the programs read taken out.
 
+**A pull request that never comes is said too.** The ticket is told its pull request is being opened
+before `responder-pr`, another account, has tried. If no change in GLPI names the ticket a quarter of an
+hour later, the desk says so on it, once, and that the agent can be assigned again. The first live
+request, ticket 31 on 26 December 2026, was told twice that a pull request was coming while
+`responder-pr` failed on an address Forgejo no longer had; only its journal and the phone knew.
+
 **No check has run on a pull request the agent opens**: it comes from responder-bot's fork. Its
 change asks the owner to approve the diff, and the approval is what has it pushed to origin, checked
 on talos and merged ("Carried over on approval" below), as for any fix the responder proposes.
@@ -691,8 +697,8 @@ refusal costs a tidy record, not a window or a merge.
 `/var/lib/service-desk-metrics/service-desk.prom`, linked into node-exporter's textfile
 directory: tickets opened, folded into their cause, open by line, solved by line and outcome, escalations by reason,
 AI cost by line (the planning agent's as `line="plan"`), `service_desk_plans_total{outcome}`
-(plan, questions, cannot, failed, unfiled, limit, off, and change, shadow, unproposed and line2 where it
-carries requests out), `service_desk_l1_consecutive_failures`,
+(plan, questions, cannot, failed, unfiled, limit, off, and change, shadow, unproposed, unopened and line2
+where it carries requests out), `service_desk_l1_consecutive_failures`,
 the spool size, the last GLPI success and the file's own timestamp. Patch windows add `service_desk_changes_total{outcome}`
 (succeeded, failed, unverified, expired, cancelled), `service_desk_change_windows_open` and
 `service_desk_change_plans_unwritten_total`; `service_desk_runbook_changes_total{outcome}` counts the
@@ -745,6 +751,9 @@ solved ticket, a later solve joining, another host or unit, the thirty days, wha
 desk counted, a synthetic alert, GLPI refusing the problem or a tie, GLPI away, no agent, a problem the
 owner closed, escaping, the problem solved after thirty quiet days and not before, the metric, what
 shadow writes and how often, and nothing at all unless the mode says so.
+`PullRequestThatNeverCame` covers the ticket being told, once, when no change names it a quarter of an
+hour after the agent's was handed on, and not when one came, when GLPI could not say, or when nothing
+was handed on.
 `Approvals` covers a runbook that waits for the owner: the change and the request, nothing run
 before the answer, one run on approval, a refusal, a failed or refused run, the engine or GLPI away,
 a ticket solved meanwhile, a week unanswered, and a ticket a person raised.

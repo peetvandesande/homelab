@@ -92,6 +92,7 @@ class FakeGlpi(Server):
         self.links, self.refuse_link = [], False       # (change, ticket) pairs tied through the classic API
         self.stuck = set()                             # (type, id) of members GLPI will not remove
         self.refuse_ask = False                        # whether an approval can be asked for
+        self.refuse_tied = False                       # whether a ticket's changes can be read
         self.problems, self.refuse_problem, self.next_problem = {}, False, 900
         self.problem_links, self.refuse_problem_link = [], False   # (problem, ticket) pairs tied through the classic API
 
@@ -150,6 +151,8 @@ class FakeGlpi(Server):
             self.problem_links.append(pair)
             return 201, {"id": len(self.problem_links), "message": ""}
         tied = re.fullmatch(r"/Ticket/(\d+)/Change_Ticket", path)
+        if tied and method == "GET" and self.refuse_tied:
+            return 400, ["ERROR", "no"]
         if tied and method == "GET":
             return 200, [{"id": n, "changes_id": change, "tickets_id": ticket}
                          for n, (change, ticket) in enumerate(self.links, 1) if ticket == int(tied.group(1))]
