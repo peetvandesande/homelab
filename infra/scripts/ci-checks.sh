@@ -65,7 +65,7 @@ step "the service desk's tests pass" servicedesk_tests
 step "the security reboot's tests pass" reboot_tests
 step "the GitHub alerts poller's tests pass" github_alerts_tests
 step "the visitor count's tests pass" web_visits_tests
-step "the install_files filter's tests pass" install_files_tests
+step "the install_files filter's and the run record's tests pass" install_files_tests
 step "the GLPI agent wrapper's tests pass" glpi_agent_tests
 step "the service list agrees with the fleet and Prometheus" glpi_services_tests
 

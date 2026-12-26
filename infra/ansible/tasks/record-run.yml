@@ -7,6 +7,9 @@
 # Not in check mode, not for a run limited by tags, which leaves parts of the playbook
 # out, and not from the runner, whose own entries say what it applied. A checkout with
 # uncommitted changes is recorded as such, and closes nothing.
+#
+# Ansible gives the tags of a run as a tuple, which is never equal to a list: hence the
+# filter. Without it this was skipped on every run (infra/tests/test_record_run.py).
 - name: Record this run in the action log
   ansible.builtin.script:
     cmd: >-
@@ -23,7 +26,7 @@
   changed_when: false
   when:
     - not ansible_check_mode
-    - ansible_run_tags == ['all']
+    - ansible_run_tags | list == ['all']
     - ansible_skip_tags | length == 0
     - lookup('ansible.builtin.env', 'HOMELAB_APPLY_ON_MERGE') | length == 0
   tags: always
