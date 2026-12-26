@@ -108,6 +108,7 @@ RULE_UIDS=(
   # change-merge.yaml
   change-merge-stuck
   change-merge-unrecorded
+  change-merge-unapplied
   # backup.yaml
   backup-restore-test-stale backup-stale ovh-backup-stale sally-certificate-expiring
   sally-pool-unhealthy sally-tasks-failed sally-on-too-long

@@ -143,7 +143,7 @@ alert tries again.
 unit is not active (NoData alerts too), and `service-desk-ai-failing`, a warning at three
 failed first-line model calls in a row. Neither is sent to the desk.
 
-`change-merge.yaml` has two rules. `change-merge-stuck` is a warning when a change approved in
+`change-merge.yaml` has three rules. `change-merge-stuck` is a warning when a change approved in
 GLPI has waited two hours for its pull request to merge, or `change-merge` on lexie has not read
 both GLPI and Forgejo for fifteen minutes (`servicedesk/CLAUDE.md`, "Merging on approval"). The two
 conditions are added, not joined with `or`: both carry the same labels, and `or` keeps the left
@@ -151,6 +151,9 @@ side alone. NoData is OK, because the rule is provisioned before a person has in
 `change-merge-unrecorded` is a warning when a pull request has been open for fifteen minutes with no
 open change in GLPI that lists it ("Every pull request has a change" there); it is multiplied by
 `change_merge_live`, so shadow mode, which opens no change on purpose, is quiet.
+`change-merge-unapplied` is a warning while a merged change is in review because the action log did
+not show its merge applied: a playbook failed on the runner, the run failed afterwards, or no apply
+was seen in two hours ("Closing on evidence" there). It resolves when a person has closed the change.
 
 `backup.yaml` covers the backups to sally (`sally/CLAUDE.md`): its two staleness
 rules treat NoData as alerting, so it must follow the first backup job.
@@ -172,7 +175,7 @@ ticket, which needs the alert's service to be of high criticality
 ticket needs a person. `sally-pool-unhealthy` stays critical: that is the backups
 themselves at risk, not one night missed.
 
-Seventy-three rules in all, and **a new one goes in `verify.sh`'s `RULE_UIDS`** — the
+Seventy-four rules in all, and **a new one goes in `verify.sh`'s `RULE_UIDS`** — the
 same requirement as `DASHBOARD_UIDS`, and for the same reason: a rule absent
 from the list is not asserted, so a provisioning error would drop it silently.
 `verify.sh` cross-checks the list against the uids in the provisioned files, so

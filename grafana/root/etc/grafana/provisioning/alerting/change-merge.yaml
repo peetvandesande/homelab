@@ -1,6 +1,6 @@
 # change-merge on lexie (homelab/servicedesk), which opens a GLPI change for every pull request and merges
-# the pull request once the owner has approved the change. Managed from homelab/grafana. Both rules go to
-# the service desk like any alert.
+# the pull request once the owner has approved the change, and follows the merge until the action log
+# shows it applied. Managed from homelab/grafana. These rules go to the service desk like any alert.
 apiVersion: 1
 
 groups:
@@ -94,6 +94,61 @@ groups:
             model:
               editorMode: code
               expr: max(change_merge_pulls_without_change{job="node"} * change_merge_live{job="node"})
+              instant: true
+              intervalMs: 1000
+              maxDataPoints: 43200
+              refId: A
+          - refId: B
+            relativeTimeRange:
+              from: 600
+              to: 0
+            datasourceUid: __expr__
+            model:
+              type: threshold
+              expression: A
+              refId: B
+              datasource:
+                type: __expr__
+                uid: __expr__
+              conditions:
+                - type: query
+                  operator:
+                    type: and
+                  query:
+                    params: [B]
+                  reducer:
+                    type: last
+                    params: []
+                  evaluator:
+                    type: gt
+                    params: [0]
+      - uid: change-merge-unapplied
+        title: "Merged change is not shown applied"
+        condition: B
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "A pull request was merged, and the action log does not show the merge applied"
+          description: >-
+            change-merge follows a merged change in the action log. This one is in review in GLPI and says
+            why on the change itself: a playbook or OpenTofu failed on the runner, the run on main failed
+            after the playbooks, or two hours passed with no apply of the commit at all, which is what a
+            failed check on main looks like. Read the run the change names, put it right, and close the
+            change: this resolves when a person has closed, refused or cancelled it.
+            servicedesk/CLAUDE.md, Closing on evidence. No data means it is not installed yet.
+        noDataState: OK
+        execErrState: Alerting
+        isPaused: false
+        data:
+          - refId: A
+            relativeTimeRange:
+              from: 600
+              to: 0
+            datasourceUid: "@@PROM_DS_UID@@"
+            model:
+              editorMode: code
+              expr: max(change_merge_unapplied{job="node"})
               instant: true
               intervalMs: 1000
               maxDataPoints: 43200

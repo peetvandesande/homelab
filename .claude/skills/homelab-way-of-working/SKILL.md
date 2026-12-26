@@ -75,7 +75,14 @@ without asking.
    ruby, jennie, the router or a reboot/act-on-its-own policy – leave that line
    out and leave the PR: the owner is asked for approval on its change in GLPI,
    and the approval merges it. Never force-push; never push to GitHub.
+   If the PR settles a GLPI ticket, put `Ticket: <number>` on a line of its own:
+   the change is tied to the ticket, and the ticket is solved when the change
+   closes. For a material change, give the description `## Impact`, `## Rollout`,
+   `## Backout` and `## Checklist`: they become the change's plans.
 4. Confirm the runner applied it (the host's state, not just a green run).
+   `change-merge` closes the change itself once the action log shows the merge
+   applied. A change with a part for a person stays in review, naming the
+   playbook and hosts, until that run is in the log – so do not close it by hand.
 
 ## Secrets
 

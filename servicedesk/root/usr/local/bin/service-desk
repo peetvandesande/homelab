@@ -57,6 +57,8 @@ PLAN_LIMIT = 10           # plans a day, unless DESK_PLANS_PER_DAY says otherwis
 PLAN_TIMEOUT = 1500       # a plan may wait behind an investigation before its own ten minutes
 PLAN_RETRY = 300          # GLPI away when a plan was due: nothing is spent, and it is tried again after this
 CHANGE_ENDED = (6, 13, 14)   # closed, refused, cancelled: a new plan for the same ticket gets a new change
+CHANGE_CLOSED = 6
+CHANGES_EVERY = 300       # a ticket with the owner is asked for the changes tied to it this often
 PLAN_PICKED_UP = "The planning agent has picked this ticket up. It reads and writes a plan; it changes nothing."
 PLAN_PARTS = ("summary", "impact", "rollout", "backout", "checklist", "files", "questions")
 PLAN_FIELDS = {"impactcontent": "Impact", "rolloutplancontent": "Deployment plan", "backoutplancontent": "Backup plan",
@@ -373,6 +375,12 @@ class Classic:
         if not (isinstance(reply, dict) and reply.get("id")):
             raise HttpError(200, f"not linked: {one_line(reply)}")
 
+    def changes_of(self, ticket):
+        """The numbers of the changes tied to a ticket, whoever tied them."""
+        reply = self.session("GET", f"/Ticket/{int(ticket)}/Change_Ticket", None)
+        rows = reply if isinstance(reply, list) else []
+        return sorted({int(row["changes_id"]) for row in rows if isinstance(row, dict) and str(row.get("changes_id") or "").isdigit()})
+
 
 class Grafana:
     """Alertmanager silences, through Grafana. The token is a service account's, with Editor."""
@@ -506,6 +514,7 @@ class Desk:
         self.db.executescript(SCHEMA_SQL)
         self.glpi = Glpi(config["glpi"], clock)
         self.classic = Classic(config["glpi"])
+        self.changes_looked = {}   # ticket -> when its changes were last asked for
         self.engine = Peer(config["engine_url"], config["engine_token"], 900)
         self.responder = Peer(config["responder_url"], config["responder_token"], 900)
         self.planner = Peer(config["responder_url"], config["responder_token"], PLAN_TIMEOUT)
@@ -1231,6 +1240,8 @@ class Desk:
             if (got.get("status") or {}).get("id") in (5, 6):
                 self.update(t["id"], stage="solved", solved_at=self.clock(), solved_line=max(t["line"] - 1, 0) if t["line"] < 3 else 3)
                 continue
+            if t["kind"] == "other" and t["stage"] in ("l3", "hands") and self.follow_changes(t):
+                continue
             team = assigned(got.get("team"))
             if self.agent is not None and self.plan_wanted(t, ("User", self.agent) in team):
                 self.say(t, PLAN_PICKED_UP)
@@ -1244,6 +1255,44 @@ class Desk:
                 self.post(t, "set_line", line=line)
             elif t["stage"] in ("l1", "l2", "l1_wait", "l2_wait") and ("User", owner) in team and t["kind"] == "other":
                 self.update(t["id"], stage="hands", line=0)   # the owner took it: leave it alone
+
+    def follow_changes(self, t):
+        """A ticket someone raised follows the changes tied to it. Once none is still open and one is
+        closed, the work it asked for was approved, carried out and shown applied, and the ticket is
+        solved naming it. If every one was refused or cancelled the owner is told, once. True if solved.
+
+        This is the one way the program solves a ticket nobody raised from an alert: on a change a
+        person approved, or one of a kind they approved beforehand. An alert ticket is not asked: it
+        is solved by its resolve alone."""
+        now = self.clock()
+        if not self.classic.ready() or now - self.changes_looked.get(t["id"], 0) < CHANGES_EVERY:
+            return False
+        self.changes_looked[t["id"]] = now
+        states = {}
+        try:
+            for number in self.classic.changes_of(t["glpi_id"])[:10]:
+                try:
+                    got = self.glpi.get(number, "Change")
+                except HttpError:
+                    continue   # deleted since
+                status = got.get("status")
+                if not got.get("is_deleted"):
+                    states[number] = status.get("id") if isinstance(status, dict) else status
+        except (Unreachable, HttpError) as error:
+            log(f"ticket {t['glpi_id']}: the changes tied to it could not be read: {one_line(error)}")
+            return False
+        if not states or any(status not in CHANGE_ENDED for status in states.values()):
+            return False
+        name = lambda numbers: ", ".join(f"change {n} ({self.cfg['change_url'].format(id=n)})" for n in numbers)
+        closed = sorted(n for n, status in states.items() if status == CHANGE_CLOSED)
+        if closed:
+            self.solve(t, f"Done under {name(closed)}: approved, carried out and closed. Reopen this ticket if it is not what you asked for.", "change", 3)
+            return True
+        told = self.kv(f"changes_ended:{t['id']}", [])
+        if sorted(states) != told:
+            self.set_kv(f"changes_ended:{t['id']}", sorted(states))
+            self.say(t, f"Nothing was changed for this ticket: {name(sorted(states))} was refused or cancelled. It stays open, and is yours.")
+        return False
 
     # ---- working a line
 

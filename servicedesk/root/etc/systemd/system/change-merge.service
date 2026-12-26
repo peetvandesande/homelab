@@ -20,7 +20,7 @@ ProtectHome=yes
 PrivateTmp=yes
 # What it remembers of each change, and the metrics node-exporter reads through a link in its textfile directory.
 ReadWritePaths=/var/lib/change-merge /var/lib/change-merge-metrics
-# HTTPS out to GLPI and Forgejo, the journal for the action log, and nothing privileged: no SSH key, no sudo.
+# HTTPS out to GLPI, Forgejo and Loki, the journal for the action log, and nothing privileged: no SSH key, no sudo.
 CapabilityBoundingSet=
 RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
 ProtectKernelTunables=yes

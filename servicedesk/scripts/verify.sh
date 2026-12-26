@@ -59,6 +59,11 @@ read_at=$($R "sed -n 's/^change_merge_last_success_timestamp_seconds //p' /var/l
 [[ -n $read_at && $(( $(date +%s) - $(printf '%.0f' "${read_at:-0}") )) -lt 180 ]] \
   && pass "change-merge read GLPI and Forgejo in the last three minutes" \
   || bad "change-merge read GLPI and Forgejo in the last three minutes" "journalctl -u change-merge on lexie"
+$R "grep -q '^LOKI_URL=https://' /etc/change-merge/change-merge.env" \
+  && pass "change-merge knows where the action log is" || bad "change-merge knows where the action log is" "no LOKI_URL: merged changes are not followed"
+unapplied=$($R "sed -n 's/^change_merge_unapplied //p' /var/lib/change-merge-metrics/change-merge.prom")
+[[ $unapplied == 0 ]] && pass "no merged change is waiting, not shown applied" \
+  || bad "no merged change is waiting, not shown applied" "${unapplied:-no metric}; the change in GLPI says why"
 without=$($R "sed -n 's/^change_merge_pulls_without_change //p' /var/lib/change-merge-metrics/change-merge.prom")
 [[ $without == 0 ]] && pass "every open pull request has an open change" \
   || bad "every open pull request has an open change" "${without:-no metric}; journalctl -u change-merge on lexie names them"

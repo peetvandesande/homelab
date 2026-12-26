@@ -30,6 +30,21 @@ A change this program opens has its plans filled in GLPI's own fields: the deplo
 backup plan and the checklist. Only GLPI's classic API can write those, so that is the one thing
 it is used for, and a change keeps empty plans where it is not configured or refuses.
 
+A pull request may name the tickets it settles, each on a line of its own:
+
+  Ticket: 17
+
+The change is then tied to those tickets in GLPI, and each is told when the change is opened, merged
+and closed. A description with the headings Impact, Rollout, Backout and Checklist gives the change
+its plans in the author's own words, ahead of the ones written here.
+
+A merged change is followed to its end. The action log in Loki says whether the runner applied the
+merge and what it left for a person; a change with nothing left is closed, with the run named, and
+one that waits for a person's playbook is in review until the log shows that run from a checkout
+that has the merge. A failed apply, or one never seen, leaves it in review for a person. The log is
+evidence for closing a change and never for merging one. Without LOKI_URL nothing is followed: a
+merged change is closed if it is standard and put in review if not.
+
 It is its own account and its own program because the token it holds can write to the repository
 the estate is deployed from. The service desk, which reads alert text and talks to models, never
 sees that token, and nothing can ask this program to merge: it reads GLPI and decides for itself.
@@ -56,8 +71,16 @@ import urllib.request
 
 EVERY = 60                 # seconds between looks at GLPI
 ACCEPTED = 3               # a validation's status, and a change's global one
-CLOSED, REVIEW, CANCELLED = 6, 8, 14
+CLOSED, REVIEW, TESTING, CANCELLED = 6, 8, 11, 14
 OVER = {5, 6, 8, 13, 14}   # applied, closed, in review, refused, cancelled: nothing is merged for these
+ENDED = {6, 13, 14}        # closed, refused, cancelled: a merged change a person ended is followed no further
+APPLY_WAIT = 2 * 3600      # a merge the action log has not shown applied by then is left in review
+FOLLOW_MAX = 90 * 86400    # a change that waits for a person's playbook is followed this long
+LOKI_SPAN = 29 * 86400     # Loki answers no query over a longer span
+TICKETS_MAX = 5            # the tickets one pull request may name
+APPLY = "apply:merge"      # the runner's entry for a whole merge, from infra/scripts/apply.sh
+PERSON = "person-run:"     # a person's run of a playbook, from infra/ansible/tasks/record-run.yml
+FOLLOWING = "I close this change once the action log shows the merge applied, and say here what is left for a person."
 PAGE = 200                 # changes read from GLPI at a time
 RETRY_MAX = 3600           # a merge Forgejo refuses is tried again, less and less often, up to hourly
 MAX_DIFF = 5 * 1024 * 1024
@@ -65,6 +88,13 @@ ACTION = "merge:pull-request"
 TAGS = re.compile(r"<[^>]*>")
 REPO = r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+"
 STANDARD = re.compile(r"^\s*Change type:\s*standard\s*$", re.I | re.M)
+HEX = re.compile(r"[0-9a-f]{7,64}")
+HEADING = re.compile(r"#{1,6}[ \t]+(.*?)[ \t#]*")
+NOT_PLAN = re.compile(r"\s*(Change|Change type|Pull request|Ticket):", re.I)
+PLAN_HEADS = {"impact": "impactcontent", "impacts": "impactcontent", "rollout": "rolloutplancontent",
+              "deployment plan": "rolloutplancontent", "backout": "backoutplancontent", "backup plan": "backoutplancontent",
+              "checklist": "checklistcontent"}
+PLAN_LABELS = {"rolloutplancontent": "How it lands", "backoutplancontent": "In any case"}
 
 
 class Unreachable(Exception):
@@ -75,6 +105,10 @@ class HttpError(Exception):
     def __init__(self, status, body=""):
         super().__init__(f"HTTP {status}: {body[:200]}")
         self.status, self.body = status, body
+
+
+class NoEvidence(Exception):
+    """The action log could not be read. Nothing is closed on it, and merging goes on."""
 
 
 def log(*message):
@@ -147,10 +181,56 @@ def patch_id(diff, head):
     return hashlib.sha256("\n".join(kept).encode()).hexdigest()[:20]
 
 
+def sections(body):
+    """The plan a pull request's description carries under headings of its own: Impact, Rollout or
+    Deployment plan, Backout or Backup plan, Checklist. {GLPI's field: text}. A line this program
+    reads from a description belongs to no plan."""
+    found, field = {}, None
+    for line in str(body or "").splitlines():
+        head = HEADING.fullmatch(line.strip())
+        if head:
+            field = PLAN_HEADS.get(head.group(1).strip().lower())
+        elif field and not NOT_PLAN.match(line):
+            found.setdefault(field, []).append(line)
+    return {field: text for field, text in ((f, "\n".join(rows).strip()) for f, rows in found.items()) if text}
+
+
+def rich(text, limit=6000):
+    """Text with simple lists as HTML, every part of it escaped."""
+    out, items = [], []
+    for line in str(text)[:limit].splitlines() + [""]:
+        line = line.strip()
+        item = re.match(r"(?:[-*]|[0-9]{1,2}[.)])[ \t]+(?:\[[ xX]\][ \t]+)?(.+)", line)
+        if item:
+            items.append(f"<li>{html.escape(item.group(1), quote=False)}</li>")
+            continue
+        if items:
+            out.append("<ul>" + "".join(items) + "</ul>")
+            items = []
+        if line:
+            out.append(f"<p>{html.escape(line, quote=False)}</p>")
+    return "".join(out)
+
+
+def needs_of(detail):
+    """What apply.sh left for a person, from its entry's detail, "person: ci:lexie,talos hand:router":
+    ({"ci:lexie", "ci:talos"}, ["router"]). The first are playbook and host; the second no playbook applies."""
+    needs, hand = set(), []
+    text = str(detail or "")
+    for token in text[len("person:"):].split() if text.startswith("person:") else []:
+        kind, _, rest = token.partition(":")
+        if kind == "hand" and re.fullmatch(r"[A-Za-z0-9_.-]{1,40}", rest):
+            hand.append(rest)
+        elif re.fullmatch(r"[a-z-]{1,20}", kind):
+            needs.update(f"{kind}:{host}" for host in rest.split(",") if re.fullmatch(r"[a-z0-9-]{1,40}", host))
+    return needs, hand
+
+
 class Classic:
-    """GLPI's classic API, used for one thing: the plans of a change (deployment, backup, checklist),
-    which the high-level API has no property for. A session for each write, ended at once. Without
-    its address and app token in glpi.json there is no classic API, and nothing is written."""
+    """GLPI's classic API, used for what the high-level API has no way to say: the plans of a change
+    (impacts, deployment, backup, checklist), and the tie between a change and a ticket. A session for
+    each call, ended at once. Without its address and app token in glpi.json there is no classic API,
+    and nothing is written."""
 
     def __init__(self, cred):
         self.url, self.app = str(cred.get("classic_url") or "").rstrip("/"), str(cred.get("classic_app_token") or "")
@@ -159,22 +239,33 @@ class Classic:
     def ready(self):
         return bool(self.url and self.app)
 
-    def write(self, number, fields):
-        """Raises HttpError or Unreachable unless GLPI says it updated the change."""
+    def session(self, method, path, body):
+        """One call in a session of its own."""
         head = {"App-Token": self.app}
         session = http("GET", self.url + "/initSession", headers=dict(head, Authorization=f"Basic {self.basic}"), timeout=10)
         if not isinstance(session, dict) or not session.get("session_token"):
             raise HttpError(200, "no session")
         head["Session-Token"] = session["session_token"]
         try:
-            reply = http("PUT", f"{self.url}/Change/{int(number)}", {"input": fields}, head, timeout=10)
-            if not (isinstance(reply, list) and reply and isinstance(reply[0], dict) and reply[0].get(str(int(number))) is True):
-                raise HttpError(200, f"not updated: {one_line(reply)}")
+            return http(method, self.url + path, body, head, timeout=10)
         finally:
             try:
                 http("GET", self.url + "/killSession", headers=head, timeout=10)
             except (HttpError, Unreachable):
                 pass   # GLPI ends an idle session by itself
+
+    def write(self, number, fields):
+        """Raises HttpError or Unreachable unless GLPI says it updated the change."""
+        reply = self.session("PUT", f"/Change/{int(number)}", {"input": fields})
+        if not (isinstance(reply, list) and reply and isinstance(reply[0], dict) and reply[0].get(str(int(number))) is True):
+            raise HttpError(200, f"not updated: {one_line(reply)}")
+
+    def link(self, change, ticket):
+        """Tie a change to a ticket, as the Tickets tab of the one and the Changes tab of the other
+        show it. Raises HttpError or Unreachable unless GLPI says it made the link."""
+        reply = self.session("POST", "/Change_Ticket", {"input": {"changes_id": int(change), "tickets_id": int(ticket)}})
+        if not (isinstance(reply, dict) and reply.get("id")):
+            raise HttpError(200, f"not linked: {one_line(reply)}")
 
 
 class Merger:
@@ -189,7 +280,11 @@ class Merger:
         self.live = config.get("mode", "live") == "live"
         self.listed = re.compile(r"Pull request:\s*" + re.escape(config["forgejo_url"]) + rf"/({REPO})/pulls/([0-9]{{1,9}})(?![0-9A-Za-z/])")
         self.names = re.compile(r"Change:\s*" + re.escape(config["change_url"].format(id="")) + r"([0-9]{1,9})(?![0-9])")
-        self.lists, self.would = {}, set()
+        self.ticket_url = config.get("ticket_url") or config["change_url"].replace("change.form", "ticket.form")
+        self.ticket_line = re.compile(r"^[ \t]*Ticket:[ \t]*(?:#|" + re.escape(self.ticket_url.format(id="")) + r")?([0-9]{1,9})[ \t]*$", re.M)
+        self.loki = str(config.get("loki_url") or "").rstrip("/")
+        self.runner = config.get("runner_host", "talos")
+        self.lists, self.would, self.within = {}, set(), {}
         self.state = self.load()
         self.state.setdefault("since", self.clock())   # pull requests closed before this began are not recorded
 
@@ -204,6 +299,7 @@ class Merger:
         state.setdefault("changes", {})
         state.setdefault("pulls", {})
         state.setdefault("counters", {})
+        state.setdefault("landing", {})   # merged changes followed until the merge is shown applied
         return state
 
     def save(self):
@@ -252,6 +348,18 @@ class Merger:
         s["said"] = (s["said"] + [key])[-40:]
         return True
 
+    def note(self, holder, key, text):
+        """The same words on each ticket the change is tied to, once. A ticket that will not take them
+        does not hold the change up."""
+        for ticket in holder.get("tickets", []):
+            if f"{key}:{ticket}" in holder["said"]:
+                continue
+            try:
+                self.glpi("POST", f"/Assistance/Ticket/{ticket}/Timeline/Followup", {"content": esc(text), "is_private": False})
+            except HttpError as error:
+                log(f"ticket {ticket}: not told ({one_line(error)}): {one_line(text, 80)}")
+            holder["said"] = (holder["said"] + [f"{key}:{ticket}"])[-40:]
+
     def action(self, env, *args):
         """Write to the audit trail. Raises if it could not be written, and the caller then does not act."""
         result = subprocess.run([self.cfg["action_log"], *args], env=dict(os.environ, **env), capture_output=True, text=True, timeout=30)
@@ -294,6 +402,7 @@ class Merger:
             del self.state["changes"][key]
         for s in self.state["changes"].values():
             s.pop("new", None)   # opened in this pass, so GLPI's list did not have it yet
+        self.land()
 
     def open_changes(self):
         query = urllib.parse.quote(";".join(f"status.id!={status}" for status in sorted(OVER)), safe=";=!:")
@@ -417,10 +526,14 @@ class Merger:
     def plans(self, number, s, p, name):
         """Fill the plans of a change this program opened, once. They are for people: nothing waits
         for them, and one GLPI will not take is tried again on each look while the change is open."""
-        if s.get("planned") or not self.classic.ready() or not (p.get("merged") or p.get("state") == "open"):
+        if not self.classic.ready() or not (p.get("merged") or p.get("state") == "open"):
+            return
+        fields = self.plan_fields(p, name)
+        digest = hashlib.sha256(json.dumps(fields, sort_keys=True).encode()).hexdigest()[:16]
+        if s.get("planned") in (True, digest):   # True: written before the description could carry a plan
             return
         try:
-            self.classic.write(number, self.plan_fields(p, name))
+            self.classic.write(number, fields)
         except (HttpError, Unreachable) as error:
             if not s.get("unplanned"):
                 log(f"change {number}: GLPI's classic API would not take its plans: {one_line(error)}")
@@ -428,10 +541,11 @@ class Merger:
             s["unplanned"] = True
             return
         s.pop("unplanned", None)
-        s["planned"] = True
+        s["planned"] = digest
 
     def plan_fields(self, p, name):
-        """How a pull request lands, the way back, and what to check, in GLPI's own fields."""
+        """How a pull request lands, the way back, and what to check, in GLPI's own fields. What its
+        description says under headings of its own comes first, in the author's words."""
         standard, merged = self.standard(p), bool(p.get("merged"))
         if merged:
             first = [f"Pull request {name} was merged in Forgejo before this change was opened."]
@@ -448,10 +562,41 @@ class Merger:
         before = ["Its checks have passed on the head commit."] + ([] if standard else [f"{self.owner_name} has approved this change, for the diff as it is."])
         after = ["The runner's run on main has passed.", "Every host the runner does not reach has had its playbook run.", "No new alert has followed."]
         items = lambda tag, rows: f"<{tag}>" + "".join(f"<li>{esc(row)}</li>" for row in rows) + f"</{tag}>"
-        return {"rolloutplancontent": items("ol", rollout),
-                "backoutplancontent": "".join(f"<p>{esc(row)}</p>" for row in backout),
-                "checklistcontent": ("" if merged else "<p><b>Before the merge</b></p>" + items("ul", before))
-                                    + "<p><b>After</b></p>" + items("ul", after)}
+        fields = {"rolloutplancontent": items("ol", rollout),
+                  "backoutplancontent": "".join(f"<p>{esc(row)}</p>" for row in backout),
+                  "checklistcontent": ("" if merged else "<p><b>Before the merge</b></p>" + items("ul", before))
+                                      + "<p><b>After</b></p>" + items("ul", after)}
+        for field, text in sections(p.get("body")).items():
+            label = f"<p><b>{PLAN_LABELS[field]}</b></p>" if field in PLAN_LABELS else ""
+            fields[field] = rich(text) + label + fields.get(field, "")
+        return fields
+
+    # ---- the tickets a pull request names
+
+    def tie(self, number, s, p, name):
+        """Tie the change to each ticket its pull request names on a line "Ticket: <number>", and say so
+        on both, once. The tie in GLPI is for people; the followups name each other whatever it does."""
+        known = s.setdefault("tickets", [])
+        for ticket in [int(n) for n in dict.fromkeys(self.ticket_line.findall(str(p.get("body") or "")))][:TICKETS_MAX]:
+            if ticket in known or ticket in s.get("no_ticket", []):
+                continue
+            try:
+                got = self.glpi("GET", f"/Assistance/Ticket/{ticket}") or {}
+            except HttpError:
+                got = {}
+            if not got or got.get("is_deleted") or (got.get("status") or {}).get("id") == CLOSED:
+                s["no_ticket"] = s.get("no_ticket", []) + [ticket]
+                self.tell(number, s, f"noticket:{ticket}", f"Pull request {name} names ticket {ticket}, which is closed or not there, so this change is not tied to it.")
+                continue
+            if self.classic.ready():
+                try:
+                    self.classic.link(number, ticket)
+                except (HttpError, Unreachable) as error:
+                    log(f"change {number}: not tied to ticket {ticket} in GLPI: {one_line(error)}")
+            known.append(ticket)
+            self.tell(number, s, f"ticket:{ticket}", f"Pull request {name} names ticket {ticket}, so this change covers it: {self.ticket_url.format(id=ticket)}")
+        self.note(s, "tied", f"Change {number} covers this ticket: {self.cfg['change_url'].format(id=number)} It carries pull request {name}, "
+                  f"“{one_line(p.get('title'), 120)}”. I write here when it is merged, and when it is applied and closed.")
 
     def ask(self, number, s, p, name):
         """Ask the owner to approve a change this program opened. GLPI lets only them answer."""
@@ -486,12 +631,13 @@ class Merger:
         except HttpError as error:
             return self.tell(number, s, f"unread:{name}:{error.status}", f"I cannot read pull request {name} (HTTP {error.status}), so I will not merge it.")
         if p.get("merged") or p.get("state") != "open":
-            return self.over(number, s, p, name)
+            return self.over(number, s, p, repo, name)
         if s.get("mine"):
             self.plans(number, s, p, name)
         problem = self.unfit(p, repo, name, number)
         if problem:
             return self.tell(number, s, *problem)
+        self.tie(number, s, p, name)
         head = p["head"]["sha"]
         plan = f"{name}@{patch_id(self.forgejo('GET', f'/repos/{repo}/pulls/{pr}.diff', raw=True), head)}"
         if s.get("plan") != plan:
@@ -520,23 +666,41 @@ class Merger:
     def names_this(self, p, number):
         return str(number) in self.names.findall(str(p.get("body") or ""))
 
-    def over(self, number, s, p, name):
+    def over(self, number, s, p, repo, name):
         """The pull request was merged or closed in Forgejo, and not by this program. If it names this
         change, the change follows it; a change that merely lists it is only told."""
         named = self.names_this(p, number)
         if p.get("merged"):
             who, standard = quiet((p.get("merged_by") or {}).get("login") or "someone", 40), self.standard(p)
+            end = None
+            if named:
+                self.tie(number, s, p, name)
+                end = self.landing(number, s, p, repo, name, p.get("merge_commit_sha") or (p.get("head") or {}).get("sha"),
+                                   standard, stamp(p.get("merged_at")) or self.clock())
+            last = FOLLOWING if end == TESTING else "I have closed this change." if standard else "This change is now in review, for you to close."
             s.update(done=True, note=f"Pull request {name} was merged in Forgejo by {who}" + (
                 ". It does not name this change, so I leave the change as it is." if not named else
-                ", as a standard change, which needs no approval. I have closed this change." if standard else
-                ", not on an approval here. This change is now in review, for you to close."))
+                f", as a standard change, which needs no approval. {last}" if standard else
+                f", not on an approval here. {last}"))
             if named:
-                s["end"] = CLOSED if standard else REVIEW
+                s["end"] = end
             return self.finish(number, s)
         if not named:
             return self.tell(number, s, f"closed:{name}", f"Pull request {name} is closed, so I will not merge it.")
+        self.tie(number, s, p, name)
+        self.note(s, "cancelled", f"Change {number} is cancelled: pull request {name} was closed without being merged.")
         s.update(done=True, end=CANCELLED, note=f"Pull request {name} was closed without being merged, so I have cancelled this change.")
         return self.finish(number, s)
+
+    def landing(self, number, s, p, repo, name, sha, standard, since):
+        """The status a merged change gets now. With a Loki to read the action log from it is followed
+        until the merge is shown applied; without one it ends as it did before there was anything to read."""
+        self.note(s, "merged", f"Change {number}: pull request {name} is merged." + (" I write here again when it is applied and closed." if self.loki else ""))
+        if not self.loki:
+            return CLOSED if standard else REVIEW
+        self.state["landing"][str(number)] = {"repo": repo, "pr": int(p["number"]), "name": name, "sha": str(sha or ""), "since": since,
+                                              "tickets": list(s.get("tickets", [])), "said": []}
+        return TESTING
 
     def finish(self, number, s):
         """Say what is still unsaid about a pull request that is merged or closed, then give the change
@@ -609,10 +773,11 @@ class Merger:
             return
         self.action(env, "end", action_id, f"--action={ACTION}", "succeeded", f"--detail=change {number}")
         standard = self.standard(p)
-        s.update(done=True, end=CLOSED if standard else REVIEW, note=(
+        end = self.landing(number, s, p, repo, name, head, standard, self.clock())
+        s.update(done=True, end=end, note=(
             f"Merged pull request {name} at commit {head[:10]}, on {self.owner_name}'s approval. The runner applies what it can reach, "
             "and its run names the playbook for any host it cannot. "
-            + ("A standard change, so I have closed it." if standard else "This change is now in review, for you to close.")))
+            + (FOLLOWING if end == TESTING else "A standard change, so I have closed it." if standard else "This change is now in review, for you to close.")))
         self.count("merged")
         log(f"change {number}: merged {name} at {head}")
         try:   # the pull request says why it was merged; the merge stands without it
@@ -637,6 +802,160 @@ class Merger:
                              f"({one_line(error.body) or error.status}). It needs a person; I will go on when it is up to date.")
         self.tell(number, s, f"rebased:{head}", f"Approved. main has moved, so I have rebased pull request {name} onto it and am waiting for its checks. The diff is the same.")
 
+    # ---- a merged change is followed until the action log shows it applied
+
+    def land(self):
+        if not self.loki:
+            return
+        for key in sorted(self.state["landing"], key=int):
+            try:
+                if self.follow(int(key), self.state["landing"][key]):
+                    del self.state["landing"][key]
+            except Unreachable:
+                raise
+            except NoEvidence as error:
+                log(f"the action log cannot be read, so no change is closed on it now: {one_line(error)}")
+                return
+            except Exception as error:  # one bad change never stops the rest
+                log(f"change {key}: {one_line(error)}")
+
+    def follow(self, number, at):
+        """One look at a merged change. True once there is nothing more to follow."""
+        now = self.clock()
+        try:
+            item = self.glpi("GET", f"/Assistance/Change/{number}") or {}
+        except HttpError as error:
+            if error.status == 404:
+                return True
+            raise
+        if item.get("is_deleted") or (item.get("status") or {}).get("id") in ENDED or now - at["since"] > FOLLOW_MAX:
+            return True    # a person ended it, or it has waited long enough: theirs now
+        if at.get("state") == "unapplied":
+            return False   # in review until a person ends it, and counted for the alert until then
+        if not at.get("sure"):   # a rebase may have given the merge another commit than the one approved
+            try:
+                merged = (self.forgejo("GET", f"/repos/{at['repo']}/pulls/{at['pr']}") or {}).get("merge_commit_sha")
+            except HttpError:
+                merged = None
+            at.update(sha=str(merged or at["sha"]), sure=True)
+        if not HEX.fullmatch(at["sha"]):
+            return self.unapplied(number, at, "Forgejo does not say which commit the merge made")
+        if at.get("state") == "person":
+            return self.by_person(number, at)
+        return self.by_runner(number, at, now)
+
+    def actions(self, match, since):
+        """The action log's entries since then whose line has that text, oldest first. Each carries
+        the host Alloy shipped it from as _host, which the host writing the entry does not choose."""
+        now = self.clock()
+        query = urllib.parse.urlencode({"query": '{identifier="homelab-action"} |= "' + match + '"', "direction": "forward", "limit": "1000",
+                                        "start": f"{int(max(since, now - LOKI_SPAN))}000000000", "end": f"{int(now) + 60}000000000"})
+        try:
+            got = http("GET", f"{self.loki}/loki/api/v1/query_range?{query}", timeout=20)
+        except (HttpError, Unreachable) as error:
+            raise NoEvidence(str(error)) from None
+        found = []
+        for stream in ((got or {}).get("data") or {}).get("result") or []:
+            for when, line in stream.get("values") or []:
+                try:
+                    entry = json.loads(line)
+                except ValueError:
+                    continue
+                if isinstance(entry, dict) and entry.get("phase") == "finished":
+                    found.append((int(when), dict(entry, _host=(stream.get("stream") or {}).get("host"))))
+        return [entry for _, entry in sorted(found, key=lambda pair: pair[0])]
+
+    def by_runner(self, number, at, now):
+        """Has the runner applied the merge? Its own entries for the commit say, and the status of the
+        checks on that commit says its whole run ended well, OpenTofu included."""
+        entries = [e for e in self.actions(at["sha"], at["since"] - 300) if e.get("commit") == at["sha"] and e.get("_host") == self.runner]
+        failed = next((e for e in entries if e.get("outcome") == "failed"), None)
+        if failed:
+            return self.unapplied(number, at, f"{quiet(failed.get('action'), 60)} failed on the runner"
+                                  + (f" ({quiet(failed['detail'])})" if failed.get("detail") else "") + (f": {quiet(failed['url'], 200)}" if failed.get("url") else ""))
+        whole = next((e for e in reversed(entries) if e.get("action") == APPLY), None)
+        late = now - at["since"] > APPLY_WAIT
+        if whole is None:
+            return late and self.unapplied(number, at, "two hours on, the action log shows no apply of it by the runner")
+        if whole.get("outcome") != "succeeded":
+            return self.unapplied(number, at, f"the runner did not apply it ({quiet(whole.get('outcome'), 20)})")
+        checks = (self.forgejo("GET", f"/repos/{at['repo']}/commits/{at['sha']}/status") or {}).get("state") or "pending"
+        if checks in ("failure", "error"):
+            return self.unapplied(number, at, "its run on main failed after the playbooks" + (f": {quiet(whole['url'], 200)}" if whole.get("url") else ""))
+        if checks != "success":
+            return late and self.unapplied(number, at, "two hours on, its run on main has not ended")
+        run = f": {quiet(whole['url'], 200)}" if whole.get("url") else ""
+        needs, hand = needs_of(whole.get("detail"))
+        if any(e.get("action") == "tofu:apply" and e.get("outcome") == "refused" for e in entries):
+            hand.append("OpenTofu, whose plan deletes or replaces something")
+        if not needs and not hand:
+            return self.close(number, at, f"The runner applied the merge of pull request {at['name']}, commit {at['sha'][:10]}{run}.")
+        by_playbook = {}
+        for need in sorted(needs):
+            by_playbook.setdefault(need.split(":")[0], []).append(need.split(":")[1])
+        text = f"The runner applied what it reaches of pull request {at['name']}, commit {at['sha'][:10]}{run}."
+        if needs:
+            text += (" Left for a person, from a checkout that has this commit: "
+                     + "; ".join(f"{playbook}.yml for {', '.join(hosts)}" for playbook, hosts in by_playbook.items())
+                     + ". I close this change when the action log shows each of those runs.")
+        if hand:
+            text += f" Changed as well, and applied by no playbook: {', '.join(hand)}. Close this change yourself once that is done."
+        self.glpi("PATCH", f"/Assistance/Change/{number}", {"status": REVIEW})
+        self.tell(number, at, "person", text)
+        self.note(at, "person", f"Change {number} is merged and partly applied. A person still has to apply the rest, and I write here when it is closed.")
+        at.update(state="person", needs=sorted(needs), hand=hand)
+        return not needs
+
+    def by_person(self, number, at):
+        """Has a person run each playbook the change waits for, on each host, from a checkout that has
+        the merge? An entry counts if the host it names is the host that shipped it."""
+        done = set()
+        for e in self.actions(PERSON, at["since"] - 300):
+            need = f"{str(e.get('action'))[len(PERSON):]}:{e.get('targets')}"
+            if (str(e.get("action")).startswith(PERSON) and e.get("outcome") == "succeeded" and need in at["needs"]
+                    and e.get("_host") == e.get("targets") and e.get("detail") != "uncommitted"
+                    and self.has(at["repo"], at["sha"], str(e.get("commit") or ""))):
+                done.add(need)
+        if set(at["needs"]) - done:
+            return False
+        if at.get("hand"):
+            self.tell(number, at, "handleft", "Every playbook this change waited for has run. What no playbook applies is still yours: "
+                      f"{', '.join(at['hand'])}. Close this change once that is done.")
+            return True
+        return self.close(number, at, f"Every playbook this change waited for has run from a checkout that has the merge: {', '.join(at['needs'])}.")
+
+    def has(self, repo, sha, commit):
+        """True if a checkout at that commit has the merge: nothing is in the merge's history that is not in its own."""
+        if commit == sha:
+            return True
+        if not HEX.fullmatch(commit):
+            return False
+        if (sha, commit) not in self.within:
+            try:
+                self.within[(sha, commit)] = (self.forgejo("GET", f"/repos/{repo}/compare/{commit}...{sha}") or {}).get("total_commits") == 0
+            except HttpError:
+                self.within[(sha, commit)] = False   # a commit Forgejo does not have
+        return self.within[(sha, commit)]
+
+    def close(self, number, at, why):
+        self.tell(number, at, "closed", f"{why} I have closed this change.")
+        self.note(at, "closed", f"Change {number} is applied and closed: {self.cfg['change_url'].format(id=number)} {why}")
+        self.glpi("PATCH", f"/Assistance/Change/{number}", {"status": CLOSED})
+        self.count("closed")
+        log(f"change {number}: closed, {one_line(why)}")
+        return True
+
+    def unapplied(self, number, at, why):
+        """Merged, and not shown applied. It stays in review for a person, and is counted until they end it."""
+        self.tell(number, at, "unapplied", f"Pull request {at['name']} is merged, but I cannot show it applied: {why}. "
+                  "This change is in review until a person has looked into it and closed it.")
+        self.note(at, "unapplied", f"Change {number} is merged, but not shown applied: {why}. It waits for a person.")
+        self.glpi("PATCH", f"/Assistance/Change/{number}", {"status": REVIEW})
+        at["state"] = "unapplied"
+        self.count("unapplied")
+        log(f"change {number}: not shown applied, {one_line(why)}")
+        return False
+
     # ---- metrics
 
     def write_metrics(self, ok):
@@ -653,6 +972,14 @@ class Merger:
                 ("changes_opened_total", "counter", "Changes opened for a pull request that named none.", counters.get("opened", 0)),
                 ("plans_unwritten_total", "counter", "Changes whose plans GLPI's classic API would not take, each counted once.", counters.get("unplanned", 0)),
                 ("pulls_without_change", "gauge", "Open pull requests with no open change that lists them.", len(self.state.get("without", []))),
+                ("closed_total", "counter", "Merged changes closed because the action log showed the merge applied.", counters.get("closed", 0)),
+                ("unapplied_total", "counter", "Merged changes left in review because their merge was not shown applied.", counters.get("unapplied", 0)),
+                ("applying", "gauge", "Merged changes waiting for the runner to apply the merge.",
+                 sum(1 for at in self.state["landing"].values() if not at.get("state"))),
+                ("waiting_for_person", "gauge", "Merged changes in review until a person has run a playbook.",
+                 sum(1 for at in self.state["landing"].values() if at.get("state") == "person")),
+                ("unapplied", "gauge", "Merged changes whose merge was not shown applied, in review until a person ends them.",
+                 sum(1 for at in self.state["landing"].values() if at.get("state") == "unapplied")),
                 ("approved_waiting", "gauge", "Approved changes whose pull request is not merged yet.", len(waiting)),
                 ("oldest_approved_seconds", "gauge", "How long the oldest of those has been approved.", max(waiting, default=0)),
                 ("live", "gauge", "1 when it merges, 0 in shadow mode.", int(self.live)),
@@ -677,6 +1004,8 @@ def load_config(env=os.environ):
             "forgejo_token": env["FORGEJO_TOKEN"], "repos": env.get("CHANGE_MERGE_REPOS", "peet/homelab").split(),
             "mode": env.get("CHANGE_MERGE_MODE", "live"),
             "change_url": "https://itsm.sogode.com/front/change.form.php?id={id}",
+            "ticket_url": "https://itsm.sogode.com/front/ticket.form.php?id={id}",
+            "loki_url": env.get("LOKI_URL", ""), "runner_host": env.get("RUNNER_HOST", "talos"),
             "state": env.get("CHANGE_MERGE_STATE", "/var/lib/change-merge/state.json"),
             "prom": env.get("CHANGE_MERGE_PROM", "/var/lib/change-merge-metrics/change-merge.prom"),
             "action_log": "/usr/local/bin/action-log"}

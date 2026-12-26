@@ -76,3 +76,14 @@
         offsite_dumps:
           - name: glpi.sql
             command: mariadb-dump --single-transaction --routines --triggers glpi
+
+# Last, on each host that got this far: change-merge closes a merged change in GLPI on
+# this entry, where the runner could not apply the merge itself.
+- name: Record the run
+  hosts: lexie:moby:forgejo:glpi
+  gather_facts: false
+  tasks:
+    - name: Record this run for the changes that wait for it
+      ansible.builtin.import_tasks: tasks/record-run.yml
+      vars:
+        record_run_playbook: offsite

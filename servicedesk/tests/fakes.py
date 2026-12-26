@@ -133,6 +133,10 @@ class FakeGlpi(Server):
                 return 400, ["ERROR_GLPI_ADD", "You don't have permission to perform this action."]
             self.links.append(pair)
             return 201, {"id": len(self.links), "message": ""}
+        tied = re.fullmatch(r"/Ticket/(\d+)/Change_Ticket", path)
+        if tied and method == "GET":
+            return 200, [{"id": n, "changes_id": change, "tickets_id": ticket}
+                         for n, (change, ticket) in enumerate(self.links, 1) if ticket == int(tied.group(1))]
         found = re.fullmatch(r"/Change/(\d+)", path)
         if not found or method != "PUT":
             return 404, None

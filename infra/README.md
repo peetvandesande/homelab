@@ -34,6 +34,7 @@ Success means all four of these:
 | A change's plans are in GLPI's own fields | Impacts, Deployment plan, Backup plan and Checklist, with the reason left in the description, whoever opens the change. Only GLPI's classic API can write them, so it is on again, for lexie alone and for that one write (decided 24 December 2026) – `servicedesk/CLAUDE.md`, "The plans of a change"; `glpi/CLAUDE.md`, invariant 3 |
 | A request can be planned by an agent | A ticket assigned to `homelab-agent` in GLPI gets an implementation plan, written read-only by the responder at $0.50 a run and filed as a change linked to the ticket. It asks on the ticket when it cannot plan, and carries nothing out (decided 25 December 2026) – `servicedesk/CLAUDE.md`, "Planning a request" |
 | A missed backup does not wake anyone | A guest's backup to sally, OVH's of ruby and jennie, and the off-site copy each alert as a warning when a night is missed, and become a Medium ticket. A pool at risk on sally is still critical (decided 25 December 2026) – `grafana/CLAUDE.md`, "Alerting" |
+| A merged change is closed on evidence | `change-merge` follows a merge in the action log: applied by the runner with nothing left, the change is closed; left for a person, it is in review until the log shows their playbook run from a checkout that has the merge; failed or never seen, it stays in review and alerts. A pull request names the tickets it settles (`Ticket: 17`), and a ticket someone raised is solved once its changes are closed (decided 25 December 2026) – `servicedesk/CLAUDE.md`, "Closing on evidence" |
 | A change that waits for the owner | Is approved in GLPI: the change lists the pull request, the pull request names the change, and the owner's approval merges it, through `change-merge` on lexie (decided 24 December 2026) – `servicedesk/CLAUDE.md`, "Merging on approval" |
 | Git home | Forgejo primary, mirrored to GitHub, with a separate deploy runner acting only on `main` |
 | Restarts | Staggered service restarts by runbook, DNS hosts one at a time |
@@ -76,8 +77,11 @@ approval". The owner's approval in GLPI is the person; the protection of `main` 
 Every pull request has a change in GLPI: `change-merge` opens one within a minute and writes its
 address into the pull request's description. A change that need not wait for a person is a standard
 change, and says so with a line of its own in that description, `Change type: standard`; nobody is
-asked, and the change is closed when the pull request is merged. Without that line the owner is asked
-for approval on the change, and the approval merges it.
+asked. Without that line the owner is asked for approval on the change, and the approval merges it.
+Either kind is closed by `change-merge` once the action log shows the merge applied, and waits in
+review while a person still has a playbook to run for it – `servicedesk/CLAUDE.md`, "Closing on
+evidence". A line `Ticket: <number>` in the description ties the change to the ticket it settles, and
+the headings `## Impact`, `## Rollout`, `## Backout` and `## Checklist` there fill the change's plans.
 
 ## Landing a change
 
@@ -108,7 +112,8 @@ Then, in the Forgejo web UI at `https://git.sogode.com/peet/homelab`:
    branch as the compare. Forgejo also offers a link right after the push.
 2. Give it a title and a short description: what changed and what the runner will do
    on merge. Unless the change exposes a service or touches an outward-facing path, add
-   the line `Change type: standard`.
+   the line `Change type: standard`. If it settles a ticket, add `Ticket: <number>` on a
+   line of its own.
 3. Wait for `checks / checks (push)` to pass. If the branch is behind `main`, use
    **Update branch** and wait for the checks again.
 4. Merge with **Rebase and merge**, and tick **Delete branch after merge**. If the
@@ -175,7 +180,12 @@ by `ansible-playbook deploy-access.yml`. See what a merge would do without apply
 
 It can only reach the services whose roles are safe to run unattended. `pistis`,
 `lenora`, `talos`, `lexie`, `ruby` and `jennie` are out of its reach, and a change to
-any of them is printed for a person.
+any of them is printed for a person, with the playbook and the hosts to run it for. The
+same list goes into the action log as the merge's own entry, `apply:merge`, and each
+person-run playbook records its run there too: that is what closes the merge's change in
+GLPI (`servicedesk/CLAUDE.md`, "Closing on evidence"). A new directory or role the runner
+does not reach needs a row in `apply.sh`'s `person_rows`, or its changes wait for a
+person to close them.
 
 A change to `FLEET` runs `enrol.yml`, which re-issues any reachable host whose
 certificate names differ, through talos's restricted key on pistis. pistis allows

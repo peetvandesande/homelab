@@ -26,3 +26,6 @@ servicedesk_change_merge_token: "{{ (servicedesk_own | regex_search(\"(?m)^CHANG
 servicedesk_change_merge_mode: live
 servicedesk_change_merge_repos:
   - peet/homelab
+# Where change-merge reads the action log, to follow a merged change until the merge is shown
+# applied. Empty, it follows nothing: a merged change is closed if standard and put in review if not.
+servicedesk_change_merge_loki: https://loki.home:3100

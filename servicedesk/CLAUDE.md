@@ -114,7 +114,10 @@ once per ticket.
    no-action verdict solves them, anything else goes to line 3. Each issue of the report is
    its own ticket, naming the others from that report, with the host where the report knows
    it (`estate-report/CLAUDE.md`).
-3. **A ticket nobody raised from an alert is never solved by the program.** The desk polls
+3. **A ticket nobody raised from an alert is solved by the program only on a closed change.** Once
+   no change tied to it is still open and one is closed, the work it asked for was approved, carried
+   out and shown applied, and the desk solves it naming that change ("Tickets follow their changes"
+   below). Nothing else solves one. The desk polls
    GLPI every minute for new tickets that are not its own (mailed or hand-opened), runs line 1
    (a category and a summary, no runbook), line 2, and always ends on line 3 with the
    findings. If the owner assigns any ticket to the Line 1 or Line 2 group it runs that line;
@@ -163,8 +166,9 @@ minute, when the ticket is opened or later, whether the owner holds it or line 3
    change is opened. So does a reason why no plan could be written, or why the run did not
    finish (a timeout, the budget spent). Each says what the run cost.
 4. Whatever came of it, the agent comes off the ticket, the owner and `Line 3 – Owner` go on,
-   and the phone gets one push, titled `📝 <ticket title>`. The ticket is never solved by the
-   program, and nothing on the estate is changed: a plan is for the owner to judge.
+   and the phone gets one push, titled `📝 <ticket title>`. Nothing on the estate is changed: a
+   plan is for the owner to judge. The ticket is solved only when a change tied to it is closed
+   ("Tickets follow their changes" below), the plan's own or the one a pull request brought.
 
 **Again.** Answer its questions in a followup and assign the ticket to `homelab-agent` again:
 that is a new run with its own $0.50, and it reads the answer. A new plan for a ticket whose
@@ -261,7 +265,8 @@ Change: https://itsm.sogode.com/front/change.form.php?id=4
 
 It then says on the change what an approval will merge – the title, commit, files and line counts –
 and asks `peet` for approval. On the approval it merges with `rebase`, deletes the branch, says so on
-the change and on the pull request, and puts the change in Review for the owner to close.
+the change and on the pull request, and follows the merge until the action log shows it applied
+("Closing on evidence" below): the change is then closed, or left in review saying what it waits for.
 
 A change written by hand works too, if both lines are there before `change-merge` looks: a pull request
 that already names a change is not given another, and the approval is then asked by hand (Approvals,
@@ -285,9 +290,63 @@ person applies), the way back (a revert by pull request) and what to check befor
 change's Deployment plan, Backup plan and Checklist ("The plans of a change" below). A change written
 by hand keeps whatever its author put there.
 
-**The change follows its pull request**, whoever merges or closes it, and says who did. Merged: a
-standard change is closed and a normal one goes to Review, for the owner to close. Closed unmerged: the
-change is cancelled. This holds for a change written by hand too, once the pull request names it.
+**The pull request can carry the plan itself.** A description with the headings `## Impact`,
+`## Rollout` (or `Deployment plan`), `## Backout` (or `Backup plan`) and `## Checklist` gives the
+change those sections in the author's words, each ahead of what `change-merge` writes for every pull
+request; Impacts has nothing else. A description edited later rewrites them. The lines the programs
+read (`Change:`, `Ticket:`, `Change type:`) are part of no plan.
+
+**The pull request names the tickets it settles**, each on a line of its own: `Ticket: 17`, or the
+ticket's address. The change is tied to each in GLPI (its Tickets tab), and each ticket is told when
+the change is opened, merged, applied and closed, or cancelled. At most five, and a ticket that is
+closed or not there is said on the change and left. The desk then solves a ticket someone raised
+once its changes are closed – "Tickets follow their changes" below.
+
+**The change follows its pull request**, whoever merges or closes it, and says who did. Merged: it
+goes to Testing and is followed until the merge is shown applied, standard or not ("Closing on
+evidence" below). Closed unmerged: the change is cancelled. This holds for a change written by hand
+too, once the pull request names it.
+
+### Closing on evidence
+
+A merged change is closed by the program, on what the action log shows, and by the owner only when
+the log cannot show it (decided 25 December 2026). `change-merge` reads the log in Loki each minute:
+
+| What the log shows for the merge commit | The change |
+|---|---|
+| Nothing yet | Testing, for up to two hours |
+| The runner's `apply:merge` succeeded, the checks' status on that commit is success, nothing left for a person | **Closed**, naming the run |
+| The same, with something left for a person | Review, saying which playbook for which hosts; **closed** when the log shows each of those runs from a checkout that has the merge |
+| The same, with something no playbook applies (the router, OpenTofu the runner refused) | Review, for the owner to close |
+| A playbook or OpenTofu failed, the run failed afterwards, or no apply was seen in two hours | Review, saying why, and `change-merge-unapplied` in `grafana/` warns until a person has closed, refused or cancelled it |
+
+`infra/scripts/apply.sh` writes the `apply:merge` entry around the whole merge: its detail says
+what is left for a person, as `person: ci:lexie outside:jennie,ruby hand:router`, from one table in
+that script (pattern, then playbook and hosts). A path the runner does not reach and no row names is
+`hand`, so a gap in the table leaves a change in review and never closes one early. The person-run
+playbooks (`ci`, `platform`, `ca`, `outside`, `fleet`, `offsite`, `sally`) end with
+`infra/ansible/tasks/record-run.yml`, which writes `person-run:<playbook>` on each host that got
+that far, with the checkout's commit; not in check mode, not for a run limited by tags, and marked
+`uncommitted` from a checkout with changes of its own, which closes nothing.
+
+What it takes an entry for: the runner's must have been shipped by talos, and a person's by the host
+it names (the `host` label Alloy puts on the stream, which the writer of the line does not choose);
+the commit must be the merge's own, or for a person's run one whose history has it, which Forgejo is
+asked. **The log is evidence for closing a change and never for merging one**: whoever can write to a
+host's journal can at most get a merged change closed early or left in review.
+
+A change the owner closes, refuses or cancels meanwhile is followed no further. If Loki cannot be
+read nothing is closed and merging goes on. Without `LOKI_URL` in its environment
+(`servicedesk_change_merge_loki`) nothing is followed: a merged change is closed if it is standard
+and put in review if not, as before.
+
+### Tickets follow their changes
+
+The desk asks GLPI every five minutes for the changes tied to each ticket someone raised that is
+with the owner. While any is open nothing happens. Once none is and one is closed, the ticket is
+solved, naming the change, and GLPI closes it a week later unless it is reopened. If every one was
+refused or cancelled the ticket is told so once and stays the owner's. An alert ticket is not asked:
+its change may be the fix, but only its resolve proves it (invariant 2).
 
 A pull request merged before its change was opened – inside the first minute, or while `change-merge`
 was stopped – still gets one, which says so. Those closed before `change-merge` first ran with this
@@ -367,8 +426,10 @@ then says on each change what it would merge, opens no change, and merges and re
 `/var/lib/change-merge-metrics/change-merge.prom`, linked into node-exporter's textfile directory:
 `change_merge_merged_total`, `change_merge_refused_total`, `change_merge_approved_waiting`,
 `change_merge_oldest_approved_seconds`, `change_merge_changes_opened_total`,
-`change_merge_plans_unwritten_total`, `change_merge_pulls_without_change`, `change_merge_live`, and
-when GLPI and Forgejo were last both read. `change-merge-stuck` in `grafana/` warns when an approved change has waited two hours or
+`change_merge_plans_unwritten_total`, `change_merge_pulls_without_change`, `change_merge_live`,
+`change_merge_closed_total` and `change_merge_unapplied_total`, the gauges `change_merge_applying`,
+`change_merge_waiting_for_person` and `change_merge_unapplied`, and when GLPI and Forgejo were last
+both read. `change-merge-unapplied` warns while a merged change is not shown applied. `change-merge-stuck` in `grafana/` warns when an approved change has waited two hours or
 neither has been read for fifteen minutes, and `change-merge-unrecorded` when a pull request has
 been open for fifteen minutes with no open change.
 
@@ -441,7 +502,14 @@ change: one opened and the owner asked, once however often it is looked at; a st
 nobody; the change following a pull request merged or closed in Forgejo; one merged before it was
 recorded; a description Forgejo refuses, a change GLPI refuses, and text that tries to list a second
 pull request. And the plans: each kind's wording, written once, tried again and counted once when
-GLPI refuses, a wrong app token, no classic API, and a change written by hand left alone.
+GLPI refuses, a wrong app token, no classic API, and a change written by hand left alone; the plan a
+description carries, and one edited later. The tickets a pull request names: tied and told once, by
+number or address, closed or missing ones, a refused tie, a cancelled change. And closing on
+evidence, against a local server standing in for Loki: each row of its table, an entry from another
+host or for another commit, a merge that got another commit, a run that proves nothing, Loki away, a
+restart, and text in the log that tries to pass as what is left. `test_desk.py`'s
+`FollowsItsChanges` covers the desk's side: solved on a closed change, waiting while one is open,
+given back when all were dropped, and an alert ticket left to its resolve.
 `test_changes.py` covers the patch windows: each host's own token and DESK_TOKEN refused, both 409s,
 429, every 503 with its clean-up, success, failure, a verification that never recovers, expiry, a late
 close, a restart mid-window, a repeated close, escaping, and every silence excluding the heartbeat;

@@ -3,6 +3,10 @@
 
   id=$(action-log start --action playbook:dns --targets dns)
   action-log end "$id" --action playbook:dns succeeded
+  action-log record --action person-run:ci --targets lexie succeeded
+
+`record` writes both lines at once, for something already done where no id can be
+carried from its start to its end: a person's run of a playbook.
 
 Each call writes one JSON line to the journal under the identifier homelab-action.
 Alloy ships it to Loki: query {identifier="homelab-action"}. An entry that has a
@@ -69,8 +73,20 @@ def main():
     end.add_argument("outcome", choices=["succeeded", "failed", "refused", "shadow"])
     end.add_argument("--detail", default="")
 
+    record = commands.add_parser("record")
+    record.add_argument("--action", required=True)
+    record.add_argument("--targets", required=True)
+    record.add_argument("outcome", choices=["succeeded", "failed", "refused", "shadow"])
+    record.add_argument("--detail", default="")
+
     args = parser.parse_args()
-    if args.command == "start":
+    if args.command == "record":
+        action_id = uuid.uuid4().hex[:12]
+        write({"id": action_id, "phase": "started", "action": args.action, "targets": args.targets})
+        write({"id": action_id, "phase": "finished", "action": args.action, "targets": args.targets,
+               "outcome": args.outcome, "detail": args.detail})
+        print(action_id)
+    elif args.command == "start":
         action_id = uuid.uuid4().hex[:12]
         write({"id": action_id, "phase": "started", "action": args.action, "targets": args.targets})
         print(action_id)

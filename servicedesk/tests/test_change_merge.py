@@ -74,6 +74,15 @@ class Glpi(Web):
         self.changes = {}
         self.create_reply = self.ask_reply = None   # a (status, body) GLPI answers with instead
         self.sessions, self.classic_reply = 0, None   # classic sessions open now; a (status, body) to refuse an update with
+        self.tickets, self.links, self.refuse_link = {}, [], False   # tickets by number; (change, ticket) pairs tied
+
+    def ticket(self, number=17, status=2):
+        self.tickets[number] = {"id": number, "name": "A request", "status": {"id": status}, "is_deleted": False, "followups": []}
+        return self.tickets[number]
+
+    def heard(self, number=17):
+        """What a ticket was told."""
+        return " | ".join(self.tickets[number]["followups"])
 
     def add(self, number=4, content=None, status=1, **more):
         self.changes[number] = dict({"id": number, "name": "Update a thing", "is_deleted": False, "global_validation": 1,
@@ -121,6 +130,11 @@ class Glpi(Web):
         if path == "/killSession":
             self.sessions -= 1
             return 200, True
+        if path == "/Change_Ticket" and method == "POST":
+            if self.refuse_link:
+                return 400, ["ERROR_GLPI_ADD", "You don't have permission to perform this action."]
+            self.links.append((body["input"]["changes_id"], body["input"]["tickets_id"]))
+            return 201, {"id": len(self.links), "message": ""}
         found = re.fullmatch(r"/Change/(\d+)", path)
         if not found or method != "PUT":
             return 404, None
@@ -137,6 +151,15 @@ class Glpi(Web):
             return self.classic(method, path[3:], body, self.calls[-1][3])
         if path == "/token":
             return 200, {"access_token": "t", "expires_in": 3600}
+        ticket = re.fullmatch(r"/Assistance/Ticket/(\d+)(/Timeline/Followup)?", path)
+        if ticket:
+            t = self.tickets.get(int(ticket.group(1)))
+            if t is None:
+                return 404, None
+            if ticket.group(2):
+                t["followups"].append(body["content"])
+                return 201, {"id": len(t["followups"])}
+            return 200, {k: v for k, v in t.items() if k != "followups"}
         public = lambda c: {k: v for k, v in c.items() if k not in ("validations", "followups")}
         if path == "/Assistance/Change" and method == "GET":
             start = int(dict(urllib.parse.parse_qsl(query)).get("start", 0))
@@ -177,6 +200,8 @@ class Forgejo(Web):
         self.main = "m1"
         self.pulls, self.diffs, self.checks = {}, {}, {}
         self.merge_reply, self.update_reply, self.edit_reply = (200, None), (200, None), None
+        self.merged_as = None      # the commit a merge makes on main, when a rebase gave it another than the head
+        self.later = set()         # commits whose history has every merge: a checkout as main is now
 
     def add(self, number=131, body="Change: https://itsm.example/front/change.form.php?id=4", head="h1", checks="success", **more):
         self.pulls[number] = dict({"number": number, "title": "glpi-agent: 1.22", "body": body, "state": "open", "merged": False,
@@ -205,6 +230,11 @@ class Forgejo(Web):
         comment = re.fullmatch(rf"/repos/{REPO}/issues/(\d+)/comments", path)
         if comment:
             return 201, {"id": 1}
+        compare = re.fullmatch(rf"/repos/{REPO}/compare/(\w+)\.\.\.(\w+)", path)
+        if compare:   # what the second has that the first lacks
+            if compare.group(1) == "unknown":
+                return 404, {"message": "not found"}
+            return 200, {"total_commits": 0 if compare.group(1) in self.later | {compare.group(2)} else 1, "commits": []}
         if path == f"/repos/{REPO}/pulls":
             asked = dict(urllib.parse.parse_qsl(query))
             return 200, [p for p in self.pulls.values() if p["state"] == asked["state"]] if asked.get("page", "1") == "1" else []
@@ -227,16 +257,40 @@ class Forgejo(Web):
             return self.update_reply
         if tail == "/merge":
             if self.merge_reply[0] == 200:
-                p.update(merged=True, state="closed")
+                p.update(merged=True, state="closed", merge_commit_sha=self.merged_as or p["head"]["sha"])
             return self.merge_reply
         return 200, p
 
 
+class Loki(Web):
+    """The action log as Loki answers for it: the entries whose line has the text asked for, with the
+    host that shipped each as the stream's label."""
+
+    def __init__(self):
+        super().__init__()
+        self.entries = []
+
+    def say(self, host, **entry):
+        self.entries.append((host, entry))
+
+    def answer(self, method, path, body, query):
+        if path != "/loki/api/v1/query_range":
+            return 404, None
+        asked = dict(urllib.parse.parse_qsl(query))
+        text = re.search(r'\|= "([^"]*)"', asked["query"]).group(1)
+        assert asked["query"].startswith('{identifier="homelab-action"}') and int(asked["start"]) < int(asked["end"])
+        return 200, {"status": "success", "data": {"resultType": "streams", "result": [
+            {"stream": {"host": host, "identifier": "homelab-action"}, "values": [[str(n), json.dumps(entry)]]}
+            for n, (host, entry) in enumerate(self.entries, 1) if text in json.dumps(entry)]}}
+
+
 class Base(unittest.TestCase):
     listed = f"<p>Update the agent.</p><p>Pull request: https://git.example/{REPO}/pulls/131</p>"
+    follows = False   # whether there is an action log to follow a merged change in
 
     def setUp(self):
         self.g, self.f = Glpi(), Forgejo()
+        self.loki = Loki() if self.follows else None
         self.dir = tempfile.TemporaryDirectory()
         self.now = 1_800_000_000.0
         self.actions = os.path.join(self.dir.name, "actions")
@@ -248,6 +302,8 @@ class Base(unittest.TestCase):
     def close(self):
         self.g.stop()
         self.f.stop()
+        if self.loki:
+            self.loki.stop()
         self.dir.cleanup()
 
     def action_log_works(self, works):
@@ -264,6 +320,7 @@ class Base(unittest.TestCase):
                                         "password": "p", "users": {"peet": OWNER}}, **more),
                           "forgejo_url": "https://git.example", "forgejo_token": "tok", "repos": [REPO], "mode": mode,
                           "change_url": "https://itsm.example/front/change.form.php?id={id}",
+                          "loki_url": self.loki.url if self.loki else "",
                           "state": os.path.join(self.dir.name, "state.json"), "prom": os.path.join(self.dir.name, "m.prom"),
                           "action_log": self.log}, clock=lambda: self.now)
 
@@ -938,6 +995,347 @@ class Plans(Wired):
         self.assertEqual((head["app-token"], head["authorization"]), ("app", "Basic " + base64.b64encode(b"service-desk:p").decode()))
         (put,) = self.puts()
         self.assertEqual(sorted(put[2]["input"]), ["backoutplancontent", "checklistcontent", "rolloutplancontent"])
+
+
+class Described(Wired):
+    """A pull request's description can carry the plan, under headings of its own."""
+
+    classic = True
+    body = ("Move the thing.\n\n## Impact\nGrafana restarts, a minute.\n\n## Rollout\n1. Merge.\n2. The runner applies <monitoring>.\n\n"
+            "## Backout\nRevert it.\n\n## Checklist\n- [ ] Dashboards load\n- The alert is quiet\n\n## Notes\nNot a plan.\n")
+
+    def test_its_sections_come_first_in_the_changes_own_fields(self):
+        self.f.add(body=self.body)
+        self.run_once()
+        change = self.g.only()
+        self.assertEqual(change["impactcontent"], "<p>Grafana restarts, a minute.</p>")
+        self.assertTrue(change["rolloutplancontent"].startswith(
+            "<ul><li>Merge.</li><li>The runner applies &lt;monitoring&gt;.</li></ul><p><b>How it lands</b></p><ol><li>peet approves"))
+        self.assertTrue(change["backoutplancontent"].startswith("<p>Revert it.</p><p><b>In any case</b></p><p>Revert the merge"))
+        self.assertTrue(change["checklistcontent"].startswith(
+            "<ul><li>Dashboards load</li><li>The alert is quiet</li></ul><p><b>Before the merge</b></p>"))
+        self.assertNotIn("Not a plan", "".join(str(v) for v in change.values()))
+
+    def test_the_lines_this_program_reads_are_no_part_of_a_plan(self):
+        self.f.add(body="## Checklist\n- Works\nTicket: 17\nChange type: standard\n")
+        self.run_once()                           # the Change line is written under the last heading
+        self.f.pulls[131]["title"] = "another title, same plan"
+        self.run_once()
+        change = self.g.only()
+        self.assertTrue(change["checklistcontent"].startswith("<ul><li>Works</li></ul><p><b>Before the merge</b></p>"))
+        self.assertNotIn("Ticket", change["checklistcontent"])
+        self.assertNotIn("change.form.php", change["checklistcontent"])
+        self.assertEqual(len(self.g.to("PUT", "/v1/Change/41")), 1)
+
+    def test_a_description_edited_later_rewrites_the_plans_once(self):
+        self.f.add(body="")
+        self.run_once()
+        self.assertNotIn("impactcontent", self.g.only())
+        self.f.pulls[131]["body"] += "\n## Impact\nNone to speak of.\n"
+        for _ in range(3):
+            self.run_once()
+        self.assertEqual(self.g.only()["impactcontent"], "<p>None to speak of.</p>")
+        self.assertEqual(len(self.g.to("PUT", "/v1/Change/41")), 2)
+
+
+class Tickets(Wired):
+    """A pull request names the tickets it settles, and each is told what becomes of the change."""
+
+    classic = True
+    names = "Change: https://itsm.example/front/change.form.php?id=4\n\nTicket: 17\n"
+
+    def test_a_named_ticket_is_tied_to_the_change_and_both_are_told_once(self):
+        self.g.ticket()
+        self.g.add(content=self.listed)
+        self.f.add(body=self.names)
+        for _ in range(3):
+            self.run_once()
+        self.assertEqual(self.g.links, [(4, 17)])
+        self.assertEqual(len(self.g.tickets[17]["followups"]), 1)
+        self.assertIn("Change 4 covers this ticket: https://itsm.example/front/change.form.php?id=4", self.g.heard())
+        self.assertIn("names ticket 17, so this change covers it: https://itsm.example/front/ticket.form.php?id=17", self.g.said())
+        self.assertEqual(self.g.sessions, 0)
+
+    def test_the_ticket_hears_of_the_merge(self):
+        self.g.ticket()
+        self.approved_change(body=self.names)
+        self.run_once()
+        self.assertEqual(len(self.merges()), 1)
+        self.assertIn("Change 4: pull request peet/homelab#131 is merged.", self.g.heard())
+
+    def test_a_ticket_given_by_its_address_or_with_a_hash_counts_and_one_in_a_sentence_does_not(self):
+        for number in (17, 18, 19):
+            self.g.ticket(number)
+        self.g.add(content=self.listed)
+        self.f.add(body=self.names.replace("Ticket: 17", "See Ticket: 19 for more.\nTicket: #18\nTicket: https://itsm.example/front/ticket.form.php?id=17"))
+        self.run_once()
+        self.assertEqual(sorted(self.g.links), [(4, 17), (4, 18)])
+        self.assertEqual(self.g.heard(19), "")
+
+    def test_a_ticket_that_is_closed_or_not_there_is_said_once_and_not_tied(self):
+        self.g.ticket(17, status=6)
+        self.g.add(content=self.listed)
+        self.f.add(body=self.names + "Ticket: 99\n")
+        for _ in range(3):
+            self.run_once()
+        self.assertEqual((self.g.links, self.g.heard()), ([], ""))
+        self.assertEqual(self.g.said().count("which is closed or not there"), 2)
+
+    def test_no_more_than_five_tickets(self):
+        for number in range(1, 9):
+            self.g.ticket(number)
+        self.g.add(content=self.listed)
+        self.f.add(body=self.names.replace("Ticket: 17", "\n".join(f"Ticket: {n}" for n in range(1, 9))))
+        self.run_once()
+        self.assertEqual(len(self.g.links), 5)
+
+    def test_a_tie_glpi_refuses_still_leaves_each_naming_the_other(self):
+        self.g.ticket()
+        self.g.refuse_link = True
+        self.g.add(content=self.listed)
+        self.f.add(body=self.names)
+        self.run_once()
+        self.run_once()
+        self.assertEqual(self.g.links, [])
+        self.assertEqual(len(self.g.tickets[17]["followups"]), 1)
+        self.assertEqual(len(self.g.to("POST", "/v1/Change_Ticket")), 1)
+
+    def test_a_cancelled_change_tells_its_ticket(self):
+        self.g.ticket()
+        self.g.add(content=self.listed)
+        self.f.add(body=self.names)
+        self.run_once()
+        self.f.pulls[131]["state"] = "closed"
+        self.run_once()
+        self.assertEqual(self.g.changes[4]["status"], {"id": 14})
+        self.assertIn("Change 4 is cancelled", self.g.heard())
+
+    def test_a_pull_request_merged_at_once_still_ties_its_ticket(self):
+        self.g.ticket()
+        self.g.add(content=self.listed)
+        self.f.add(body=self.names + "Change type: standard\n", merged=True, state="closed", merged_by={"login": "homelab-bot"})
+        self.run_once()
+        self.assertEqual(self.g.links, [(4, 17)])
+        self.assertIn("is merged", self.g.heard())
+
+
+SHA = "abc1234def"      # the approved commit, which the merge puts on main as it is
+LATER = "fed9876abc"    # main further on
+
+
+class Landing(Wired):
+    """A merged change is followed in the action log until the merge is shown applied."""
+
+    follows = True
+    classic = True
+    names = "Change: https://itsm.example/front/change.form.php?id=4\n\nTicket: 17\n"
+
+    def merged(self, **pull):
+        self.g.ticket()
+        self.approved_change(**dict({"head": SHA, "body": self.names}, **pull))
+        self.run_once()
+        self.assertEqual(len(self.merges()), 1)
+
+    def runner(self, detail="person: none", outcome="succeeded", host="talos", action="apply:merge", sha=SHA):
+        self.loki.say(host, action=action, phase="finished", outcome=outcome, commit=sha, detail=detail, url="https://git.example/runs/9")
+
+    def person(self, playbook="ci", host="lexie", commit=LATER, shipped_by=None, detail=""):
+        self.loki.say(shipped_by or host, action=f"person-run:{playbook}", phase="finished", outcome="succeeded", commit=commit,
+                      targets=host, detail=detail)
+
+    def status(self, number=4):
+        return self.g.changes[number]["status"]["id"]
+
+    def test_a_merged_change_waits_in_testing_and_is_closed_when_the_runner_has_applied_it(self):
+        self.merged()
+        self.assertEqual(self.status(), 11)
+        self.assertIn("I close this change once the action log shows the merge applied", self.g.said())
+        self.run_once()
+        self.assertEqual((self.status(), self.metric("applying")), (11, 1))
+        self.loki.say("talos", action="apply:merge", phase="started", commit=SHA, targets="monitoring")
+        self.runner(action="playbook:monitoring", detail="")
+        self.run_once()
+        self.assertEqual(self.status(), 11)       # one playbook is not the whole apply
+        self.runner()
+        self.run_once()
+        self.assertEqual(self.status(), 6)
+        self.assertIn("The runner applied the merge of pull request peet/homelab#131, commit abc1234def: https://git.example/runs/9. I have closed this change.", self.g.said())
+        self.assertIn("Change 4 is applied and closed: https://itsm.example/front/change.form.php?id=4", self.g.heard())
+        self.assertEqual((self.metric("closed_total"), self.metric("applying"), self.metric("unapplied")), (1, 0, 0))
+        said = len(self.g.changes[4]["followups"])
+        self.run_once()
+        self.assertEqual(len(self.g.changes[4]["followups"]), said)
+
+    def test_an_entry_another_host_shipped_is_not_the_runners(self):
+        self.merged()
+        self.runner(host="moby")
+        self.run_once()
+        self.assertEqual(self.status(), 11)
+
+    def test_an_entry_for_another_commit_says_nothing_of_this_one(self):
+        self.merged()
+        self.runner(sha=LATER, detail=f"after {SHA}")
+        self.run_once()
+        self.assertEqual(self.status(), 11)
+
+    def test_the_merge_commit_is_asked_of_forgejo(self):
+        self.f.merged_as = LATER                  # a rebase onto main gave it another commit
+        self.merged()
+        self.f.checks[LATER] = "success"
+        self.runner()
+        self.run_once()
+        self.assertEqual(self.status(), 11)
+        self.runner(sha=LATER)
+        self.run_once()
+        self.assertEqual(self.status(), 6)
+
+    def test_a_failed_playbook_leaves_it_in_review_and_is_counted_until_a_person_ends_it(self):
+        self.merged()
+        self.runner(action="playbook:apps", outcome="failed", detail="")
+        self.runner(outcome="failed")
+        self.run_once()
+        self.assertEqual(self.status(), 8)
+        self.assertIn("is merged, but I cannot show it applied: playbook:apps failed on the runner: https://git.example/runs/9", self.g.said())
+        self.assertIn("Change 4 is merged, but not shown applied", self.g.heard())
+        self.assertEqual((self.metric("unapplied"), self.metric("unapplied_total")), (1, 1))
+        said = len(self.g.changes[4]["followups"])
+        self.run_once()
+        self.m = self.merger()                    # and after a restart
+        self.run_once()
+        self.assertEqual((len(self.g.changes[4]["followups"]), self.metric("unapplied")), (said, 1))
+        self.g.changes[4]["status"] = {"id": 6}   # the owner looked, and closed it
+        self.run_once()
+        self.assertEqual((self.metric("unapplied"), self.metric("unapplied_total")), (0, 1))
+
+    def test_an_apply_never_seen_is_left_in_review_after_two_hours(self):
+        self.merged()
+        self.run_once(7000)
+        self.assertEqual(self.status(), 11)
+        self.run_once(300)
+        self.assertEqual(self.status(), 8)
+        self.assertIn("two hours on, the action log shows no apply of it by the runner", self.g.said())
+
+    def test_a_run_that_failed_after_the_playbooks_is_not_applied(self):
+        self.merged()
+        self.runner()
+        self.f.checks[SHA] = "pending"            # OpenTofu and the drift report are still to come
+        self.run_once()
+        self.assertEqual(self.status(), 11)
+        self.f.checks[SHA] = "failure"
+        self.run_once()
+        self.assertEqual(self.status(), 8)
+        self.assertIn("its run on main failed after the playbooks", self.g.said())
+
+    def test_a_runner_that_does_not_apply_is_said(self):
+        self.merged()
+        self.runner(outcome="refused")
+        self.run_once()
+        self.assertEqual(self.status(), 8)
+        self.assertIn("the runner did not apply it (refused)", self.g.said())
+
+    def test_what_is_left_for_a_person_keeps_it_in_review_until_their_playbook_has_run(self):
+        self.merged()
+        self.runner(detail="person: ci:lexie,talos outside:ruby")
+        self.run_once()
+        self.assertEqual((self.status(), self.metric("waiting_for_person")), (8, 1))
+        self.assertIn("Left for a person, from a checkout that has this commit: ci.yml for lexie, talos; outside.yml for ruby. "
+                      "I close this change when the action log shows each of those runs.", self.g.said())
+        self.assertIn("A person still has to apply the rest", self.g.heard())
+        self.f.later = {LATER}
+        self.person("ci", "lexie")
+        self.person("outside", "ruby")
+        self.run_once()
+        self.assertEqual(self.status(), 8)        # talos is still to come
+        self.m = self.merger()                    # and after a restart
+        self.person("ci", "talos", commit=SHA)    # from a checkout at the merge itself
+        self.run_once()
+        self.assertEqual(self.status(), 6)
+        self.assertIn("Every playbook this change waited for has run from a checkout that has the merge: ci:lexie, ci:talos, outside:ruby. I have closed this change.",
+                      self.g.said())
+        self.assertIn("Change 4 is applied and closed", self.g.heard())
+        self.assertEqual((self.metric("waiting_for_person"), self.metric("closed_total")), (0, 1))
+
+    def test_a_run_that_proves_nothing_does_not_close_it(self):
+        self.merged()
+        self.runner(detail="person: ci:lexie")
+        self.run_once()
+        self.f.later = {LATER}
+        self.person(commit="0ddba11")                      # a checkout from before the merge
+        self.person(commit="unknown")                      # a commit Forgejo does not have
+        self.person(shipped_by="moby")                     # another host says lexie was done
+        self.person(detail="uncommitted")                  # a checkout with changes of its own
+        self.person("fleet")                               # another playbook
+        self.run_once()
+        self.assertEqual(self.status(), 8)
+        self.person()
+        self.run_once()
+        self.assertEqual(self.status(), 6)
+
+    def test_what_no_playbook_applies_is_left_to_the_owner_to_close(self):
+        self.merged()
+        self.runner(detail="person: hand:router")
+        self.run_once()
+        self.assertEqual(self.status(), 8)
+        self.assertIn("Changed as well, and applied by no playbook: router. Close this change yourself once that is done.", self.g.said())
+        self.assertEqual(self.m.state["landing"], {})
+        self.assertEqual(self.metric("waiting_for_person"), 0)
+
+    def test_playbooks_and_something_by_hand_ends_with_the_owner(self):
+        self.merged()
+        self.runner(detail="person: ci:lexie hand:router")
+        self.run_once()
+        self.person(commit=SHA)
+        self.run_once()
+        self.assertEqual(self.status(), 8)
+        self.assertIn("Every playbook this change waited for has run. What no playbook applies is still yours: router.", self.g.said())
+        self.assertEqual(self.m.state["landing"], {})
+
+    def test_an_opentofu_plan_the_runner_refused_is_for_a_person(self):
+        self.merged()
+        self.runner(action="tofu:apply", outcome="refused", detail="plan deletes or replaces a resource")
+        self.runner()
+        self.run_once()
+        self.assertEqual(self.status(), 8)
+        self.assertIn("applied by no playbook: OpenTofu, whose plan deletes or replaces something", self.g.said())
+
+    def test_an_action_log_that_cannot_be_read_closes_nothing_and_stops_no_merge(self):
+        self.loki.down = True
+        self.merged()
+        self.runner()
+        self.assertTrue(self.run_once())
+        self.assertEqual(self.status(), 11)
+        self.loki.down = False
+        self.run_once()
+        self.assertEqual(self.status(), 6)
+
+    def test_a_change_a_person_ended_is_followed_no_further(self):
+        self.merged()
+        self.g.changes[4]["status"] = {"id": 6}
+        said = len(self.g.changes[4]["followups"])
+        self.runner(outcome="failed")
+        self.run_once()
+        self.assertEqual((len(self.g.changes[4]["followups"]), self.m.state["landing"]), (said, {}))
+
+    def test_a_standard_change_merged_by_its_author_is_followed_too(self):
+        self.g.ticket()
+        self.g.add(content=self.listed)
+        when = datetime.datetime.fromtimestamp(self.now + 30, datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        self.f.add(head=SHA, body=self.names + "Change type: standard\n", merged=True, state="closed", merged_at=when,
+                   merge_commit_sha=SHA, merged_by={"login": "homelab-bot"})
+        self.run_once()
+        self.assertEqual(self.status(), 11)
+        self.assertIn("as a standard change, which needs no approval. I close this change once the action log shows the merge applied", self.g.said())
+        self.runner()
+        self.run_once()
+        self.assertEqual(self.status(), 6)
+
+    def test_text_in_the_log_cannot_pass_as_what_is_left(self):
+        self.merged()
+        self.runner(detail="person: ci:lexie hand:<b>x</b> ../x:y ci:Not_A_Host")
+        self.run_once()
+        self.assertIn("ci.yml for lexie.", self.g.said())
+        self.assertNotIn("<b>", self.g.said())
+        self.assertEqual(self.m.state["landing"]["4"]["needs"], ["ci:lexie"])
 
 
 class NoClassic(Wired):

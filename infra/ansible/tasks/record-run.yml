@@ -1,0 +1,29 @@
+---
+# The last thing a person's run of a playbook does, on each host that got this far: one
+# entry in the action log naming the playbook, the host and the commit of the checkout
+# it ran from. change-merge on lexie closes a merged change on these, where the runner
+# could not apply the merge itself (servicedesk/CLAUDE.md, "Closing on evidence").
+#
+# Not in check mode, not for a run limited by tags, which leaves parts of the playbook
+# out, and not from the runner, whose own entries say what it applied. A checkout with
+# uncommitted changes is recorded as such, and closes nothing.
+- name: Record this run in the action log
+  ansible.builtin.script:
+    cmd: >-
+      {{ playbook_dir }}/../scripts/action-log record --action person-run:{{ record_run_playbook }}
+      --targets {{ inventory_hostname }} --detail {{ record_run_checkout }} succeeded
+    executable: python3
+  environment:
+    ACTION_ACTOR: "{{ lookup('ansible.builtin.env', 'USER') | default('person', true) }}"
+    ACTION_TRIGGER: "{{ record_run_playbook }}.yml run by a person"
+    ACTION_COMMIT: "{{ lookup('ansible.builtin.pipe', 'git -C ' ~ (playbook_dir | quote) ~ ' rev-parse HEAD') }}"
+  vars:
+    record_run_changes: "{{ lookup('ansible.builtin.pipe', 'git -C ' ~ (playbook_dir | quote) ~ ' status --porcelain --untracked-files=no') }}"
+    record_run_checkout: "{{ 'uncommitted' if record_run_changes | length > 0 else 'clean' }}"
+  changed_when: false
+  when:
+    - not ansible_check_mode
+    - ansible_run_tags == ['all']
+    - ansible_skip_tags | length == 0
+    - lookup('ansible.builtin.env', 'HOMELAB_APPLY_ON_MERGE') | length == 0
+  tags: always

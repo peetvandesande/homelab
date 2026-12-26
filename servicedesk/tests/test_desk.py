@@ -1276,6 +1276,111 @@ class Planning(Base):
         self.assertEqual(self.w.responder.to("/plan")[0][3]["text"], "Only the OVH ones.")
 
 
+class FollowsItsChanges(Base):
+    """A ticket someone raised is solved when the changes tied to it are closed, and only then."""
+
+    def setUp(self):
+        super().setUp()
+        self.d.tick()                                    # the first poll notes what is already there
+        self.d.classic = sd.Classic(dict(self.d.cfg["glpi"], classic_url=self.g.url + "/v1", classic_app_token="app"))
+
+    def raised(self):
+        number = self.g.add("Missing backups should be medium priority", "<p>They are very high today.</p>", team=[REQUESTER, OWNER])
+        self.w.clock.advance(70)
+        self.w.run(100)
+        self.assertEqual(self.w.stage(), "hands")
+        return number
+
+    def change(self, ticket, number=40, status=1):
+        self.g.changes[number] = {"id": number, "name": "A change", "content": "", "external_id": None, "status": {"id": status},
+                                  "team": [], "followups": [], "solutions": [], "sla_ttr": None, "category": None}
+        self.g.links.append((number, ticket))
+
+    def later(self, seconds=400):
+        self.w.clock.advance(seconds)
+        self.w.run(100)
+
+    def solved(self, number):
+        return [s["content"] for s in self.g.tickets[number]["solutions"]]
+
+    def test_a_closed_change_solves_the_ticket_and_names_itself(self):
+        number = self.raised()
+        self.change(number)
+        self.later()
+        self.assertEqual(self.solved(number), [])            # opened, approved, merged, in review: not done yet
+        for status in (10, 11, 8):
+            self.g.changes[40]["status"] = {"id": status}
+            self.later()
+            self.assertEqual(self.solved(number), [])
+        self.g.changes[40]["status"] = {"id": 6}
+        self.later()
+        (solution,) = self.solved(number)
+        self.assertIn("Done under change 40 (https://itsm.example/front/change.form.php?id=40): approved, carried out and closed.", solution)
+        self.assertEqual(self.w.stage(), "solved")
+        self.assertEqual(self.d.one("select value from counters where name = 'tickets_solved_total' and label = '3|change'")["value"], 1)
+        self.later()
+        self.assertEqual(len(self.solved(number)), 1)
+        self.assertEqual(self.g.sessions, 0)
+
+    def test_it_waits_while_any_change_is_still_open(self):
+        number = self.raised()
+        self.change(number, 40, status=6)
+        self.change(number, 41, status=10)
+        self.later()
+        self.assertEqual(self.solved(number), [])
+        self.g.changes[41]["status"] = {"id": 14}            # the second was dropped; the first did the work
+        self.later()
+        (solution,) = self.solved(number)
+        self.assertIn("Done under change 40 (", solution)
+        self.assertNotIn("change 41", solution)
+
+    def test_changes_all_refused_or_cancelled_give_it_back_once(self):
+        number = self.raised()
+        self.change(number, 40, status=14)
+        self.change(number, 41, status=13)
+        for _ in range(3):
+            self.later()
+        self.assertEqual(self.solved(number), [])
+        self.assertEqual(self.w.notes(number).count("Nothing was changed for this ticket"), 1)
+        self.assertIn("change 40 (https://itsm.example/front/change.form.php?id=40), change 41 (", self.w.notes(number))
+        self.change(number, 42, status=6)                    # a second try that landed
+        self.later()
+        self.assertIn("Done under change 42 (", self.solved(number)[0])
+
+    def test_an_alert_ticket_is_solved_by_its_resolve_and_not_by_a_change(self):
+        self.w.anthropic.say()
+        self.open_ticket(alert(name="x.service"))
+        self.assertEqual(self.w.stage(), "l3")
+        self.change(1, status=6)
+        self.later()
+        self.assertEqual((self.solved(1), self.w.stage()), ([], "l3"))
+
+    def test_a_ticket_with_no_change_is_left_as_it_is(self):
+        number = self.raised()
+        self.later()
+        self.later()
+        self.assertEqual((self.solved(number), self.w.stage()), ([], "hands"))
+
+    def test_changes_that_cannot_be_read_solve_nothing(self):
+        number = self.raised()
+        self.change(number, status=6)
+        self.d.classic = sd.Classic(dict(self.d.cfg["glpi"], classic_url=self.g.url + "/v1", classic_app_token="wrong"))
+        self.later()
+        self.assertEqual(self.solved(number), [])
+        self.d.classic = sd.Classic(self.d.cfg["glpi"])       # and with no classic API nothing is asked
+        calls = len(self.g.calls)
+        self.later()
+        self.assertEqual(self.solved(number), [])
+        self.assertEqual([c for c in self.g.calls[calls:] if c[1].startswith("/v1/")], [])
+
+    def test_a_deleted_change_counts_for_nothing(self):
+        number = self.raised()
+        self.change(number, status=6)
+        self.g.changes[40]["is_deleted"] = True
+        self.later()
+        self.assertEqual(self.solved(number), [])
+
+
 class Markup(unittest.TestCase):
     def test_a_plan_becomes_paragraphs_lists_code_and_bold_and_nothing_else(self):
         self.assertEqual(sd.rich("Intro\n\n1. one\n2) `two`\n- a\n* **b**\n## Head\n<script>"),
