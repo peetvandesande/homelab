@@ -28,12 +28,14 @@
     cmd: runuser -u responder -- ssh-keygen -q -t ed25519 -N "" -C responder@lexie -f /var/lib/responder/.ssh/id_ed25519
     creates: /var/lib/responder/.ssh/id_ed25519
 
-# IPv4 only: the fleet accepts this key from lexie's IPv4 address alone.
+# IPv4 only: the fleet accepts this key from lexie's IPv4 address alone. The service
+# cannot write this directory, so ssh is told not to try to add to known_hosts.
 - name: Keep it on IPv4
   ansible.builtin.copy:
     content: |
       Host *
         AddressFamily inet
+        UpdateHostKeys no
     dest: /var/lib/responder/.ssh/config
     owner: responder
     group: responder
@@ -62,6 +64,7 @@
     - { path: etc/responder/allowed-alerts, mode: "0644" }
     - { path: etc/responder/prompt.md, mode: "0644" }
     - { path: etc/responder/plan-prompt.md, mode: "0644" }
+    - { path: etc/responder/implement-prompt.md, mode: "0644" }
   notify: Restart the responder
 
 - name: Install its token and webhook

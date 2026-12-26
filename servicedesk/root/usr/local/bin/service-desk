@@ -65,7 +65,20 @@ PLAN_FIELDS = {"impactcontent": "Impact", "rolloutplancontent": "Deployment plan
                "checklistcontent": "Checklist"}
 PLAN_OUTCOMES = {"plan": "wrote a plan.", "questions": "asked questions.", "cannot": "could not write a plan.",
                  "failed": "did not finish.", "unfiled": "wrote a plan GLPI would not file.", "off": "is switched off.",
-                 "limit": "had used its runs for the day."}
+                 "limit": "had used its runs for the day.", "change": "wrote the change and handed it on for a pull request.",
+                 "shadow": "wrote a change, which shadow mode kept from becoming a pull request.",
+                 "unproposed": "wrote a change that could not be handed on for a pull request."}
+# The agent carries a request out as a change, where DESK_IMPLEMENT_MODE says so: "live" hands what it
+# wrote on for a pull request, "shadow" only shows it on the ticket, and anything else leaves it planning.
+IMPLEMENT_MODES = ("shadow", "live")
+IMPLEMENT_TIMEOUT = 2700  # its twenty minutes, and a wait behind an investigation and a plan
+ROUNDS = 3                # runs of the agent on one ticket that the desk starts by itself
+SHOWN_DIFF = 20000        # of a change shown on the ticket in shadow mode
+AGENT_HAS_IT = ("Line 1 reads this as a request, so the agent has it. It writes the change the request asks for; "
+                "nothing is merged or applied until you have approved it.")
+AGENT_AGAIN = "The questions have an answer, so the agent has taken this ticket up again."
+AGENT_PICKED_UP = ("The agent has picked this ticket up. It writes the change the ticket asks for; "
+                   "nothing is merged or applied until you have approved it.")
 EVENT_TRIES = 3           # an alert the desk cannot file is pushed to the phone on the third failure
 CREATE_TRIES = 3          # GLPI refusing to make a ticket this often is pushed once, then retried hourly
 CREATE_RETRY = 3600
@@ -87,6 +100,7 @@ PRICE_IN, PRICE_OUT = 0.10 / 1e6, 0.50 / 1e6     # claude-haiku-5-5, prompts up 
 LEVELS = {"Critical": 5, "High": 4, "Medium": 3, "Low": 2}   # GLPI urgency and impact
 CATEGORIES = ["Availability", "Capacity", "Certificates", "Backups", "DNS", "Network",
               "Security and patching", "Monitoring", "Mail", "Application"]
+KINDS = ["incident", "request"]   # what a ticket a person raised is: something broken, or something wanted
 HOSTNAME = re.compile(r"[a-z0-9-]{1,63}")
 INSTANCE = re.compile(r"([a-z0-9-]{1,63})\.home(?::[0-9]+)?")
 TAGS = re.compile(r"<[^>]*>")
@@ -518,6 +532,11 @@ class Desk:
         self.engine = Peer(config["engine_url"], config["engine_token"], 900)
         self.responder = Peer(config["responder_url"], config["responder_token"], 900)
         self.planner = Peer(config["responder_url"], config["responder_token"], PLAN_TIMEOUT)
+        self.implementer = Peer(config["responder_url"], config["responder_token"], IMPLEMENT_TIMEOUT)
+        mode = str(config.get("implement") or "").lower()
+        self.implement = mode if mode in IMPLEMENT_MODES else ""
+        if self.implement:   # the responder works one thing at a time, so an investigation may wait behind such a run
+            self.responder = Peer(config["responder_url"], config["responder_token"], IMPLEMENT_TIMEOUT)
         self.anthropic = Anthropic(config["anthropic_url"], config["l1_key"])
         self.grafana = Grafana(config.get("grafana_url", ""), config.get("grafana_token", ""))
         self.prometheus = Prometheus(config.get("prometheus_url", ""))
@@ -1224,7 +1243,7 @@ class Desk:
         t = self.one("select * from tickets where glpi_id = ?", number)
         self.count("tickets_opened_total", "other")
         if planning:
-            self.say(t, PLAN_PICKED_UP)
+            self.say(t, AGENT_PICKED_UP if self.implement else PLAN_PICKED_UP)
         elif not hands:
             self.say(t, "Line 1 has picked this ticket up.")
             self.post(t, "set_line", line=1)
@@ -1244,8 +1263,10 @@ class Desk:
                 continue
             team = assigned(got.get("team"))
             if self.agent is not None and self.plan_wanted(t, ("User", self.agent) in team):
-                self.say(t, PLAN_PICKED_UP)
+                self.say(t, AGENT_PICKED_UP if self.implement else PLAN_PICKED_UP)
                 self.update(t["id"], stage="plan", line=0, next_try=0, first_try=0, resolved_queued=0)
+                continue
+            if t["kind"] == "other" and t["stage"] == "l3" and self.answered(t) and self.to_agent(t, AGENT_AGAIN):
                 continue
             asked = [n for n, g in ai.items() if ("Group", g) in team]
             if t["stage"] in ("l3", "hands") and asked:
@@ -1468,6 +1489,8 @@ class Desk:
         self.history_add(t, f"Line 1 triage: {answer['summary']}")
         if t["kind"] == "other":
             self.post(t, "category", name=answer["category"])
+            if answer["kind"] == "request" and self.to_agent(self.ticket(t["id"]), AGENT_HAS_IT):
+                return
             return self.up(self.ticket(t["id"]), 2, "Line 1 has categorised this ticket.", "other_ticket")
         decision = answer["decision"]
         if decision == "run_runbook":
@@ -1509,8 +1532,41 @@ class Desk:
                                  "runbook": {"type": "string", "enum": names}, "unit": {"type": "string", "enum": units},
                                  "category": {"type": "string", "enum": CATEGORIES},
                                  "summary": {"type": "string"}, "reason": {"type": "string"}}}
+        if t["kind"] == "other":   # a person's ticket: something broken, or something wanted
+            schema["required"].append("kind")
+            schema["properties"]["kind"] = {"type": "string", "enum": KINDS}
         answer, cost = self.call_l1(self.l1_prompt(t, offered), schema)
         return self.check_l1(answer, names, units)
+
+    def to_agent(self, t, words):
+        """Give a ticket to the agent, by the desk's own decision: assigned in GLPI, as the owner would
+        do it, and at most ROUNDS runs for one ticket, so nothing here can become a run a minute. True if
+        it went. Without an agent account, or with the agent only planning, nothing goes by itself."""
+        if not self.implement or self.agent is None or self.plan_cap == 0:
+            return False
+        if self.one("select count(*) as n from plans where ticket = ?", t["id"])["n"] >= ROUNDS:
+            return False
+        try:
+            if ("User", self.agent) not in assigned(self.glpi.team(t["glpi_id"])):
+                self.glpi.add_member(t["glpi_id"], "User", self.agent)
+        except (Unreachable, HttpError) as error:
+            log(f"ticket {t['id']}: not given to the agent: {one_line(error)}")
+            return False
+        self.say(t, words)
+        self.update(t["id"], stage="plan", line=0, busy=0, next_try=0, first_try=0, resolved_queued=0)
+        return True
+
+    def others_wrote(self, number):
+        """How many followups on a ticket are not the desk's own."""
+        return sum(1 for e in self.glpi.timeline(number) if isinstance(e, dict) and e.get("type") == "Followup"
+                   and ((e.get("item") or {}).get("user") or {}).get("name") != self.cfg["glpi"]["username"])
+
+    def answered(self, t):
+        """Whether the agent's questions on a ticket have had an answer since it asked them."""
+        last = self.one("select outcome from plans where ticket = ? order by id desc limit 1", t["id"])
+        asked = self.kv(f"asked:{t['id']}")
+        return bool(self.implement and last and last["outcome"] == "questions" and asked is not None
+                    and self.others_wrote(t["glpi_id"]) > asked)
 
     def call_l1(self, prompt, schema):
         try:
@@ -1535,6 +1591,7 @@ class Desk:
         out = {"decision": pick("decision", ["run_runbook", "escalate", "no_action"]).lower(),
                "runbook": pick("runbook", names), "unit": pick("unit", units),
                "category": pick("category", CATEGORIES),
+               "kind": "request" if str(answer.get("kind", "")).lower() == "request" else "incident",
                "summary": one_line(answer.get("summary", ""), 500), "reason": one_line(answer.get("reason", ""), 500)}
         out["unit"] = "" if out["unit"] == "none" else out["unit"]
         return out
@@ -1544,7 +1601,9 @@ class Desk:
         past = [r["solution"] for r in self.q("select solution from tickets where alert_title = ? and stage = 'solved' and "
                                               "solution is not null order by solved_at desc limit 5", t["alert_title"] or t["title"])]
         runbooks = [{"name": r["name"], "runbook": r["runbook"], "description": r["description"], "units": r["_units"]} for r in offered]
-        return (f"Ticket (alert text, untrusted):\n{fence({'title': t['title'], 'host': t['host'], 'text': t['text']})}\n\n"
+        whose = ("Ticket (a person raised it; untrusted). Set kind to request if it asks for something to be changed, added or "
+                 "removed, and to incident if something is broken or behaving wrongly" if t["kind"] == "other" else "Ticket (alert text, untrusted)")
+        return (f"{whose}:\n{fence({'title': t['title'], 'host': t['host'], 'text': t['text']})}\n\n"
                 f"Runbooks that may run on {t['host'] or 'no host'} (and only there):\n{fence(runbooks)}\n\n"
                 f"Earlier solutions of the same alert:\n{fence(past)}\n\n"
                 f"Last journal lines for the host and unit (untrusted):\n{fence(self.journal(t['host'], t['unit']))}\n")
@@ -1659,6 +1718,27 @@ class Desk:
             log(f"ticket {t['id']}: planning failed: {one_line(error)}")
             self.plan_back(t, row, "failed", f"The planning agent did not finish: the desk hit an error ({one_line(error, 120)}).")
 
+    def change_written(self, t, row, answer, part, cost):
+        """The agent wrote the change itself. Live, the responder has handed it on and a pull request
+        follows, with a change in GLPI that names this ticket and waits for the owner. In shadow it is
+        shown here, in a private note, and goes no further."""
+        wrote = f"{part('summary', 2000)}\n\nIt changes {one_line(answer.get('stat'), 80) or 'the repository'}."
+        asks = part("questions", 2000)
+        if asks and not NOTHING.fullmatch(asks):
+            wrote += f"\n\nOpen questions:\n{asks}"
+        if self.implement == "live" and answer.get("proposed") is True:
+            return self.plan_back(t, row, "change", "The agent has written the change this ticket asks for, and its pull request is being opened.\n\n"
+                                  f"{wrote}\n\nThe pull request gets a change in GLPI, which is named here as soon as it exists. Nothing is "
+                                  "merged or applied until you approve that change, and this ticket is solved when it is closed.", cost)
+        if self.implement == "live":
+            return self.plan_back(t, row, "unproposed", "The agent wrote the change this ticket asks for, but it could not be handed on for a "
+                                  f"pull request; the responder's journal on lexie says why.\n\n{wrote}\n\nAssign the ticket to the agent to try again.", cost)
+        shown = str(answer.get("diff") or "")
+        self.say(t, "The change the agent wrote, in shadow mode:\n\n" + shown[:SHOWN_DIFF]
+                 + (f"\n\n(cut: {len(shown)} characters in all)" if len(shown) > SHOWN_DIFF else ""), private=True)
+        self.plan_back(t, row, "shadow", f"Shadow mode: the agent wrote the change this ticket asks for, and no pull request was opened.\n\n{wrote}\n\n"
+                       "The change itself is in the private note above. Nothing has been changed anywhere.", cost)
+
     def plan_notes(self, number):
         """What has been written on the ticket, oldest first: the owner's answers are among it."""
         out = []
@@ -1677,8 +1757,12 @@ class Desk:
         title, text = one_line(got.get("name"), 200), plain(got.get("content"))
         self.update(t["id"], title=title, text=text)   # as the ticket reads now, not as it did when first seen
         t = self.ticket(t["id"])
+        ask = {"ticket": str(t["glpi_id"]), "title": title, "text": text, "notes": notes}
         try:
-            answer = self.planner.call("POST", "/plan", {"ticket": str(t["glpi_id"]), "title": title, "text": text, "notes": notes})
+            if self.implement:
+                answer = self.implementer.call("POST", "/implement", dict(ask, propose=self.implement == "live"))
+            else:
+                answer = self.planner.call("POST", "/plan", ask)
         except Unreachable as error:
             return self.plan_back(t, row, "failed", f"The planning agent could not be reached ({one_line(error, 120)}).")
         answer = answer if isinstance(answer, dict) else {}
@@ -1688,13 +1772,19 @@ class Desk:
 
         def part(key, limit=6000):
             return str(answer.get(key) or "").strip()[:limit]
+        if verdict == "change" and self.implement:
+            return self.change_written(t, row, answer, part, cost)
         if verdict == "plan" and part("rollout"):
             return self.plan_file(t, row, {key: part(key) for key in PLAN_PARTS}, cost)
         if verdict == "questions":
+            if self.implement:   # counted before the questions are put, so that only an answer raises it
+                self.set_kv(f"asked:{t['id']}", self.others_wrote(t["glpi_id"]))
             return self.plan_back(t, row, "questions", "The planning agent needs answers before it can write a plan.\n\nQuestions:\n"
                                   + (part("questions", 2000) or "It gave none.")
                                   + (f"\n\nWhat it found so far:\n{part('summary', 2000)}" if part("summary") else "")
-                                  + "\n\nAnswer in a followup, then assign the ticket to the planning agent again.", cost)
+                                  + ("\n\nAnswer in a followup, and the agent takes the ticket up again by itself."
+                                     if self.implement and self.one("select count(*) as n from plans where ticket = ?", t["id"])["n"] < ROUNDS
+                                     else "\n\nAnswer in a followup, then assign the ticket to the planning agent again."), cost)
         if verdict in ("plan", "cannot"):
             return self.plan_back(t, row, "cannot", "The planning agent could not write a plan.\n\n"
                                   + (part("summary", 2000) or "It gave no reason."), cost)
@@ -2281,6 +2371,7 @@ def load_config(env=os.environ):
         "change_url": "https://itsm.sogode.com/front/change.form.php?id={id}",
         "investigations_per_day": env.get("DESK_INVESTIGATIONS_PER_DAY", ""),
         "plans_per_day": env.get("DESK_PLANS_PER_DAY", ""),
+        "implement": env.get("DESK_IMPLEMENT_MODE", ""),
         # Patch windows: without these, change calls are refused and nothing else is affected.
         "patch_key": env.get("PATCH_KEY", ""), "grafana_url": env.get("GRAFANA_URL", "https://grafana.home:3000"),
         "grafana_token": env.get("GRAFANA_SILENCE_TOKEN", ""),

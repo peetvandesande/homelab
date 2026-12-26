@@ -158,6 +158,7 @@
       PATCH_KEY={{ servicedesk_patch_key }}
       GRAFANA_URL={{ servicedesk_grafana_url }}
       GRAFANA_SILENCE_TOKEN={{ servicedesk_grafana_token.content | default('') | b64decode | trim }}
+      DESK_IMPLEMENT_MODE={{ servicedesk_implement_mode }}
     dest: /etc/service-desk/service-desk.env
     owner: root
     group: root

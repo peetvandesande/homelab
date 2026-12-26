@@ -116,7 +116,7 @@ class Answer(unittest.TestCase):
         responder.REPORTS = self.dir.name
         responder.refresh_checkout = lambda: None
         responder.record = lambda verdict, cost: self.recorded.append((verdict, cost))
-        responder.propose = lambda name, base, report: self.proposed.append(name) or True
+        responder.propose = lambda name, base, report, ticket="": self.proposed.append(name) or True
         self.report = PLAN
 
         def fake(alert, task=None, prompt=None):

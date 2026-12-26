@@ -9,8 +9,18 @@ proposal into INBOX; a path unit starts this. For each one it applies the diff t
 a fresh branch of peet/homelab's main, refuses what it must not touch, pushes the
 branch to responder-bot's fork and opens a pull request from there.
 
+A proposal is either an investigation's report that ends in a diff, or a request the
+implementing agent carried out: then the diff is the one the responder took from the
+agent's scratch copy, and the plan comes with it, under the headings change-merge reads
+into the change's own fields. Either names the desk's ticket on a line of its own.
+
 The fork is the point: Forgejo's runner only takes peet's repositories, so
 nothing here runs in CI until a person has read it and pushed it to origin.
+
+The words in a pull request are a model's, written from a ticket anyone may have sent.
+The lines the programs read from a description (Change, Change type, Pull request,
+Ticket) are therefore taken out of them, and the one Ticket line is written here: a
+model cannot make its change a standard one, or tie it to a ticket of its choosing.
 """
 import base64
 import glob
@@ -34,10 +44,12 @@ HOME = "/var/lib/responder-pr"
 REPO = f"{HOME}/repo"
 STATE = f"{HOME}/opened.json"
 
-MAX_DIFF = 64 * 1024
-MAX_FILES = 10
-PER_WEEK = 3
-WEEK = 7 * 86400
+MAX_DIFF = 128 * 1024
+MAX_FILES = 25
+LIMIT = 5             # pull requests in a day
+DAY = 86400
+RESERVED = re.compile(r"\b(Change type|Change|Pull request|Ticket)[ \t]*:", re.I)
+SECTIONS = (("impact", "Impact"), ("rollout", "Rollout"), ("backout", "Backout"), ("checklist", "Checklist"))
 
 # Defence in depth only: CI's tests import the code they test and ansible-lint
 # loads the repo's plugins, so nearly any file can run code once CI checks it.
@@ -99,7 +111,7 @@ def push(title, text):
 def opened_recently(now):
     try:
         with open(STATE) as f:
-            return [o for o in json.load(f) if now - o["time"] < WEEK]
+            return [o for o in json.load(f) if now - o["time"] < DAY]
     except (OSError, ValueError):
         return []
 
@@ -156,17 +168,57 @@ def slug(name):
     return re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-")[:40] or "fix"
 
 
+def plain(text, limit=20000):
+    """A model's words for a pull request: nothing the programs read from a description,
+    on a line of its own or inside one, and no heading of its own to start a section with."""
+    text = RESERVED.sub(lambda m: m.group(1) + " –", str(text or "")[:limit])
+    return re.sub(r"^[ \t]*#+[ \t]*", "", text, flags=re.M).strip()
+
+
+def ticket_of(p):
+    """The desk's ticket, as digits, or ''. The responder wrote it; the model did not."""
+    ticket = str(p.get("ticket") or "")
+    return ticket if re.fullmatch(r"[0-9]{1,9}", ticket) else ""
+
+
+def description(p, name, paths):
+    """The pull request's text. For a request carried out, the plan under the headings
+    change-merge files in the change's own fields; for an investigation, its report."""
+    ticket, sections = ticket_of(p), p.get("sections") if isinstance(p.get("sections"), dict) else None
+    unchecked = ("It has not been checked by CI and will not be until it is pushed to origin – read the diff "
+                 "first (`responder/CLAUDE.md`, \"Proposed fixes\").")
+    rows = []
+    if sections is not None:
+        rows += [plain(sections.get("summary"), 3000) or f"The change ticket {ticket or '?'} asks for."]
+        rows += [f"Written by the service desk's implementing agent{f' for ticket {ticket}' if ticket else ''}. {unchecked}"]
+    else:
+        rows += [f"Proposed by the alert responder for **{plain(name, 100)}**. {unchecked}"]
+    if ticket:
+        rows += [f"Ticket: {ticket}"]
+    rows += [f"Changes: {', '.join(f'`{x}`' for x in paths)}"]
+    if sections is not None:
+        rows += [f"## {heading}\n\n{plain(sections.get(key), 6000)}" for key, heading in SECTIONS if plain(sections.get(key))]
+        if plain(sections.get("questions")) and not re.fullmatch(r"\W*(none|nothing|n/a)\W*", plain(sections.get("questions")), re.I):
+            rows += [f"## Open questions\n\n{plain(sections.get('questions'), 3000)}"]
+    else:
+        rows += [f"Report `{p.get('file', '?')}`:\n\n{plain(p.get('report'))}"]
+    return "\n\n".join(rows) + "\n"
+
+
 def handle(p, now):
     name = str(p.get("name", "unknown"))[:90]
     report = str(p.get("report", ""))
-    found = DIFF.findall(report)
-    if not found:
-        raise Refused("the report carries no diff")
-    diff = found[-1]
+    if isinstance(p.get("diff"), str) and p["diff"].strip():
+        diff = p["diff"]              # taken from the agent's scratch copy by the responder
+    else:
+        found = DIFF.findall(report)
+        if not found:
+            raise Refused("the report carries no diff")
+        diff = found[-1]
     if len(diff) > MAX_DIFF:
         raise Refused(f"the diff is {len(diff)} bytes, more than {MAX_DIFF}")
-    if len(opened_recently(now)) >= PER_WEEK:
-        raise Refused(f"{PER_WEEK} pull requests opened in the past week already")
+    if len(opened_recently(now)) >= LIMIT:
+        raise Refused(f"{LIMIT} pull requests opened in the past day already")
 
     ensure_fork()
     ensure_clone()
@@ -182,18 +234,18 @@ def handle(p, now):
         raise Refused(f"the diff does not apply to main: {r.stderr.strip()[-300:]}")
     paths = checked_paths(git("diff", "--cached", "--raw", "-z", "--no-renames").stdout)
 
-    title = f"responder: {name}"[:100]
+    ticket = ticket_of(p)
+    if isinstance(p.get("sections"), dict):
+        title = " ".join(plain(p.get("title") or name, 80).split()) + (f" (ticket {ticket})" if ticket else "")
+    else:
+        title = f"responder: {' '.join(plain(name, 90).split())}"
+    title = title[:100]
     git("-c", f"user.name={BOT}", "-c", f"user.email={BOT}@noreply.git.sogode.com",
-        "commit", "-q", "-m", title, "-m", f"Proposed by the responder in {p.get('file', '?')}.")
+        "commit", "-q", "-m", title, "-m", f"Written by the responder in {p.get('file', '?')}.")
     git("push", "-q", "fork", f"{branch}:refs/heads/{branch}")
 
-    body = (f"Proposed by the alert responder for **{name}**. It has not been "
-            "checked by CI and will not be until a person pushes the branch to "
-            "origin – read the diff first (`responder/CLAUDE.md`, \"Proposed fixes\").\n\n"
-            f"Changes: {', '.join(f'`{x}`' for x in paths)}\n\n"
-            f"Report `{p.get('file', '?')}`:\n\n{report[:20000]}")
     code, pr = api("POST", f"/repos/{UPSTREAM}/pulls",
-                   {"head": f"{BOT}:{branch}", "base": "main", "title": title, "body": body})
+                   {"head": f"{BOT}:{branch}", "base": "main", "title": title, "body": description(p, name, paths)})
     if code != 201 or not pr:
         raise Refused(f"Forgejo refused the pull request ({code}); the branch is {branch} on the fork")
     record(now, pr["html_url"])
@@ -211,7 +263,8 @@ def main():
                 p = json.load(f)
             name, url = handle(p, time.time())
             log(f"opened {url} for {name!r}")
-            push(f"🔧 Responder PR: {name}", f"Review before anything runs it: {url}")
+            if not isinstance(p.get("sections"), dict):   # a request carried out is the desk's to announce, on its ticket
+                push(f"🔧 Responder PR: {name}", f"Review before anything runs it: {url}")
             outcome = "done"
         except Exception as e:  # one bad proposal must not hold up the rest
             why = str(e)[:300] if isinstance(e, Refused) else f"{type(e).__name__}: {str(e)[:300]}"

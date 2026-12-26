@@ -45,6 +45,13 @@ $R 'runuser -u service-desk -- sudo -n true' >/dev/null 2>&1 && bad "service-des
 $R 'test -L /var/lib/node_exporter/textfile/service-desk.prom' && pass "metrics are linked into the textfile collector" \
   || bad "metrics are linked into the textfile collector" "no link"
 
+mode=$($R "sed -n 's/^DESK_IMPLEMENT_MODE=//p' /etc/service-desk/service-desk.env")
+case $mode in
+  shadow|live) pass "the agent carries requests out: $mode" ;;
+  *) pass "the agent only plans (DESK_IMPLEMENT_MODE is '${mode}')" ;;
+esac
+$R 'test -r /etc/responder/implement-prompt.md' && pass "the agent's prompt is installed" || bad "the agent's prompt is installed" "ci.yml --limit lexie"
+
 echo "== change-merge"
 [[ $($R 'systemctl is-active change-merge') == active ]] && pass "change-merge active" || bad "change-merge active" "not active"
 [[ $($R 'stat -c "%U:%G %a" /etc/change-merge/change-merge.env') == "root:root 600" ]] \

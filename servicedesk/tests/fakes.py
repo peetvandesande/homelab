@@ -322,8 +322,18 @@ class FakeResponder(Server):
         self.reply = {"verdict": "unsure", "report": "Nothing obvious.", "runbook": None, "cost": 0.05,
                       "file": "r.md", "proposed": False}
         self.plan = dict(PLAN)        # what /plan answers; None is a responder that refuses
+        # What /implement answers: the plan's sections with a change beside them. `patch` is what the agent
+        # changed, and `hands_over` whether responder-pr took it when the desk asked for a pull request.
+        self.change = dict(PLAN, verdict="change", summary="The backup alerts are now warnings.", cost=0.9, stat="1 file(s), +1 -1")
+        self.patch, self.hands_over = "--- a/grafana/alerts.yml\n+++ b/grafana/alerts.yml\n-severity: critical\n+severity: <warning>\n", True
 
     def answer(self, method, path, query, body, raw_query):
+        if path == "/implement":
+            if self.change is None:
+                return 503, {"error": "the responder is busy"}
+            wrote = self.change.get("verdict") == "change"
+            return 200, dict(self.change, proposed=wrote and body["propose"] and self.hands_over,
+                             diff=self.patch if wrote and not body["propose"] else "")
         if path == "/plan":
             return (503, {"error": "the responder is busy"}) if self.plan is None else (200, self.plan)
         return (200, self.reply) if path == "/investigate" else (404, None)

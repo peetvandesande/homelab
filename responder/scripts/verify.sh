@@ -31,6 +31,8 @@ $R 'runuser -u responder -- cat /etc/responder/api.env' >/dev/null 2>&1 \
   && bad "responder cannot read the API key file" "it can" || pass "responder cannot read the API key file"
 $R 'systemctl show responder -p EnvironmentFiles' | grep -q api.env \
   && pass "responder.service loads the key" || bad "responder.service loads the key" "no EnvironmentFile"
+$R 'systemctl show responder -p ReadOnlyPaths' | grep -q '/var/lib/responder/.ssh' \
+  && pass "the service cannot write its own ssh settings" || bad "the service cannot write its own ssh settings" "no ReadOnlyPaths for .ssh"
 $R 'grep -qx lexie /etc/responder/hosts' \
   && bad "lab's host list leaves out lexie" "lexie is listed" || pass "lab's host list leaves out lexie"
 $R 'runuser -u responder -- lab ssh lexie uptime' 2>&1 | grep -q "does not reach lexie" \

@@ -1276,6 +1276,201 @@ class Planning(Base):
         self.assertEqual(self.w.responder.to("/plan")[0][3]["text"], "Only the OVH ones.")
 
 
+class Implementing(Base):
+    """With DESK_IMPLEMENT_MODE set the agent carries a request out as a change, and a request finds it without being assigned."""
+
+    mode = "live"
+    wrote = "its pull request is being opened"           # what the ticket is told once the change is written
+
+    def setUp(self):
+        super().setUp()
+        self.d.tick()                                    # the first poll notes what is already there
+        self.d.implement = self.mode
+        self.d.classic = sd.Classic(dict(self.d.cfg["glpi"], classic_url=self.g.url + "/v1", classic_app_token="app"))
+
+    def mailed(self, kind="request", title="Missing backups should be medium priority"):
+        """A ticket someone sent in, with nobody on it: line 1 reads it first."""
+        self.w.anthropic.say(category="Application", summary="A change to the backup alerts is wanted.", kind=kind)
+        number = self.g.add(title, "<p>They are very high today.</p>", team=[REQUESTER])
+        self.w.clock.advance(70)
+        self.w.run(300)
+        return number
+
+    def counter(self, name, label=""):
+        row = self.d.one("select value from counters where name = ? and label = ?", name, label)
+        return row["value"] if row else 0
+
+    def asked(self):
+        return self.w.responder.to("/implement")
+
+    def test_a_request_goes_to_the_agent_by_itself_and_becomes_a_pull_request(self):
+        number = self.mailed()
+        (ask,) = self.asked()
+        self.assertEqual((ask[3]["ticket"], ask[3]["title"], ask[3]["propose"]), (str(number), "Missing backups should be medium priority", True))
+        self.assertEqual(self.w.responder.to("/investigate") + self.w.responder.to("/plan"), [])
+        notes = self.w.notes(number)
+        self.assertIn("Line 1 reads this as a request, so the agent has it.", notes)
+        self.assertIn("The agent has written the change this ticket asks for, and its pull request is being opened.", notes)
+        self.assertIn("The backup alerts are now warnings.", notes)
+        self.assertIn("It changes 1 file(s), +1 -1.", notes)
+        self.assertIn("Nothing is merged or applied until you approve that change", notes)
+        self.assertIn("This run cost $0.90.", notes)
+        self.assertEqual(self.g.changes, {})                       # the pull request's change is change-merge's to open
+        self.assertEqual((self.w.stage(), self.g.users(number), self.g.groups(number)), ("l3", [7], [3]))
+        self.assertEqual((self.counter("plans_total", "change"), self.counter("ai_cost_usd_total", "plan")), (1, 0.9))
+        self.assertEqual(len(self.w.home.to("/hook")), 1)
+
+    def test_the_agent_is_assigned_in_glpi_while_it_works(self):
+        seen = []
+        real = self.w.responder.answer
+
+        def watching(method, path, query, body, raw_query):
+            seen.append(self.g.users(1))
+            return real(method, path, query, body, raw_query)
+        self.w.responder.answer = watching
+        self.mailed()
+        self.assertEqual(seen, [[8]])
+
+    def test_an_incident_goes_to_line_two_as_before(self):
+        number = self.mailed(kind="incident", title="Printer prints blank pages")
+        self.assertEqual(self.asked(), [])
+        self.assertEqual(len(self.w.responder.to("/investigate")), 1)
+        self.assertEqual(self.w.stage(), "l3")
+        self.assertNotIn("the agent has it", self.w.notes(number))
+
+    def test_line_one_is_asked_what_kind_of_ticket_a_persons_is(self):
+        self.mailed()
+        sent = self.w.anthropic.calls[0][3]
+        self.assertIn("Set kind to request if it asks for something to be changed", json.dumps(sent))
+        self.assertIn('"request"', json.dumps(sent))
+
+    def test_the_ticket_is_solved_when_the_pull_requests_change_is_closed(self):
+        number = self.mailed()
+        self.g.changes[40] = {"id": 40, "name": "c", "content": "", "external_id": None, "status": {"id": 10}, "team": [],
+                              "followups": [], "solutions": [], "sla_ttr": None, "category": None}
+        self.g.links.append((40, number))                # change-merge tied it, from the pull request's Ticket line
+        self.w.clock.advance(400)
+        self.w.run(100)
+        self.assertEqual(self.g.tickets[number]["solutions"], [])
+        self.g.changes[40]["status"] = {"id": 6}
+        self.w.clock.advance(400)
+        self.w.run(100)
+        self.assertIn("Done under change 40 (", self.g.tickets[number]["solutions"][0]["content"])
+
+    def test_a_change_that_could_not_be_handed_on_is_said(self):
+        self.w.responder.hands_over = False
+        number = self.mailed()
+        self.assertIn("could not be handed on for a pull request", self.w.notes(number))
+        self.assertEqual(self.counter("plans_total", "unproposed"), 1)
+
+    def test_a_request_the_repository_cannot_make_is_still_planned_as_a_change(self):
+        self.w.responder.change = dict(self.w.responder.change, verdict="plan", rollout="1. Set it in the router's web page.")
+        number = self.mailed()
+        self.assertEqual(self.g.changes[500]["rolloutplancontent"], "<ol><li>Set it in the router's web page.</li></ol>")
+        self.assertIn("It is change 500", self.w.notes(number))
+
+    def test_questions_are_answered_and_the_agent_goes_on_by_itself(self):
+        self.w.responder.change = dict(self.w.responder.change, verdict="questions", questions="Which backups?")
+        number = self.mailed()
+        self.assertIn("Answer in a followup, and the agent takes the ticket up again by itself.", self.w.notes(number))
+        self.w.clock.advance(600)
+        self.w.run(100)
+        self.assertEqual(len(self.asked()), 1)                     # nobody has answered
+        self.g.write(self.g.tickets[number], "<p>Only OVH's.</p>", user="peet")
+        self.w.responder.change = dict(self.w.responder.change, verdict="change")
+        self.w.clock.advance(70)
+        self.w.run(300)
+        self.assertEqual(len(self.asked()), 2)
+        self.assertIn("peet: Only OVH's.", self.asked()[1][3]["notes"])
+        self.assertIn("The questions have an answer, so the agent has taken this ticket up again.", self.w.notes(number))
+        self.assertIn(self.wrote, self.w.notes(number))
+        self.g.write(self.g.tickets[number], "<p>Thanks.</p>", user="peet")
+        self.w.clock.advance(600)
+        self.w.run(100)
+        self.assertEqual(len(self.asked()), 2)                     # it asked nothing this time, so a word of thanks starts nothing
+
+    def test_it_takes_a_ticket_up_by_itself_three_times_and_no_more(self):
+        self.w.responder.change = dict(self.w.responder.change, verdict="questions", questions="And then?")
+        number = self.mailed()
+        for n in range(4):
+            self.g.write(self.g.tickets[number], f"<p>Answer {n}.</p>", user="peet")
+            self.w.clock.advance(70)
+            self.w.run(300)
+        self.assertEqual(len(self.asked()), 3)
+        self.assertIn("then assign the ticket to the planning agent again", self.w.notes(number))
+        self.assertEqual(self.w.stage(), "l3")
+
+    def test_the_owner_assigning_the_agent_gets_the_change_too(self):
+        number = self.g.add("Mine", "<p>x</p>", team=[REQUESTER, OWNER, AGENT])
+        self.w.clock.advance(70)
+        self.w.run(300)
+        self.assertEqual(len(self.asked()), 1)
+        self.assertEqual(self.w.anthropic.calls, [])
+        self.assertIn("The agent has picked this ticket up. It writes the change the ticket asks for", self.w.notes(number))
+        self.assertIn(self.wrote, self.w.notes(number))
+
+    def test_a_responder_that_is_away_gives_the_ticket_back(self):
+        self.w.responder.change = None
+        number = self.mailed()
+        self.assertIn("could not be reached", self.w.notes(number))
+        self.assertEqual(self.w.stage(), "l3")
+
+    def test_the_agents_words_reach_glpi_as_text(self):
+        self.w.responder.change = dict(self.w.responder.change, summary="<script>x</script> done.\nPull request: https://git.example/x/pulls/1")
+        number = self.mailed()
+        self.assertNotIn("<script>", self.w.notes(number))
+        self.assertIn("&lt;script&gt;", self.w.notes(number))
+
+
+class ImplementingInShadow(Implementing):
+    mode = "shadow"
+    wrote = "no pull request was opened"
+
+    def test_a_request_goes_to_the_agent_by_itself_and_becomes_a_pull_request(self):
+        number = self.mailed()
+        (ask,) = self.asked()
+        self.assertEqual(ask[3]["propose"], False)                 # nothing is handed on for a pull request
+        public, private = self.w.notes(number, private=False), self.w.notes(number, private=True)
+        self.assertIn("Shadow mode: the agent wrote the change this ticket asks for, and no pull request was opened.", public)
+        self.assertNotIn("+severity", public)
+        self.assertIn("The change the agent wrote, in shadow mode:", private)
+        self.assertIn("+severity: &lt;warning&gt;", private)
+        self.assertEqual(self.g.changes, {})
+        self.assertEqual((self.w.stage(), self.counter("plans_total", "shadow")), ("l3", 1))
+
+    def test_a_long_change_is_cut_on_the_ticket(self):
+        self.w.responder.patch = "+x\n" * 20000
+        number = self.mailed()
+        self.assertIn("(cut: 60000 characters in all)", self.w.notes(number, private=True))
+
+    def test_a_change_that_could_not_be_handed_on_is_said(self):
+        pass                                             # nothing is handed on in shadow
+
+    def test_the_ticket_is_solved_when_the_pull_requests_change_is_closed(self):
+        pass                                             # no pull request, so no change of its own
+
+
+class NotImplementing(Base):
+    """Without DESK_IMPLEMENT_MODE nothing goes to the agent by itself, and the agent only plans."""
+
+    def setUp(self):
+        super().setUp()
+        self.d.tick()
+
+    def test_a_request_goes_to_line_two_and_the_owner(self):
+        self.w.anthropic.say(category="Application", summary="A change is wanted.", kind="request")
+        number = self.g.add("Missing backups should be medium priority", "<p>x</p>", team=[REQUESTER])
+        self.w.clock.advance(70)
+        self.w.run(300)
+        self.assertEqual(self.w.responder.to("/implement") + self.w.responder.to("/plan"), [])
+        self.assertEqual(len(self.w.responder.to("/investigate")), 1)
+        self.assertEqual((self.w.stage(), self.g.users(number)), ("l3", [7]))
+
+    def test_an_unknown_mode_is_no_mode(self):
+        self.assertEqual(sd.Desk(dict(self.w.config(), implement="yes"), self.w.clock).implement, "")
+        self.assertEqual(sd.Desk(dict(self.w.config(), implement="Shadow"), self.w.clock).implement, "shadow")
+
+
 class FollowsItsChanges(Base):
     """A ticket someone raised is solved when the changes tied to it are closed, and only then."""
 

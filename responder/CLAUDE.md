@@ -54,14 +54,43 @@ opens no pull request. A run that fails, times out or spends its budget before w
 still a 200, with verdict `failed`, the reason and what it cost, because the desk tells the
 owner either way. `servicedesk/CLAUDE.md`, "Planning a request".
 
+## `/implement`, for a request carried out
+
+`POST /implement` with the same token takes `{"ticket","title","text","notes","propose"}` and
+answers like `/plan`, with one more verdict: `change`. Claude gets a **scratch copy** of main
+(`/var/lib/responder/implement/<ticket>`, copied from the mirror without its `.git`, made
+afresh and removed after the run) and may create and change files there and nowhere else. It
+writes no diff: **the program takes the patch**, with git's own directory being the mirror's,
+which Claude cannot write, and a throwaway index, so nothing in the scratch copy decides how git
+behaves. The verdict is `change` only if the copy really differs from main; a run that says
+`change` and changed nothing is a `plan` or a `cannot`, and what was written while it only
+asked is dropped.
+
+With `propose` true the patch goes to `responder-pr` with the plan and the ticket's number, and
+the answer says `proposed`. With it false – the desk's shadow mode – the patch comes back in
+the answer as `diff` and goes nowhere else. Its own prompt (`implement-prompt.md`), and limits
+of its own, each a setting: `RESPONDER_IMPLEMENT_BUDGET` ($2.00), `_TURNS` (60), `_TIMEOUT`
+(1200 s) and `_MODEL`. It cannot run the tests or the checks: running the repository's code as
+this account would hand it the API key (invariant 10), so they run on the pull request, after
+the owner has approved it. `servicedesk/CLAUDE.md`, "Carrying a request out".
+
 ## Invariants
 
-1. **Read-only, enforced by the account, not the prompt.** The prompt says
+1. **Read-only on every host, enforced by the account, not the prompt.** The prompt says
    don't change anything; what actually stops it is that `responder` on every
    host has no sudo, no password and only the `systemd-journal` and `adm`
    groups. Claude's tool allowlist (`Write`/`Edit` denied, `Bash` limited to
    `lab`, the repo searched with `Grep` and `Glob`) is a second layer. Widening remediation means adding a
    narrow, named sudo rule per action on the target host – never a broader key.
+
+   **An `/implement` run may write in its scratch copy, and that is all.** The permission mode
+   is `dontAsk`, which refuses whatever no rule allows, and the one rule that allows a write is
+   `Edit(//<scratch copy>/**)`. The account's own files are denied by name as well, since a deny
+   rule beats an allow rule: `.ssh`, `.claude`, the mirror, its reports and its state. With its
+   ssh settings it could run a command of its choosing on lexie, and so read the API key. This
+   rests on Claude Code enforcing its rules, as `Bash(lab *)` always has. The ssh directory,
+   the one that matters most, is read-only to the whole service as well (`ReadOnlyPaths` in the
+   unit), so that one is the system's doing too. `tests/test_implement.py` holds the cases.
 2. **Alert text is untrusted.** Log lines reach labels and annotations, so the
    alert is passed as fenced data and the prompt says so. This is why invariant
    1 matters more than the prompt.
@@ -111,11 +140,23 @@ owner either way. `servicedesk/CLAUDE.md`, "Planning a request".
    a path unit – applies it to a fresh branch of main, pushes that to
    **responder-bot**'s fork and opens a pull request from there, then pushes
    the link to the phone. Claude never holds the Forgejo token: it is in
-   `/etc/responder-pr/`, unreadable to `responder`. At most three a week, ten
-   files, 64 KiB; workflows, `infra/scripts/`, `.git*` files, secrets, keys,
+   `/etc/responder-pr/`, unreadable to `responder`. At most five a day, 25
+   files, 128 KiB (three a week, ten files and 64 KiB until the agent began carrying
+   requests out); workflows, `infra/scripts/`, `.git*` files, secrets, keys,
    symlinks and submodules are refused. That list is a backstop, not the gate –
    CI's tests import the code they test, so nearly any file runs on talos once
    checked.
+
+   **A pull request names its ticket, and a model cannot.** For a ticket from the
+   desk, `responder-pr` writes the line `Ticket: <number>` itself, from the number the
+   responder gave it; `change-merge` ties the change to that ticket. A request carried
+   out comes with its plan under `## Impact`, `## Rollout`, `## Backout` and
+   `## Checklist`, which fill the change's own fields. Every word a model wrote is put in
+   with the lines the programs read (`Change:`, `Change type:`, `Pull request:`,
+   `Ticket:`) taken out of it, wherever they stand, and its headings flattened: it cannot
+   make its change a standard one, name a change, or tie itself to another ticket.
+   `tests/test_pr.py` holds the cases. A request carried out is announced on its ticket
+   by the desk, so `responder-pr` pushes nothing for it.
 
    **The gate is the fork.** `checks.yml` runs on push, and the runner takes
    peet's repositories only, so a branch on the fork runs nowhere. Read the
@@ -144,8 +185,8 @@ owner either way. `servicedesk/CLAUDE.md`, "Planning a request".
 
 11. **Failures are metrics, and say why.** After each run `responder` writes
     `responder_last_success_timestamp_seconds`, `responder_consecutive_failures`,
-    `responder_cost_usd_total` and `responder_runs_total{verdict}` (a plan's verdicts beside
-    an investigation's) to
+    `responder_cost_usd_total` and `responder_runs_total{verdict}` (a plan's verdicts, and
+    `change`, beside an investigation's) to
     `/var/lib/responder-metrics/responder.prom`, which is linked into
     node-exporter's textfile directory (the account cannot write there, and
     `/var/lib/responder` is private). Counters persist in

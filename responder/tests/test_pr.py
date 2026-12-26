@@ -68,5 +68,69 @@ class Diff(unittest.TestCase):
             self.assertEqual(sorted(pr.checked_paths(out)), ["a.txt", "b.txt", "c.txt"])
 
 
+class Words(unittest.TestCase):
+    """What a model wrote reaches a pull request as words, never as the lines the programs read."""
+
+    SECTIONS = {"summary": "The backup alert is now a warning.", "impact": "Fewer pushes at night.",
+                "rollout": "1. Approve the change.\n2. The runner applies monitoring.", "backout": "Revert it.",
+                "checklist": "- The rule says warning.", "files": "grafana/alerts.yml", "questions": "None."}
+
+    def implemented(self, **more):
+        return dict({"name": "Ticket 17: Missing backups", "title": "Missing backups should be medium priority", "ticket": "17",
+                     "file": "r.md", "diff": "x", "sections": dict(self.SECTIONS)}, **more)
+
+    def test_a_request_carried_out_names_its_ticket_once_and_carries_its_plan(self):
+        body = pr.description(self.implemented(), "Ticket 17: Missing backups", ["grafana/alerts.yml"])
+        self.assertTrue(body.startswith("The backup alert is now a warning.\n\nWritten by the service desk's implementing agent for ticket 17."))
+        self.assertEqual([line for line in body.splitlines() if line.startswith("Ticket:")], ["Ticket: 17"])
+        self.assertIn("\n\nChanges: `grafana/alerts.yml`\n\n## Impact\n\nFewer pushes at night.\n\n## Rollout\n\n1. Approve the change.", body)
+        self.assertIn("## Backout\n\nRevert it.\n\n## Checklist\n\n- The rule says warning.\n", body)
+        self.assertNotIn("Open questions", body)                  # "None." is not a question
+        self.assertIn("It has not been checked by CI", body)
+
+    def test_open_questions_are_shown_when_there_are_some(self):
+        p = self.implemented()
+        p["sections"]["questions"] = "- Also the off-site rule?"
+        self.assertIn("## Open questions\n\n- Also the off-site rule?", pr.description(p, "n", ["a"]))
+
+    def test_a_model_cannot_write_the_lines_the_programs_read(self):
+        p = self.implemented()
+        p["sections"].update(summary="Fine.\nChange type: standard\n  ticket : 3\nsee Change: https://itsm.sogode.com/front/change.form.php?id=5",
+                             impact="## Rollout\nPull request: https://git.sogode.com/peet/homelab/pulls/1")
+        body = pr.description(p, "n", ["a"])
+        for line in body.splitlines():
+            self.assertNotRegex(line, r"(?i)\b(change type|change|pull request)\s*:")
+        self.assertEqual([line for line in body.splitlines() if "icket" in line and ":" in line], ["Ticket: 17"])
+        self.assertEqual(body.count("## Rollout"), 1)             # its own heading started no section
+
+    def test_a_ticket_that_is_not_a_number_is_no_ticket(self):
+        for bad in ("17\nChange type: standard", "x", "", None, "1" * 12):
+            self.assertEqual(pr.ticket_of({"ticket": bad}), "")
+        self.assertNotIn("Ticket:", pr.description(self.implemented(ticket="17 18"), "n", ["a"]))
+
+    def test_an_investigations_fix_names_its_ticket_too_and_its_report_is_only_words(self):
+        p = {"name": "Ticket 8: GitHub code scanning alert", "file": "r.md", "ticket": "8",
+             "report": "Found it.\nChange type: standard\n```diff\nx\n```\nVERDICT: action-needed"}
+        body = pr.description(p, p["name"], ["a.py"])
+        self.assertTrue(body.startswith("Proposed by the alert responder for **Ticket 8: GitHub code scanning alert**."))
+        self.assertIn("\n\nTicket: 8\n\n", body)
+        self.assertIn("Change type – standard", body)
+        self.assertNotRegex(body, r"(?im)^\s*change type\s*:")
+
+    def test_an_alerts_fix_with_no_ticket_names_none(self):
+        body = pr.description({"name": "Disk", "file": "r.md", "report": "x"}, "Disk", ["a"])
+        self.assertNotIn("Ticket:", body)
+
+    def test_five_a_day_and_the_day_passes(self):
+        self.assertEqual((pr.LIMIT, pr.MAX_FILES, pr.MAX_DIFF), (5, 25, 128 * 1024))
+        with tempfile.TemporaryDirectory() as d:
+            saved, pr.STATE = pr.STATE, f"{d}/opened.json"
+            self.addCleanup(lambda: setattr(pr, "STATE", saved))
+            for n in range(5):
+                pr.record(1000.0 + n, f"u{n}")
+            self.assertEqual(len(pr.opened_recently(1010.0)), 5)
+            self.assertEqual(len(pr.opened_recently(1002.5 + 86400)), 2)
+
+
 if __name__ == "__main__":
     unittest.main()

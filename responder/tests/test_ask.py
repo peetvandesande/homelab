@@ -77,7 +77,7 @@ class Answer(unittest.TestCase):
         responder.REPORTS = self.dir.name
         responder.refresh_checkout = lambda: None
         responder.record = lambda verdict, cost: self.recorded.append((verdict, cost))
-        responder.propose = lambda name, base, report: self.proposed.append((name, base)) or True
+        responder.propose = lambda name, base, report, ticket="": self.proposed.append((name, base, ticket)) or True
         self.report = "Restart it.\nRUNBOOK: restart-failed-unit moby nginx.service\nVERDICT: action-needed"
 
         def fake(alert, task=None):
@@ -104,6 +104,7 @@ class Answer(unittest.TestCase):
         got = responder.answer_ask(ASK)
         self.assertTrue(got["proposed"])
         self.assertTrue(self.proposed[0][0].startswith("Ticket 42:"))
+        self.assertEqual(self.proposed[0][2], "42")              # and the pull request will name it
         self.assertNotIn("```", got["report"])
 
     def test_a_runbook_not_offered_is_not_returned(self):

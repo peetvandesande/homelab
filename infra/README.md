@@ -33,6 +33,7 @@ Success means all four of these:
 | Every pull request has a change | `change-merge` on lexie opens one in GLPI for any pull request that names none. A change that is not material is a standard change, marked `Change type: standard` in the pull request: no approval, merged by whoever opened it once its checks pass. Any other waits for the owner's approval there (decided 24 December 2026) – `servicedesk/CLAUDE.md`, "Every pull request has a change" |
 | A change's plans are in GLPI's own fields | Impacts, Deployment plan, Backup plan and Checklist, with the reason left in the description, whoever opens the change. Only GLPI's classic API can write them, so it is on again, for lexie alone and for that one write (decided 24 December 2026) – `servicedesk/CLAUDE.md`, "The plans of a change"; `glpi/CLAUDE.md`, invariant 3 |
 | A request can be planned by an agent | A ticket assigned to `homelab-agent` in GLPI gets an implementation plan, written read-only by the responder at $0.50 a run and filed as a change linked to the ticket. It asks on the ticket when it cannot plan, and carries nothing out (decided 25 December 2026) – `servicedesk/CLAUDE.md`, "Planning a request" |
+| A request is carried out by the agent | Where the desk is set to it, a ticket line 1 reads as a request goes to the agent, which writes the change in a scratch copy of the repository; the responder takes the patch and a pull request follows from responder-bot's fork, naming the ticket. Nothing is merged or applied without the owner's approval. It ships in shadow, where the change is only shown on the ticket (decided 25 December 2026) – `servicedesk/CLAUDE.md`, "Carrying a request out" |
 | A missed backup does not wake anyone | A guest's backup to sally, OVH's of ruby and jennie, and the off-site copy each alert as a warning when a night is missed, and become a Medium ticket. A pool at risk on sally is still critical (decided 25 December 2026) – `grafana/CLAUDE.md`, "Alerting" |
 | A merged change is closed on evidence | `change-merge` follows a merge in the action log: applied by the runner with nothing left, the change is closed; left for a person, it is in review until the log shows their playbook run from a checkout that has the merge; failed or never seen, it stays in review and alerts. A pull request names the tickets it settles (`Ticket: 17`), and a ticket someone raised is solved once its changes are closed (decided 25 December 2026) – `servicedesk/CLAUDE.md`, "Closing on evidence" |
 | A change that waits for the owner | Is approved in GLPI: the change lists the pull request, the pull request names the change, and the owner's approval merges it, through `change-merge` on lexie (decided 24 December 2026) – `servicedesk/CLAUDE.md`, "Merging on approval" |
@@ -244,6 +245,11 @@ after the table was numbered.
   gets a plan as a GLPI change (25 December 2026). The `glpi` role makes the
   account on merge; the desk and the responder need a person's `ci.yml --limit lexie`
   – `servicedesk/CLAUDE.md`, "Planning a request".
+- **The agent carries requests out**, outside the task list: in shadow since its merge
+  (26 December 2026): it writes the change and shows it on the ticket. Going live is one
+  line, `servicedesk_implement_mode: live`, and a person's `ci.yml --limit lexie`. Until
+  fork pull requests are merged on approval, the owner pushes its branch to origin by hand –
+  `servicedesk/CLAUDE.md`, "Carrying a request out".
 - **daedalus**, outside the task list: a disposable Windows 11 VM for building
   MSIs with WiX, reinstalled from scratch by one `-replace` (12 December 2026).
   Two PRs – its install media on lenora, then the guest – `daedalus/CLAUDE.md`,

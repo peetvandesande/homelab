@@ -19,6 +19,10 @@ servicedesk_patch_key: "{{ (servicedesk_patch_shared | regex_search(\"(?m)^PATCH
 servicedesk_grafana_url: "{{ (servicedesk_grafana_admin | regex_search(\"(?m)^GRAFANA_URL='?(.*?)'?$\", '\\1')) | default([''], true) | first }}"
 servicedesk_grafana_user: "{{ (servicedesk_grafana_admin | regex_search(\"(?m)^GRAFANA_USER='?(.*?)'?$\", '\\1')) | default([''], true) | first }}"
 servicedesk_grafana_password: "{{ (servicedesk_grafana_admin | regex_search(\"(?m)^GRAFANA_PASSWORD='?(.*?)'?$\", '\\1')) | default([''], true) | first }}"
+# The agent that carries a request out as a change. `shadow`: it writes the change and shows it on the
+# ticket in a private note, and no pull request is opened. `live`: the change goes on to a pull request from
+# responder-bot's fork. Empty: the agent only plans, and only a ticket assigned to it.
+servicedesk_implement_mode: shadow
 # change-merge: change-bot's Forgejo token, which can write to the repository the estate is deployed from,
 # so it reaches lexie only through this playbook, run by a person. `shadow` makes it say what it would
 # merge and merge nothing.

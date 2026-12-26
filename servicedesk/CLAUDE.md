@@ -124,7 +124,9 @@ once per ticket.
    a ticket with `peet` already assigned is left alone unless they do. Assigned is the word:
    being a ticket's requester is not taking it. Until 25 December 2026 any role counted, so
    every ticket the owner raised was left alone and nobody looked at it. A ticket assigned to
-   `homelab-agent` gets a plan instead ("Planning a request" below). Tickets that were open
+   `homelab-agent` gets a plan instead ("Planning a request" below), and where the agent carries
+   requests out, a ticket line 1 reads as a request goes to it and never to line 2 ("Carrying a
+   request out"). Tickets that were open
    when the desk first started are not taken up.
 4. **Nothing is lost quietly.** An event the desk fails to file is kept and retried, and pushed
    to the phone on the third failure. A ticket creation GLPI refuses is never dropped: the third
@@ -187,6 +189,46 @@ GLPI will not take the change, the whole plan goes on the ticket as a followup; 
 the change and not the plan fields, the plan stays in the change's description.
 
 Without `agent_user` in `glpi.json` (the `glpi` role writes it) nothing is planned.
+
+## Carrying a request out
+
+With `DESK_IMPLEMENT_MODE` set (`servicedesk_implement_mode`), the agent does not stop at a plan:
+it writes the change itself, and the owner's part is to approve it (decided 25 December 2026).
+
+1. **A request finds the agent by itself.** Line 1 says of every ticket a person raised whether
+   it is an incident or a request. An incident goes to line 2 as before. A request is assigned
+   to `homelab-agent` by the desk, which says so on the ticket; line 2 does not see it.
+   Assigning a ticket to the agent by hand still works, as it always did.
+2. **The responder carries it out** (`POST /implement`; `responder/CLAUDE.md`): Claude edits a
+   scratch copy of the repository, the responder takes the patch, and `responder-pr` opens a
+   pull request from responder-bot's fork, with the plan under its own headings and the line
+   `Ticket: <number>`. Each run is capped at **$2.00 and twenty minutes**.
+3. **The ticket is told** what was written and how much it changes, the owner and
+   `Line 3 – Owner` go on, and the phone gets one 📝 push. The desk opens no change of its own:
+   `change-merge` opens one for the pull request, ties it to the ticket and says so there. When
+   that change is closed the ticket is solved ("Tickets follow their changes").
+4. **Questions** go on the ticket, and **the requester's answer starts the agent again** without
+   anyone assigning it: the desk counts the followups that are not its own when the questions
+   are put, and a higher count is an answer. A word written on a ticket the agent asked nothing
+   of starts nothing.
+5. **A change the repository cannot make** – a setting on the router, a step in a web console –
+   is still a plan, filed as a change as in "Planning a request". Something that changes
+   nothing (a look, a decision, a word with a third party) is neither: the agent says what the
+   owner should look at, and no change is opened. Change 8 of 25 December was one of those.
+
+**The two modes.** `shadow` is how it ships: the agent writes the change, the desk shows it on
+the ticket in a private note, cut at 20,000 characters, and nothing is handed on for a pull
+request. `live` hands it on. Empty, the agent only plans, and only a ticket assigned to it.
+
+**What bounds it.** The desk starts the agent on one ticket at most three times by itself
+(the first run and two answers); after that it has to be assigned. `DESK_PLANS_PER_DAY` counts
+these runs with the plans, `responder-pr` opens at most five pull requests a day, and the
+responder's budget is its own. The request's text is fenced for the model, and what the model
+writes reaches GLPI escaped and a pull request with the lines the programs read taken out.
+
+**Until fork pull requests can be merged on approval**, a pull request the agent opens is not
+checked by CI and `change-merge` asks nobody: the owner reads the diff and pushes the branch
+to origin, as for any fix the responder proposes (`responder/CLAUDE.md`, invariant 9).
 
 ## Patch windows
 
@@ -459,7 +501,8 @@ refusal costs a tidy record, not a window or a merge.
 `/var/lib/service-desk-metrics/service-desk.prom`, linked into node-exporter's textfile
 directory: tickets opened, folded into their cause, open by line, solved by line and outcome, escalations by reason,
 AI cost by line (the planning agent's as `line="plan"`), `service_desk_plans_total{outcome}`
-(plan, questions, cannot, failed, unfiled, limit, off), `service_desk_l1_consecutive_failures`,
+(plan, questions, cannot, failed, unfiled, limit, off, and change, shadow and unproposed where it
+carries requests out), `service_desk_l1_consecutive_failures`,
 the spool size, the last GLPI success and the file's own timestamp. Patch windows add `service_desk_changes_total{outcome}`
 (succeeded, failed, unverified, expired, cancelled), `service_desk_change_windows_open` and
 `service_desk_change_plans_unwritten_total`. `grafana/` alerts on the desk not working (critical)
@@ -481,7 +524,8 @@ Stop `service-desk` on lexie: within 15 minutes Home Assistant pushes warnings i
 and GLPI keeps what was made. To stop only the AI, empty `L1_API_KEY` in the env file – line 1
 then escalates every ticket without a rule – and to stop only line 2 set
 `DESK_INVESTIGATIONS_PER_DAY=0` there (unset, which is how it ships, there is no limit), and to
-stop only the planning agent set `DESK_PLANS_PER_DAY=0`. Each needs `ci.yml` or an edit and a restart by a person.
+stop only the planning agent set `DESK_PLANS_PER_DAY=0`, which stops it carrying requests out as
+well; to have it plan and no more, empty `DESK_IMPLEMENT_MODE`. Each needs `ci.yml` or an edit and a restart by a person.
 
 ## Testing
 
@@ -495,6 +539,10 @@ the responder, Anthropic and Home Assistant, with a clock the tests move.
 and its tie to the ticket, questions, a second run that reads the answer and rewrites the change,
 a failed run and its cost, the responder away, every refusal by GLPI, the daily limit, a removal
 GLPI refuses, a restart, and text that tries to pass as markup or as a pull request line.
+`Implementing` and `ImplementingInShadow` cover a request carried out: one that finds the agent by
+itself, an incident that does not, the change handed on or only shown, one that could not be
+handed on, questions answered and the three runs the desk starts, the owner's own assignment, and
+the ticket solved when the pull request's change is closed.
 `test_change_merge.py` covers merging on approval, against local servers standing in for GLPI and
 Forgejo: whose approval counts, the pull request naming the change, a diff that changes before and
 after the approval, a rebase, a branch behind main, failed and pending checks, a refused merge, the
