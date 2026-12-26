@@ -244,8 +244,31 @@ approved the kind beforehand – the engine's list, each rule on the targets it 
 - the owner is its requester and the ticket is on its Tickets tab;
 - **closed** if the runbook succeeded, and **in review with `Line 3 – Owner`** if it failed.
 
-A rule that waits for an approval (`runbooks/CLAUDE.md`) is not offered to line 1 or line 2 yet: the
-desk cannot open the change that asks the owner, so it leaves those rules out.
+### A runbook that waits for your approval
+
+Some runbooks are not for running unasked: the engine's rules in `approval` mode
+(`runbooks/CLAUDE.md`, "Rules that wait for an approval"). Line 1 is never offered one. **Line 2
+may propose one**, for an alert ticket or for a ticket a person raised, and then:
+
+1. The desk opens a **normal change** named `Runbook: <rule> – <host>`, whose description begins
+   with the run exactly as the engine will look for it, `Runbook: <rule> on <host> (<unit>).`, made
+   of the rule's own name and a target from the rule's list. Below it: the ticket, what the rule
+   does and line 2's finding; the rule's own impact, way back and checks go in GLPI's fields.
+2. It ties the change to the ticket, **asks the owner for approval by name**, says so on the ticket
+   with the change's address, and gives the ticket to line 3 with the usual one push.
+3. Each minute it looks at the change. **Approved**: it asks the engine for the run with the change's
+   number, and the engine, which reads the approval in GLPI itself, runs it once. The change is
+   closed if the runbook succeeded and put in review if it failed or the engine refused; both the
+   change and the ticket say how it ended. An alert ticket is then solved by its resolve as ever;
+   a ticket a person raised stays theirs to close.
+4. **Refused**, or the change closed or cancelled by hand: nothing runs, and the ticket says so. If
+   the ticket is solved before the answer comes, or a week passes with none, the desk cancels the
+   change.
+
+It is asked once for a rule and target on a ticket. Nothing here acts without the owner: the desk
+only opens a change and asks, and what it then passes to the engine is a number the engine checks
+for itself. An engine that is away is asked again a minute later; a run GLPI could not be told of
+is told on the next look, and is never asked of the engine twice.
 
 One for each run that acted: a ticket whose two alerts each had a runbook has two. A run the
 engine refused or only recorded in shadow acted on nothing and is no change, and neither is the
@@ -571,7 +594,8 @@ carries requests out), `service_desk_l1_consecutive_failures`,
 the spool size, the last GLPI success and the file's own timestamp. Patch windows add `service_desk_changes_total{outcome}`
 (succeeded, failed, unverified, expired, cancelled), `service_desk_change_windows_open` and
 `service_desk_change_plans_unwritten_total`; `service_desk_runbook_changes_total{outcome}` counts the
-changes recorded for runbooks. `grafana/` alerts on the desk not working (critical)
+changes recorded for runbooks, and `service_desk_approvals_total{outcome}` the runbooks proposed for approval
+(asked, and how each ended). `grafana/` alerts on the desk not working (critical)
 and the model failing (warning); neither goes through the desk.
 
 ## The check-in
@@ -609,6 +633,9 @@ GLPI refuses, a restart, and text that tries to pass as markup or as a pull requ
 itself, an incident that does not, the change handed on or only shown, one that could not be
 handed on, questions answered and the three runs the desk starts, the owner's own assignment, and
 the ticket solved when the pull request's change is closed.
+`Approvals` covers a runbook that waits for the owner: the change and the request, nothing run
+before the answer, one run on approval, a refusal, a failed or refused run, the engine or GLPI away,
+a ticket solved meanwhile, a week unanswered, and a ticket a person raised.
 `RunbookChanges` covers a runbook's change: closed or in review by its outcome, its plan fields and
 its tie to the ticket, one for each target, none for a run that did nothing, GLPI refusing it and
 GLPI down.

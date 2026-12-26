@@ -91,6 +91,7 @@ class FakeGlpi(Server):
         self.sessions, self.classic_reply = 0, None   # classic sessions open now; a (status, body) to refuse an update with
         self.links, self.refuse_link = [], False       # (change, ticket) pairs tied through the classic API
         self.stuck = set()                             # (type, id) of members GLPI will not remove
+        self.refuse_ask = False                        # whether an approval can be asked for
 
     def add(self, name, content="", external_id=None, team=()):
         """A ticket somebody else opened."""
@@ -110,7 +111,14 @@ class FakeGlpi(Server):
         t["followups"].append({"content": content, "is_private": private, "user": user, "user_id": 9 if user == "service-desk" else 7})
 
     def view(self, t):
-        return {k: v for k, v in t.items() if k not in ("followups", "solutions")}
+        return {k: v for k, v in t.items() if k not in ("followups", "solutions", "validations")}
+
+    def answer_approval(self, number, accepted=True):
+        """The owner answers every approval asked on a change."""
+        change = self.changes[number]
+        for v in change["validations"]:
+            v["status"] = 3 if accepted else 4
+        change["global_validation"] = 3 if accepted else 4
 
     def classic(self, method, path, body, headers):
         """GLPI's classic API, as far as it is used: a session, one update of a change, the session's end."""
@@ -161,6 +169,7 @@ class FakeGlpi(Server):
                 return 400, {"title": "Bad request"}
             number, self.next_change = self.next_change, self.next_change + 1
             self.changes[number] = {"id": number, "name": body["name"], "content": body["content"], "external_id": None,
+                                    "global_validation": 1, "validations": [], "is_deleted": False,
                                     "status": {"id": body.get("status", 1)}, "team": [], "followups": [], "solutions": [],
                                     "sla_ttr": None, "category": body.get("category"), "fields": body}
             return 201, {"id": number}
@@ -202,6 +211,12 @@ class FakeGlpi(Server):
             return 200, [{"type": "Followup", "item": {"id": n, "itemtype": "Ticket", "items_id": t["id"], "content": f["content"],
                                                         "is_private": f["is_private"], "user": {"id": f["user_id"], "name": f["user"]}}}
                          for n, f in enumerate(t["followups"], 1)]
+        if tail == "/Timeline/Validation" and method == "POST":   # an approval is asked: GLPI's own verdict becomes "waiting"
+            if self.refuse_ask:
+                return 400, {"title": "Bad request"}
+            t["validations"].append(dict(body, status=2))
+            t["global_validation"] = 2
+            return 201, {"id": len(t["validations"])}
         if tail == "/Timeline/Solution" and method == "POST":
             t["solutions"].append(body)
             t["status"] = {"id": 5}

@@ -60,6 +60,11 @@ CHANGE_ENDED = (6, 13, 14)   # closed, refused, cancelled: a new plan for the sa
 CHANGE_CLOSED = 6
 CHANGE_REVIEW = 8
 CHANGE_TESTING = 11
+CHANGE_REFUSED = 13
+CHANGE_CANCELLED = 14
+CHANGE_OVER = {5, 6, 8, 13, 14}    # applied, closed, in review, refused, cancelled: nothing is run under these
+VALIDATION_ACCEPTED, VALIDATION_REFUSED = 3, 4   # a change's global_validation
+APPROVAL_WAIT = 7 * 86400         # a proposed runbook nobody answers is dropped after this
 CHANGES_EVERY = 300       # a ticket with the owner is asked for the changes tied to it this often
 PLAN_PICKED_UP = "The planning agent has picked this ticket up. It reads and writes a plan; it changes nothing."
 PLAN_PARTS = ("summary", "impact", "rollout", "backout", "checklist", "files", "questions")
@@ -1207,6 +1212,7 @@ class Desk:
         try:
             self.poll_new()
             self.poll_owner()
+            self.process_approvals()
         except Unreachable as error:
             log(f"poll: GLPI is unreachable: {one_line(error)}")
         except Exception as error:
@@ -1346,8 +1352,7 @@ class Desk:
     def runbooks(self):
         """The engine's rules, or None if it cannot be reached."""
         try:
-            # A rule that waits for an approval is not offered to a line: it is asked for under a change.
-            return [r for r in (self.engine.call("GET", "/runbooks") or {}).get("runbooks") or [] if r.get("mode") != "approval"]
+            return (self.engine.call("GET", "/runbooks") or {}).get("runbooks") or []
         except Unreachable:
             return None
 
@@ -1579,7 +1584,7 @@ class Desk:
         if t["kind"] != "alert" or t["weekly"] or not t["host"]:
             return out
         for r in rules:
-            if r.get("mode") == "shadow":
+            if r.get("mode") in ("shadow", "approval"):   # one that waits for the owner's approval is line 2's to propose
                 continue
             units = (r.get("units") or {}).get(t["host"]) if r.get("units") else None
             if r.get("units") and units is None:
@@ -1713,8 +1718,10 @@ class Desk:
             note = "Line 2 is switched off." if self.cap == 0 else "Line 2 has used its investigations for today."
             return self.up(t, 3, note, "cap")
         rules = self.runbooks() or []
-        body = {"ticket": str(t["glpi_id"]), "title": t["title"], "text": t["text"],
-                "notes": "\n".join(json.loads(t["history"])), "runbooks": [] if t["kind"] == "other" else rules}
+        # A ticket a person raised resolves by nothing, so nothing is run for it unasked: line 2 may only
+        # propose what waits for the owner's approval.
+        body = {"ticket": str(t["glpi_id"]), "title": t["title"], "text": t["text"], "notes": "\n".join(json.loads(t["history"])),
+                "runbooks": [r for r in rules if r.get("mode") == "approval"] if t["kind"] == "other" else rules}
         self.q("insert into investigations (at) values (?)", self.clock())
         try:
             answer = self.responder.call("POST", "/investigate", body) or {}
@@ -1729,8 +1736,11 @@ class Desk:
         self.say(t, f"Investigation (verdict: {verdict}):\n{report[:3000]}", private=True)
         self.history_add(t, f"Line 2 investigated: {verdict}")
         t = self.ticket(t["id"])
-        if t["kind"] == "alert" and not t["weekly"] and isinstance(answer.get("runbook"), dict):
-            return self.line2_run(t, answer["runbook"], rules, report)
+        wanted = answer.get("runbook")
+        if isinstance(wanted, dict) and not t["weekly"]:
+            waits = any(r["name"] == wanted.get("rule") and r.get("mode") == "approval" for r in rules)
+            if t["kind"] == "alert" or waits:
+                return self.line2_run(t, wanted, rules, report)
         if verdict == "no-action" and t["weekly"]:
             return self.solve(t, f"Line 2 found nothing to do: {report[:500]}", "finding", 2)
         if verdict == "no-action" and t["kind"] == "alert" and self.all_resolved(t):
@@ -1742,9 +1752,140 @@ class Desk:
         host, unit = str(wanted.get("host") or ""), str(wanted.get("unit") or "")
         if rule is None or not self.covers(rule, host, unit):
             return self.up(t, 3, "Line 2 named a runbook the engine does not offer for that target.", "findings")
-        if self.all_resolved(t):
+        if t["kind"] == "alert" and self.all_resolved(t):
             return self.solve(t, f"The alert resolved while line 2 was investigating: {report[:500]}", "finding", 2)
+        if rule.get("mode") == "approval":
+            return self.ask_approval(t, rule, host, unit, report)
         self.run_rule(t, rule, host, unit, "2")
+
+    # ---- a runbook that waits for the owner's approval: line 2 proposes, the owner approves in GLPI,
+    #      and the engine, which reads that approval itself, runs it once
+
+    def target(self, host, unit):
+        return host + (f" ({unit})" if unit else "")
+
+    def ask_approval(self, t, rule, host, unit, report):
+        """Open the change that asks for the run, tie it to the ticket, ask the owner by name, and
+        give them the ticket. The change begins with the run, which is what the engine will look for."""
+        name, where = rule["name"], self.target(host, unit)
+        if self.kv(f"approval:{t['id']}") or self.one("select 1 from runs where ticket = ? and rule = ? and host = ? and unit = ?", t["id"], name, host, unit):
+            return self.up(t, 3, f"Line 2 proposed the '{name}' runbook on {where} again; it is asked for once on a ticket.", "no_runbook")
+        owner = next(iter(self.cfg["glpi"]["users"].values()))
+        try:
+            gid = self.glpi.create(self.approval_fields(t, rule, host, unit, report), "Change")
+        except (Unreachable, HttpError) as error:
+            return self.up(t, 3, f"Line 2 proposes the '{name}' runbook on {where}, which needs your approval, but GLPI would not "
+                           f"take the change that asks for it ({one_line(error, 100)}).", "findings")
+        self.set_kv(f"approval:{t['id']}", {"change": gid, "rule": name, "host": host, "unit": unit, "at": self.clock(), "state": "asked"})
+        self.count("approvals_total", "asked")
+        self.plan_tie(gid, t["glpi_id"], owner)
+        asked = True
+        try:
+            if self.classic.ready():
+                self.classic.write(gid, self.approval_plans(t, rule, host, unit, report))
+            self.glpi.call("POST", self.glpi.ticket_path(gid, "/Timeline/Validation", "Change"), {
+                "requested_approver_type": "User", "requested_approver_id": owner,
+                "submission_comment": esc(f"Approve to have the '{name}' runbook run once on {where}, for ticket {t['glpi_id']}. {rule.get('impact', '')}")})
+        except (Unreachable, HttpError) as error:
+            asked = False
+            log(f"change {gid}: the owner could not be asked: {one_line(error)}")
+        self.say(t, f"Line 2 proposes to run the '{name}' runbook on {where}: {one_line(rule.get('description', ''), 300)} That needs your approval. "
+                    f"It is change {gid}: {self.cfg['change_url'].format(id=gid)}\n"
+                    + ("" if asked else "I could not ask you there: add an approval of yourself under its Approvals.\n")
+                    + "Approve it and the runbook engine runs it once, after reading your approval in GLPI itself. Refuse it and nothing runs.")
+        self.up(t, 3, f"Line 2 asked for your approval of the '{name}' runbook on {where}: change {gid}.", "approval")
+
+    def approval_rows(self, t, rule, host, unit, report):
+        return {
+            "Reason": f"Line 2 of the service desk proposes this for ticket {t['glpi_id']}, “{t['title']}”: {self.cfg['ticket_url'].format(id=t['glpi_id'])}",
+            "Runbook": rule.get("description") or rule["name"],
+            "Finding": one_line(report, 1200),
+            "Risk": rule.get("impact") or "Not said by the rule.",
+            "Rollout": "On your approval the runbook engine on lexie reads that approval in GLPI itself and runs the runbook once, "
+                       "through the host's forced command, after the start line was written to the action log. An approval is good for a day.",
+            "Backout": rule.get("backout") or "Not said by the rule.",
+            "Checks": rule.get("checks") or "Not said by the rule.",
+        }
+
+    def approval_fields(self, t, rule, host, unit, report):
+        """The first line is the run, exactly: the engine runs nothing under a change that begins otherwise.
+        It is made of the rule's own name and a target from the rule's list, never of a model's words."""
+        rows = self.approval_rows(t, rule, host, unit, report)
+        return {"name": f"Runbook: {rule['name']} – {self.target(host, unit)}", "status": 1,
+                "content": f"<p>Runbook: {esc(rule['name'])} on {esc(self.target(host, unit))}.</p>"
+                           + "".join(f"<p><b>{label}:</b> {esc(value)}</p>" for label, value in rows.items())}
+
+    def approval_plans(self, t, rule, host, unit, report):
+        rows = self.approval_rows(t, rule, host, unit, report)
+        row = lambda label: f"<p><b>{label}:</b> {esc(rows[label])}</p>"
+        return {"content": f"<p>Runbook: {esc(rule['name'])} on {esc(self.target(host, unit))}.</p>" + row("Reason") + row("Runbook") + row("Finding"),
+                "impactcontent": f"<p>{esc(rows['Risk'])}</p>", "rolloutplancontent": f"<p>{esc(rows['Rollout'])}</p>",
+                "backoutplancontent": f"<p>{esc(rows['Backout'])}</p>", "checklistcontent": f"<p>{esc(rows['Checks'])}</p>"}
+
+    def process_approvals(self):
+        """One look at each run that waits for the owner. An outage of GLPI or the engine leaves it for the next look."""
+        for row in self.q("select key, value from kv where key like 'approval:%'"):
+            try:
+                self.approval_step(row["key"], self.ticket(int(row["key"].split(":")[1])), json.loads(row["value"]))
+            except Unreachable as error:
+                log(f"approvals: not reached, trying again in a minute: {one_line(error)}")
+                return
+            except Exception as error:  # one bad change never stops the rest
+                log(f"{row['key']}: {one_line(error)}")
+
+    def approval_step(self, key, t, a):
+        gid, where = a["change"], self.target(a["host"], a["unit"])
+        forget = lambda: self.q("delete from kv where key = ?", key)
+        if a.get("state") == "ran":
+            return self.approval_end(key, t, a)
+        got = self.glpi.get(gid, "Change")
+        status = (got.get("status") or {}).get("id")
+        if got.get("is_deleted") or status in CHANGE_OVER or got.get("global_validation") == VALIDATION_REFUSED:
+            forget()
+            self.count("approvals_total", "refused")
+            if got.get("global_validation") == VALIDATION_REFUSED and status not in CHANGE_OVER:
+                self.glpi.patch(gid, {"status": CHANGE_REFUSED}, "Change")
+            return self.say(t, f"Change {gid} was refused or ended, so the '{a['rule']}' runbook was not run on {where}. This ticket stays yours.")
+        if t is None or t["stage"] == "solved":
+            forget()
+            self.count("approvals_total", "moot")
+            self.glpi.followup(gid, esc("The ticket this was for is solved, so the runbook is not run. I have cancelled this change."), False, "Change")
+            return self.glpi.patch(gid, {"status": CHANGE_CANCELLED}, "Change")
+        if self.clock() - a["at"] > APPROVAL_WAIT:
+            forget()
+            self.count("approvals_total", "expired")
+            self.glpi.followup(gid, esc("A week has passed with no answer, so I have cancelled this change. Nothing was run."), False, "Change")
+            self.glpi.patch(gid, {"status": CHANGE_CANCELLED}, "Change")
+            return self.say(t, f"Change {gid} waited a week for an answer, so I cancelled it: the '{a['rule']}' runbook was not run on {where}.")
+        if got.get("global_validation") != VALIDATION_ACCEPTED:
+            return
+        result = self.engine.call("POST", "/run", {"rule": a["rule"], "host": a["host"], "unit": a["unit"],
+                                                  "ticket": str(t["glpi_id"] or ""), "line": "2", "change": str(gid)}) or {}
+        a.update(state="ran", outcome=str(result.get("outcome", "failed")), detail=one_line(result.get("detail", ""), 200),
+                 run=one_line(result.get("id", ""), 40))
+        self.set_kv(key, a)   # before GLPI is told: the engine runs a change once, so this must not be asked again
+        self.q("insert into runs (ticket, rule, host, unit, line, at, outcome) values (?, ?, ?, ?, '2', ?, ?)",
+               t["id"], a["rule"], a["host"], a["unit"], self.clock(), a["outcome"])
+        self.count("runbooks_total", a["outcome"])
+        self.count("approvals_total", a["outcome"])
+        self.approval_end(key, t, a)
+
+    def approval_end(self, key, t, a):
+        """Say how the approved run ended, on the change and on the ticket, and give the change its last status."""
+        gid, where, worked = a["change"], self.target(a["host"], a["unit"]), a["outcome"] == "succeeded"
+        entry = f" (action log entry {a['run']})" if a.get("run") else ""
+        self.glpi.followup(gid, esc(f"On your approval the '{a['rule']}' runbook was asked of the engine for {where}: {a['outcome']}, {a['detail']}{entry}. "
+                                    + ("I have closed this change." if worked else "This change is in review, for you to look at.")), False, "Change")
+        self.glpi.patch(gid, {"status": CHANGE_CLOSED if worked else CHANGE_REVIEW}, "Change")
+        self.q("delete from kv where key = ?", key)
+        if t is None:
+            return
+        if worked:
+            self.history_add(t, f"The '{a['rule']}' runbook ran on {where} under change {gid}: {a['detail']}")
+            self.say(t, f"You approved change {gid}, and the '{a['rule']}' runbook ran on {where}: {a['detail']}. "
+                        + ("The ticket is solved when its alert resolves." if t["kind"] == "alert" else "The ticket is yours to close."))
+        else:
+            self.say(t, f"You approved change {gid}, but the '{a['rule']}' runbook did not do it on {where}: {a['outcome']}, {a['detail']}. The change is in review.")
 
     # ---- the planning agent: a ticket assigned to its account gets an implementation plan
     #
@@ -2277,6 +2418,8 @@ class Desk:
                [(f'{{line="{k}"}}', counters.get(("ai_cost_usd_total", k), 0)) for k in ("1", "2", "plan")])
         metric("plans_total", "counter", "Runs of the planning agent by outcome.", by("plans_total", "outcome") or [('{outcome="none"}', 0)])
         metric("changes_total", "counter", "Patch windows by outcome.", by("changes_total", "outcome") or [('{outcome="none"}', 0)])
+        metric("approvals_total", "counter", "Runbooks proposed for the owner's approval: asked, and how each ended.",
+               by("approvals_total", "outcome") or [('{outcome="none"}', 0)])
         metric("runbook_changes_total", "counter", "Standard changes recorded for a runbook that acted, by its outcome.",
                by("runbook_changes_total", "outcome") or [('{outcome="none"}', 0)])
         metric("change_plans_unwritten_total", "counter", "Changes whose plan stayed in the description, as GLPI's classic API would not take it.",

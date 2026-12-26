@@ -86,8 +86,10 @@ GLPI's history shows the edit. A live rule needs no approval at all, so this is 
 PowerDNS, Prometheus, Grafana, Loki, Forgejo, GLPI's nginx and PHP, Docker on moby). None of
 those is on the list a failed unit is restarted from by itself, and a test keeps it so. The
 hosts grant such a rule what they grant a live one, since the engine must be able to carry it
-out. **Nothing asks for it yet**: the desk leaves these rules out of what it offers a line, until
-it can open the change and ask the owner.
+out. **Line 2 of the service desk asks for it**: it proposes the rule, the desk opens the change
+that begins with the run and asks the owner, and on the approval passes the change's number to
+`/run` (`servicedesk/CLAUDE.md`, "A runbook that waits for your approval"). Line 1 is never
+offered such a rule.
 
 The login is `/etc/runbook/glpi.json` (root, 0600; systemd hands it over): GLPI's address, the
 `service-desk` account's login and the owner's id, cut from the file the `glpi` role writes.

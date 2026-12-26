@@ -574,7 +574,8 @@ class Line2AndThree(Base):
             self.assertIn(part, body)
         body_req = self.w.responder.to("/investigate")[0][3]
         self.assertEqual(body_req["ticket"], "1")
-        self.assertEqual({r["name"] for r in body_req["runbooks"]}, {"restart-failed-unit", "free-disk", "engine-test", "restart-patched-services"})
+        self.assertEqual({r["name"] for r in body_req["runbooks"]},
+                         {"restart-failed-unit", "free-disk", "engine-test", "restart-patched-services", "restart-core-unit"})
         self.assertIn("Line 1 triage", body_req["notes"])
 
     def test_line_2_can_name_a_runbook_and_the_resolve_solves(self):
@@ -588,15 +589,6 @@ class Line2AndThree(Base):
         self.w.run()
         self.assertEqual(self.w.stage(), "solved")
         self.assertEqual(self.w.ticket()["solved_line"], 2)
-
-    def test_a_rule_that_waits_for_an_approval_is_not_a_lines_to_run(self):
-        self.w.anthropic.say()
-        self.w.responder.reply = dict(self.w.responder.reply, verdict="action-needed", report="Restart docker.",
-                                      runbook={"rule": "restart-core-unit", "host": "moby", "unit": "docker.service"})
-        self.open_ticket(alert(name="docker.service"))
-        self.assertEqual(self.w.engine.runs(), [])
-        self.assertEqual(self.w.stage(), "l3")
-        self.assertNotIn("restart-core-unit", json.dumps(self.w.anthropic.calls))
 
     def test_line_2_runbook_outside_the_engines_list_is_not_run(self):
         self.w.anthropic.say()
@@ -667,6 +659,184 @@ class Line2AndThree(Base):
 
 def patched(host, fp=None):
     return alert("Patched but not running the patch", host=host, fp=fp or f"p-{host}")
+
+
+class Approvals(Base):
+    """Line 2 proposes a runbook that waits for the owner's approval; the desk opens the change that asks,
+    and the engine runs it once the owner has approved. Change 500 is the first GLPI gives."""
+
+    def propose(self, **alert_labels):
+        self.w.anthropic.say()
+        self.w.responder.reply = dict(self.w.responder.reply, verdict="action-needed", report="Docker has stopped answering.\nRestart it.",
+                                      runbook={"rule": "restart-core-unit", "host": "moby", "unit": "docker.service"})
+        self.open_ticket(alert(name="docker.service", **alert_labels))
+
+    def waiting(self):
+        return self.d.kv("approval:1")
+
+    def test_line_2_proposes_and_the_owner_is_asked_in_glpi(self):
+        self.propose()
+        self.assertEqual(self.w.engine.runs(), [])
+        (change,) = self.g.changes.values()
+        self.assertEqual((change["name"], change["status"], change["category"]),
+                         ("Runbook: restart-core-unit – moby (docker.service)", {"id": 1}, None))
+        self.assertTrue(change["content"].startswith("<p>Runbook: restart-core-unit on moby (docker.service).</p><p><b>Reason:</b> Line 2"))
+        self.assertIn("https://itsm.example/front/ticket.form.php?id=1", change["content"])
+        self.assertIn("<b>Risk:</b> i</p>", change["content"])
+        (asked,) = change["validations"]
+        self.assertEqual((asked["requested_approver_type"], asked["requested_approver_id"]), ("User", 7))
+        self.assertIn("run once on moby (docker.service)", asked["submission_comment"])
+        self.assertIn({"type": "User", "id": 7, "role": "requester"}, change["team"])
+        self.assertEqual(self.w.stage(), "l3")
+        self.assertIn("That needs your approval. It is change 500: https://itsm.example/front/change.form.php?id=500", self.w.notes())
+        self.assertEqual(len(self.w.home.to("/hook")), 1)
+        self.assertEqual(self.waiting()["state"], "asked")
+        self.assertNotIn("restart-core-unit", json.dumps(self.w.anthropic.calls))   # never line 1's to pick
+
+    def test_the_change_begins_as_the_engine_reads_it(self):
+        import importlib.machinery
+        import importlib.util
+        import pathlib
+        path = pathlib.Path(__file__).resolve().parents[2] / "runbooks/root/usr/local/bin/runbook-engine"
+        loader = importlib.machinery.SourceFileLoader("engine_for_desk", str(path))
+        engine = importlib.util.module_from_spec(importlib.util.spec_from_loader("engine_for_desk", loader))
+        loader.exec_module(engine)
+        self.propose()
+        first = engine.FIRST.match(engine.plain(self.g.changes[500]["content"]))
+        self.assertEqual(first.groups(), ("restart-core-unit", "moby", "docker.service"))
+        fields = self.d.approval_fields(self.w.ticket(), {"name": "free-disk"}, "themis", "", "x")
+        self.assertEqual(engine.FIRST.match(engine.plain(fields["content"])).groups(), ("free-disk", "themis", None))
+
+    def test_nothing_runs_while_it_waits(self):
+        self.propose()
+        self.w.run(3600)
+        self.assertEqual((self.w.engine.runs(), self.g.changes[500]["status"]), ([], {"id": 1}))
+
+    def test_the_approval_runs_it_once_under_the_change(self):
+        self.propose()
+        self.g.answer_approval(500)
+        self.w.run(120)
+        self.assertEqual(self.w.engine.runs(), [{"rule": "restart-core-unit", "host": "moby", "unit": "docker.service",
+                                                 "ticket": "1", "line": "2", "change": "500"}])
+        change = self.g.changes[500]
+        self.assertEqual(change["status"], {"id": 6})
+        self.assertIn("succeeded, done (action log entry x). I have closed this change.", change["followups"][-1]["content"])
+        self.assertIn("You approved change 500, and the 'restart-core-unit' runbook ran on moby (docker.service)", self.w.notes())
+        self.assertIsNone(self.waiting())
+        self.w.run(3600)
+        self.assertEqual((len(self.w.engine.runs()), len(self.g.changes)), (1, 1))   # once, and no second record of it
+        self.w.send(alert(name="docker.service", status="resolved"))
+        self.w.run(120)
+        self.assertEqual(self.w.stage(), "solved")
+        self.d.write_metrics()
+        with open(self.d.cfg["prom"]) as f:
+            text = f.read()
+        self.assertIn('service_desk_approvals_total{outcome="asked"} 1', text)
+        self.assertIn('service_desk_approvals_total{outcome="succeeded"} 1', text)
+
+    def test_a_refusal_runs_nothing(self):
+        self.propose()
+        self.g.answer_approval(500, accepted=False)
+        self.w.run(120)
+        self.assertEqual((self.w.engine.runs(), self.g.changes[500]["status"], self.waiting()), ([], {"id": 13}, None))
+        self.assertIn("Change 500 was refused or ended, so the 'restart-core-unit' runbook was not run", self.w.notes())
+
+    def test_a_change_the_owner_ended_runs_nothing(self):
+        self.propose()
+        self.g.changes[500]["status"] = {"id": 14}
+        self.g.answer_approval(500)
+        self.w.run(120)
+        self.assertEqual((self.w.engine.runs(), self.waiting()), ([], None))
+
+    def test_a_run_that_failed_or_that_the_engine_refused_leaves_the_change_in_review(self):
+        for outcome in ("failed", "refused"):
+            with self.subTest(outcome=outcome):
+                self.w.engine.outcome = outcome
+                self.propose(fp=outcome)
+                number = max(self.g.changes)
+                self.g.answer_approval(number)
+                self.w.run(120)
+                self.assertEqual(self.g.changes[number]["status"], {"id": 8})
+                self.assertIn(f"did not do it on moby (docker.service): {outcome}, done", self.w.notes(max(self.g.tickets)))
+
+    def test_the_engine_away_is_tried_again_and_still_once(self):
+        self.propose()
+        self.g.answer_approval(500)
+        self.w.engine.down = True
+        self.w.run(180)
+        self.assertEqual((self.g.changes[500]["status"], self.waiting()["state"]), ({"id": 1}, "asked"))
+        self.w.engine.down = False
+        self.w.run(120)
+        self.assertEqual(self.g.changes[500]["status"], {"id": 6})
+        self.assertEqual(self.d.one("select count(*) as n from runs where rule = 'restart-core-unit'")["n"], 1)
+
+    def test_what_was_run_is_told_even_if_glpi_was_away_for_it(self):
+        self.propose()
+        ran = dict(self.waiting(), state="ran", outcome="succeeded", detail="done", run="x")
+        self.d.set_kv("approval:1", ran)                 # the engine ran it, and GLPI could not be told then
+        self.w.run(120)
+        self.assertEqual((self.w.engine.runs(), self.g.changes[500]["status"], self.waiting()), ([], {"id": 6}, None))
+
+    def test_a_ticket_solved_meanwhile_cancels_the_change(self):
+        self.propose()
+        self.w.send(alert(name="docker.service", status="resolved"))
+        self.w.run(120)
+        self.assertEqual(self.w.stage(), "solved")
+        self.g.answer_approval(500)
+        self.w.run(120)
+        self.assertEqual((self.w.engine.runs(), self.g.changes[500]["status"]), ([], {"id": 14}))
+        self.assertIn("is solved, so the runbook is not run", self.g.changes[500]["followups"][-1]["content"])
+
+    def ask_for(self):
+        """A person asks for it in a ticket of their own, which nothing solves by itself."""
+        self.d.tick()
+        self.g.add("Please restart docker on moby", "<p>n8n is stuck.</p>")
+        self.w.anthropic.say(category="Application", summary="A restart is asked for.")
+        self.w.responder.reply = dict(self.w.responder.reply, verdict="action-needed", report="A restart would do it.",
+                                      runbook={"rule": "restart-core-unit", "host": "moby", "unit": "docker.service"})
+        self.w.clock.advance(70)
+        self.w.run(300)
+
+    def test_a_week_unanswered_cancels_it(self):
+        self.ask_for()
+        self.w.clock.advance(7 * 24 * HOUR + 60)
+        self.w.run(120)
+        self.assertEqual((self.w.engine.runs(), self.g.changes[500]["status"], self.waiting()), ([], {"id": 14}, None))
+        self.assertIn("waited a week for an answer", self.w.notes())
+
+    def test_it_is_asked_once_on_a_ticket(self):
+        self.propose()
+        rule = next(r for r in self.w.engine.RUNBOOKS if r["name"] == "restart-core-unit")
+        self.d.ask_approval(self.w.ticket(), rule, "moby", "docker.service", "again")
+        self.w.run(60)
+        self.assertEqual(len(self.g.changes), 1)
+
+    def test_glpi_refusing_the_change_or_the_request_is_said(self):
+        self.g.refuse_change = True
+        self.propose()
+        self.assertEqual((self.g.changes, self.waiting(), self.w.stage()), ({}, None, "l3"))
+        self.assertIn("GLPI would not take the change that asks for it", self.w.notes())
+        self.g.refuse_change, self.g.refuse_ask = False, True
+        self.propose(fp="second")
+        self.assertIn("I could not ask you there: add an approval of yourself under its Approvals.", self.w.notes(2))
+
+    def test_its_plan_is_the_rules_own_in_glpis_fields(self):
+        self.d.classic = sd.Classic(dict(self.d.cfg["glpi"], classic_url=self.g.url + "/v1", classic_app_token="app"))
+        self.propose()
+        change = self.g.changes[500]
+        self.assertEqual((change["impactcontent"], change["backoutplancontent"], change["checklistcontent"]), ("<p>i</p>", "<p>b</p>", "<p>c</p>"))
+        self.assertTrue(change["content"].startswith("<p>Runbook: restart-core-unit on moby (docker.service).</p>"))
+        self.assertNotIn("Risk", change["content"])
+        self.assertEqual(self.g.links, [(500, 1)])
+
+    def test_a_request_a_person_raised_can_be_answered_with_one(self):
+        self.ask_for()
+        self.assertEqual((self.w.ticket()["kind"], self.w.stage(), len(self.g.changes)), ("other", "l3", 1))
+        self.g.answer_approval(500)
+        self.w.run(120)
+        self.assertEqual(len(self.w.engine.runs()), 1)
+        self.assertIn("The ticket is yours to close.", self.w.notes())
+        self.assertEqual(self.g.tickets[1]["solutions"], [])
 
 
 class Hardening(Base):
@@ -1040,7 +1210,8 @@ class OtherTickets(Base):
         self.assertIn("toner", self.w.notes())
         self.assertEqual(self.g.groups(1), [3])
         self.assertEqual(self.w.engine.runs(), [])
-        self.assertEqual(self.w.responder.to("/investigate")[0][3]["runbooks"], [])
+        # nothing runs unasked for a ticket a person raised: only what waits for the owner's approval is offered
+        self.assertEqual([r["name"] for r in self.w.responder.to("/investigate")[0][3]["runbooks"]], ["restart-core-unit"])
         self.w.clock.advance(30 * HOUR)
         self.w.run(300)
         self.assertEqual(self.g.tickets[1]["solutions"], [])

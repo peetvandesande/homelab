@@ -179,7 +179,9 @@ def ticket_task(ask):
                                           "earlier notes": ask["notes"]}, indent=2)) + "\n```\n\n"
         "Runbooks you may name. Name one only if running it, on one of its listed hosts "
         "(and units), is the fix. End with a line `RUNBOOK: <name> <host> [unit]` "
-        "just before the VERDICT line, or leave the line out.\n\n"
+        "just before the VERDICT line, or leave the line out. One whose mode is "
+        "`approval` is not run at once: naming it asks the owner to approve that run, "
+        "so name it when it is the fix and say in the report why it is.\n\n"
         "```json\n" + defence(json.dumps(ask["runbooks"], indent=2)) + "\n```"
     )
 
