@@ -178,6 +178,50 @@ class FollowUp(unittest.TestCase):
         self.assertFalse(os.path.exists(weekly.CONF["STATE"]))
 
 
+class Answers:
+    """A Prometheus that answers by what the query contains, first match first."""
+    def __init__(self, *pairs):
+        self.pairs, self.asked = pairs, []
+
+    def q(self, expr, now=False, at=None):
+        self.asked.append((expr, now))
+        for part, rows in self.pairs:
+            if part in expr:
+                return rows if isinstance(rows, list) else [({}, rows)]
+        return []
+
+
+class ServiceDesk(unittest.TestCase):
+    def setUp(self):
+        self.summary, self.issues = list(weekly.summary), list(weekly.issues)
+        self.addCleanup(lambda: (weekly.summary.__setitem__(slice(None), self.summary), weekly.issues.__setitem__(slice(None), self.issues)))
+
+    def test_the_week_in_figures(self):
+        prom = Answers(('solved_total{line!="3"}', 6.0), ("tickets_solved_total", 8.0), ("tickets_opened_total", 10.0),
+                       ("solve_seconds", [({"line": "0"}, 120.0), ({"line": "3"}, 90000.0)]),
+                       ("change_merge_awaiting_approval", 1.0), ("approvals_waiting", 1.0),
+                       ("oldest_awaiting", 7200.0), ("approvals_oldest", 300.0),
+                       ("changes_opened_total", 12.2), ("merged_total", 9.0), ("closed_total", 9.0), ("promoted_total", 1.0),
+                       ("ai_cost_usd_total", 1.5))
+        text = "\n".join(weekly.desk_section(prom, 7 * 86400))
+        for part in ("Tickets opened", "10", "without the owner", "6 (75%)", "mean time to solve, line 0", "2.0 min",
+                     "mean time to solve, line 3", "1.0 days", "2, the oldest for 2.0 h",
+                     "12 opened, 9 merged on approval, 9 closed on evidence, 1 carried over from the agent's fork",
+                     "$1.50, $0.15 a ticket"):
+            self.assertIn(part, text)
+        self.assertNotIn("refused", text)                    # nothing was, so it is not listed
+        self.assertTrue(any(line.startswith("Service desk: ") and "without the owner: 6 (75%)" in line for line in weekly.summary))
+        self.assertEqual(len(weekly.issues), len(self.issues))   # the desk's faults have alert rules of their own
+        self.assertTrue(all("[604800s]" in expr for expr, now in prom.asked if not now))
+
+    def test_a_week_with_nothing_divides_by_nothing(self):
+        text = "\n".join(weekly.desk_section(Answers(), 7 * 86400))
+        self.assertIn("–", text)
+        self.assertIn("none", text)
+        self.assertIn("$0.00", text)
+        self.assertNotIn("a ticket", text)
+
+
 class LokiPaging(unittest.TestCase):
     def test_lines_sharing_the_boundary_timestamp_are_neither_lost_nor_repeated(self):
         lines = [(10, "a"), (20, "b"), (20, "c"), (30, "d"), (40, "e")]

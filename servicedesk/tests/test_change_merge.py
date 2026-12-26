@@ -757,6 +757,17 @@ class Recording(Wired):
         self.assertIn("trigger=GLPI change 41 approved by peet", self.recorded())
         self.assertEqual(self.g.changes[41]["status"], {"id": 8})
 
+    def test_a_change_that_waits_for_the_owner_is_a_metric_until_it_is_answered(self):
+        self.f.add(body="")
+        self.run_once()
+        self.assertEqual(self.metric("awaiting_approval"), 0)
+        self.run_once()                           # asked
+        self.run_once(3600)
+        self.assertEqual((self.metric("awaiting_approval"), self.metric("oldest_awaiting_seconds")), (1, 3600))
+        self.g.answer_all(41)
+        self.run_once()
+        self.assertEqual((self.metric("awaiting_approval"), self.metric("oldest_awaiting_seconds")), (0, 0))
+
     def test_it_is_given_one_change_and_asked_once_however_often_it_is_looked_at(self):
         self.f.add(body=None)
         for _ in range(3):

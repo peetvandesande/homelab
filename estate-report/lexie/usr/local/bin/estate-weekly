@@ -333,6 +333,53 @@ def actions_section(since, until):
     return out
 
 
+# ---------------------------------------------------------------- the service desk
+
+def span(seconds):
+    """A duration in the largest unit that reads well."""
+    for size, unit in ((86400, "days"), (3600, "h"), (60, "min")):
+        if seconds >= size:
+            return f"{seconds / size:.1f} {unit}"
+    return f"{seconds:.0f} s"
+
+
+def desk_section(prom, window):
+    """What the service desk, the agent and change-merge did with the week, from their own
+    counters: how much was solved without the owner, how long it took, what waits for the
+    owner now, what became of the changes, and what the models cost. It flags no issue: the
+    desk's faults have alert rules of their own."""
+    W = f"{int(window)}s"
+
+    def one(expr, now=False):
+        rows = prom.q(expr, now=now)
+        return rows[0][1] if rows else 0.0
+
+    opened = one(f"sum(increase(service_desk_tickets_opened_total[{W}]))")
+    solved = one(f"sum(increase(service_desk_tickets_solved_total[{W}]))")
+    alone = one(f'sum(increase(service_desk_tickets_solved_total{{line!="3"}}[{W}]))')
+    rows = [["Tickets opened", n(round(opened))],
+            ["Tickets solved", n(round(solved))],
+            ["  without the owner", f"{n(round(alone))} ({100 * alone / solved:.0f}%)" if solved >= 0.5 else "–"]]
+    took = prom.q(f"sum by (line) (increase(service_desk_solve_seconds_sum[{W}]))"
+                  f" / sum by (line) (increase(service_desk_solve_seconds_count[{W}]) > 0)")
+    for m, v in sorted(took, key=lambda x: x[0].get("line", "")):
+        rows.append([f"  mean time to solve, line {m.get('line', '?')}", span(v)])
+    waiting = one("sum(change_merge_awaiting_approval)", now=True) + one("sum(service_desk_approvals_waiting)", now=True)
+    oldest = max(one("max(change_merge_oldest_awaiting_seconds)", now=True),
+                 one("max(service_desk_approvals_oldest_seconds)", now=True))
+    rows.append(["Waiting for the owner's approval now",
+                 f"{n(round(waiting))}, the oldest for {span(oldest)}" if waiting >= 0.5 else "none"])
+    changes = [(label, round(one(f"sum(increase(change_merge_{name}_total[{W}]))"))) for name, label in (
+        ("changes_opened", "opened"), ("merged", "merged on approval"), ("closed", "closed on evidence"),
+        ("promoted", "carried over from the agent's fork"), ("turned_down", "refused"),
+        ("dropped", "failed their checks"), ("unapplied", "not shown applied"))]
+    rows.append(["Changes for pull requests", ", ".join(f"{n(v)} {label}" for label, v in changes if v) or "none"])
+    cost = one(f"sum(increase(service_desk_ai_cost_usd_total[{W}]))")
+    rows.append(["AI cost", f"${cost:.2f}" + (f", ${cost / opened:.2f} a ticket" if opened >= 0.5 else "")])
+    note("Service desk: " + "; ".join(f"{r[0].strip()}: {r[1]}" for r in rows))
+    return ["SERVICE DESK (its own counters)", ""] + table(rows, ["", "This week"])
+
+
 # ---------------------------------------------------------------- backups
 
 def backup_section(prom):
@@ -1119,6 +1166,7 @@ def main():
     for name, fn in (
         ("incidents", lambda: incident_section(since, until)),
         ("actions", lambda: actions_section(since, until)),
+        ("service desk", lambda: desk_section(prom, until - since)),
         ("backups", lambda: backup_section(prom)),
         ("hosts", lambda: lab_section(prom, until - since, planned, patch_text)),
         ("mail", mail),

@@ -465,9 +465,9 @@ See `metis/CLAUDE.md`.
 ## Monitoring
 
 Prometheus (`prometheus.home`) is used for **all** monitoring; Grafana
-(`grafana.home`) for dashboards and alerting. Five dashboards are provisioned
-from `grafana/` — `homelab-dns`, `homelab-fleet`, `homelab-router`, `homelab-actions` and
-`homelab-visits` — with
+(`grafana.home`) for dashboards and alerting. Six dashboards are provisioned
+from `grafana/` — `homelab-dns`, `homelab-fleet`, `homelab-router`, `homelab-actions`,
+`homelab-visits` and `homelab-servicedesk` — with
 the alert rules in groups `dns`, `fleet` and one per concern beside them. The
 router and the ONT in it cannot run node-exporter, so lenora collects both into
 its textfile collector – `router-metrics/`. Alerts are delivered to

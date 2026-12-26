@@ -645,7 +645,7 @@ class Merger:
         except HttpError as error:
             self.tell(number, s, f"unasked:{s.get('plan')}", f"I could not ask {self.owner_name} for approval (HTTP {error.status}). "
                       "Ask them by name under Approvals, and I will go on from there.")
-        s["asked"] = True
+        s["asked"], s["asked_at"] = True, self.clock()
 
     # ---- one change
 
@@ -693,7 +693,7 @@ class Merger:
             late, asking, first = bool(s.get("approved") or early), bool(s.get("mine")) and not self.standard(p), not s.get("plan")
             if late:   # what was approved is no longer what would be merged
                 s["void"] = sorted(set(s.get("void", [])) | set(s.get("counted", [])) | set(early))
-                s.pop("approved", None), s.pop("approved_at", None), s.pop("counted", None), s.pop("asked", None)
+                s.pop("approved", None), s.pop("approved_at", None), s.pop("counted", None), s.pop("asked", None), s.pop("asked_at", None)
             s.update(plan=plan, tries=0, retry_at=0)
             what = f"“{one_line(p.get('title'), 120)}”: commit {head[:10]}, {p.get('changed_files', '?')} file(s), +{p.get('additions', '?')} -{p.get('deletions', '?')}. "
             self.tell(number, s, f"plan:{plan}", (
@@ -1184,6 +1184,8 @@ class Merger:
         if ok:
             self.state["last_success"] = now
         waiting = [now - s["approved_at"] for s in self.state["changes"].values() if s.get("approved") and not s.get("done")]
+        asking = [now - s.get("asked_at", now) for s in self.state["changes"].values()
+                  if s.get("asked") and not s.get("approved") and not s.get("done")]
         counters = self.state["counters"]
         rows = [("merged_total", "counter", "Pull requests merged on an approved change.", counters.get("merged", 0)),
                 ("refused_total", "counter", "Merges Forgejo refused, counted once for each commit and reason.", counters.get("refused", 0)),
@@ -1204,6 +1206,8 @@ class Merger:
                 ("promotes", "gauge", "1 when an approved pull request from a fork is carried over, 0 in shadow mode or with no fork named.", int(self.promotes)),
                 ("approved_waiting", "gauge", "Approved changes whose pull request is not merged yet.", len(waiting)),
                 ("oldest_approved_seconds", "gauge", "How long the oldest of those has been approved.", max(waiting, default=0)),
+                ("awaiting_approval", "gauge", "Changes whose approval the owner was asked for and has not answered.", len(asking)),
+                ("oldest_awaiting_seconds", "gauge", "How long the oldest of those has waited.", max(asking, default=0)),
                 ("live", "gauge", "1 when it merges, 0 in shadow mode.", int(self.live)),
                 ("last_success_timestamp_seconds", "gauge", "When GLPI and Forgejo were last both read.", self.state.get("last_success", 0)),
                 ("metrics_timestamp_seconds", "gauge", "When these metrics were written.", now)]

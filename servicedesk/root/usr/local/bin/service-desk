@@ -1027,7 +1027,13 @@ class Desk:
         self.update(t["id"], stage="solved", solved_at=self.clock(), solved_line=line, solution=text)
         self.post(t, "solution", text=text)
         self.count("tickets_solved_total", f"{line}|{outcome}")
+        self.timed(t, line)
         self.recurred(t)
+
+    def timed(self, t, line):
+        """How long a ticket took, from the alert or the request to its solution, by the line that solved it."""
+        self.count("solve_seconds_sum", str(line), max(self.clock() - (t["created_at"] or self.clock()), 0))
+        self.count("solve_seconds_count", str(line))
 
     # ---- lines: moving a ticket on
 
@@ -1228,6 +1234,7 @@ class Desk:
         self.glpi.solve(t["glpi_id"], esc("The alert resolved while the ticket was waiting for the owner."))
         self.update(t["id"], stage="solved", solved_at=self.clock(), solved_line=3, solution="resolved at line 3")
         self.count("tickets_solved_total", "3|resolved")
+        self.timed(t, 3)
         if waiting:
             self.set_kv(f"waiting:{t['id']}", None)
         self.recurred(t)
@@ -1462,6 +1469,7 @@ class Desk:
             got = self.glpi.get(t["glpi_id"])
             if (got.get("status") or {}).get("id") in (5, 6):
                 self.update(t["id"], stage="solved", solved_at=self.clock(), solved_line=max(t["line"] - 1, 0) if t["line"] < 3 else 3)
+                self.timed(t, 3)   # a person solved it in GLPI
                 self.recurred(t)
                 continue
             self.pull_request_due(t)
@@ -2728,6 +2736,14 @@ class Desk:
         metric("changes_total", "counter", "Patch windows by outcome.", by("changes_total", "outcome") or [('{outcome="none"}', 0)])
         metric("approvals_total", "counter", "Runbooks proposed for the owner's approval: asked, and how each ended.",
                by("approvals_total", "outcome") or [('{outcome="none"}', 0)])
+        asked = [self.clock() - float(a.get("at") or self.clock()) for a in
+                 (json.loads(r["value"]) for r in self.q("select value from kv where key like 'approval:%'"))
+                 if isinstance(a, dict) and a.get("state") == "asked"]
+        metric("approvals_waiting", "gauge", "Runbooks proposed to the owner and not yet answered.", [("", len(asked))])
+        metric("approvals_oldest_seconds", "gauge", "How long the oldest of those has waited.", [("", max(asked, default=0))])
+        for name, help_ in (("solve_seconds_sum", "Seconds from a ticket's start to its solution, by the line that solved it."),
+                            ("solve_seconds_count", "Tickets those seconds were counted for.")):
+            metric(name, "counter", help_, by(name, "line") or [('{line="0"}', 0)])
         metric("runbook_changes_total", "counter", "Standard changes recorded for a runbook that acted, by its outcome.",
                by("runbook_changes_total", "outcome") or [('{outcome="none"}', 0)])
         metric("problems_total", "counter", "Recurring alerts made a problem: opened, joined by a later ticket, closed, or only noted in shadow.",

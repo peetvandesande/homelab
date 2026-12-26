@@ -665,7 +665,8 @@ then says on each change what it would merge, opens no change, and merges and re
 `change_merge_oldest_approved_seconds`, `change_merge_changes_opened_total`,
 `change_merge_plans_unwritten_total`, `change_merge_pulls_without_change`, `change_merge_live`,
 `change_merge_closed_total`, `change_merge_unapplied_total`, `change_merge_promoted_total`,
-`change_merge_dropped_total` and `change_merge_turned_down_total`, the gauges `change_merge_applying`, `change_merge_waiting_for_person`,
+`change_merge_dropped_total` and `change_merge_turned_down_total`, the gauges `change_merge_awaiting_approval` and
+`change_merge_oldest_awaiting_seconds` (changes that have asked the owner and have no answer), `change_merge_applying`, `change_merge_waiting_for_person`,
 `change_merge_unapplied` and `change_merge_promotes`, and when GLPI and Forgejo were last
 both read. `change-merge-stuck` in `grafana/` warns when an approved change has waited two hours or neither
 has been read for fifteen minutes, `change-merge-unrecorded` when a pull request has been open for
@@ -704,7 +705,11 @@ the spool size, the last GLPI success and the file's own timestamp. Patch window
 `service_desk_change_plans_unwritten_total`; `service_desk_runbook_changes_total{outcome}` counts the
 changes recorded for runbooks, `service_desk_problems_total{outcome}` the recurring alerts (opened, joined,
 closed, or shadow), and `service_desk_approvals_total{outcome}` the runbooks proposed for approval
-(asked, and how each ended). `grafana/` alerts on the desk not working (critical)
+(asked, and how each ended), with `service_desk_approvals_waiting` and `service_desk_approvals_oldest_seconds` for those not
+yet answered. `service_desk_solve_seconds_sum{line}` and `_count{line}` give the time from a ticket's start to its
+solution by the line that solved it, a ticket solved by hand in GLPI counting as line 3. The `homelab-servicedesk`
+dashboard shows these beside `change-merge`'s, and the weekly report has them as a section of its own
+(`estate-report/CLAUDE.md`). `grafana/` alerts on the desk not working (critical)
 and the model failing (warning); neither goes through the desk.
 
 ## The check-in

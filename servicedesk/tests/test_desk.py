@@ -5,6 +5,7 @@ stale alert or an hour of retries takes no time.
 """
 import ast
 import json
+import re
 import threading
 import unittest
 import urllib.error
@@ -736,6 +737,27 @@ class Approvals(Base):
 
     def waiting(self):
         return self.d.kv("approval:1")
+
+    def test_what_waits_for_the_owner_and_how_long_a_ticket_took_are_metrics(self):
+        self.propose()
+        self.w.clock.advance(3600)
+        self.d.write_metrics()
+        with open(self.d.cfg["prom"]) as f:
+            text = f.read()
+        self.assertIn("service_desk_approvals_waiting 1\n", text)
+        self.assertRegex(text, r"service_desk_approvals_oldest_seconds 3[67]\d\d(\.\d+)?\n")
+        self.g.answer_approval(500)
+        self.w.run(120)
+        self.w.send(alert(name="docker.service", status="resolved"))
+        self.w.run(120)
+        self.assertEqual(self.w.stage(), "solved")
+        self.d.write_metrics()
+        with open(self.d.cfg["prom"]) as f:
+            text = f.read()
+        self.assertIn("service_desk_approvals_waiting 0\n", text)
+        self.assertIn('service_desk_solve_seconds_count{line="3"} 1\n', text)
+        took = float(re.search(r'service_desk_solve_seconds_sum\{line="3"\} (\S+)', text).group(1))
+        self.assertGreater(took, 3600)
 
     def test_line_2_proposes_and_the_owner_is_asked_in_glpi(self):
         self.propose()
