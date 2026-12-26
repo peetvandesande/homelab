@@ -307,6 +307,22 @@ goes to Testing and is followed until the merge is shown applied, standard or no
 evidence" below). Closed unmerged: the change is cancelled. This holds for a change written by hand
 too, once the pull request names it.
 
+A pull request merged before its change was opened – inside the first minute, or while `change-merge`
+was stopped – still gets one, which says so. Those closed before `change-merge` first ran with this
+are not gone back over. A draft, and a pull request from a fork, get a change like any other, and
+nobody is asked until it is one that could be merged.
+
+An open pull request can still end up with no open change: its change was refused, cancelled or closed
+while it stayed open, or its `Change:` line names a change that does not list it. `change-merge` never
+rewrites such a line. `change-merge-unrecorded` in `grafana/` warns after fifteen minutes; close the
+pull request, reopen the change, or take the line out of the description, which gets it a new change.
+
+**What it waits for, and says on the change once:** checks still running; checks failed; a branch
+behind `main`, which it rebases once through Forgejo and then waits for the checks again; a merge
+Forgejo refuses, tried again after 2, 4, 8 minutes and so on up to hourly. It never forces:
+Forgejo's protection of `main` decides, so a branch that is stale or whose checks have not passed
+does not land.
+
 ### Closing on evidence
 
 A merged change is closed by the program, on what the action log shows, and by the owner only when
@@ -347,22 +363,6 @@ with the owner. While any is open nothing happens. Once none is and one is close
 solved, naming the change, and GLPI closes it a week later unless it is reopened. If every one was
 refused or cancelled the ticket is told so once and stays the owner's. An alert ticket is not asked:
 its change may be the fix, but only its resolve proves it (invariant 2).
-
-A pull request merged before its change was opened – inside the first minute, or while `change-merge`
-was stopped – still gets one, which says so. Those closed before `change-merge` first ran with this
-are not gone back over. A draft, and a pull request from a fork, get a change like any other, and
-nobody is asked until it is one that could be merged.
-
-An open pull request can still end up with no open change: its change was refused, cancelled or closed
-while it stayed open, or its `Change:` line names a change that does not list it. `change-merge` never
-rewrites such a line. `change-merge-unrecorded` in `grafana/` warns after fifteen minutes; close the
-pull request, reopen the change, or take the line out of the description, which gets it a new change.
-
-**What it waits for, and says on the change once:** checks still running; checks failed; a branch
-behind `main`, which it rebases once through Forgejo and then waits for the checks again; a merge
-Forgejo refuses, tried again after 2, 4, 8 minutes and so on up to hourly. It never forces:
-Forgejo's protection of `main` decides, so a branch that is stale or whose checks have not passed
-does not land.
 
 ### Invariants
 
@@ -429,9 +429,10 @@ then says on each change what it would merge, opens no change, and merges and re
 `change_merge_plans_unwritten_total`, `change_merge_pulls_without_change`, `change_merge_live`,
 `change_merge_closed_total` and `change_merge_unapplied_total`, the gauges `change_merge_applying`,
 `change_merge_waiting_for_person` and `change_merge_unapplied`, and when GLPI and Forgejo were last
-both read. `change-merge-unapplied` warns while a merged change is not shown applied. `change-merge-stuck` in `grafana/` warns when an approved change has waited two hours or
-neither has been read for fifteen minutes, and `change-merge-unrecorded` when a pull request has
-been open for fifteen minutes with no open change.
+both read. `change-merge-stuck` in `grafana/` warns when an approved change has waited two hours or neither
+has been read for fifteen minutes, `change-merge-unrecorded` when a pull request has been open for
+fifteen minutes with no open change, and `change-merge-unapplied` while a merged change is not shown
+applied.
 
 ## The plans of a change
 
