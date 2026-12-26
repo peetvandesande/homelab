@@ -43,7 +43,8 @@ time, each with its own ticket: …", with the ticket number where GLPI has give
 lines 1 and 2 are told too, because they may share a cause. They are not GLPI child tickets:
 GLPI 11.0.13's API 2.3 has a schema for ticket links (`Ticket_Ticket`) and no route. Only
 rule 3 puts a second alert on a ticket, because there it is a symptom and not a fault of its
-own. A shared cause that outlives its incidents is a GLPI problem, opened by a person.
+own. A shared cause that outlives its incidents is a GLPI problem: the desk notes one for an alert
+that keeps coming back ("Problems" below), and a person opens any other.
 
 **A dependant that arrives first folds in.** Grafana sends a burst in no useful order, so a
 guest's "Host down" can arrive before lenora's and get a ticket of its own. When a ticket's
@@ -309,6 +310,53 @@ engine refused or only recorded in shadow acted on nothing and is no change, and
 engine's own test (`noop`). The record goes through the ticket's outbox, so it never holds a
 runbook up: GLPI being down delays it, and a change GLPI refuses is tried five times and dropped,
 with the action log still holding the run. Without `runbook_category` nothing is recorded.
+
+## Problems
+
+An alert that is solved and comes back is being cleared, not fixed. **Three tickets solved for one alert
+on one target in thirty days make a problem** (decided 25 December 2026). The target is the alert's title,
+host, service and unit together, so the same rule on another host or unit is another count. However a
+ticket was solved counts – by itself, by a runbook, on its resolve with the owner, or by hand – because
+each is the fault going away with its cause still there. Not counted: a ticket solved before the desk first
+ran with this, a `Weekly report` ticket, a ticket a person raised, and one whose alert carries the label
+`synthetic="true"`, which `scripts/verify.sh` puts on every alert it sends.
+
+`DESK_PROBLEMS_MODE` (`servicedesk_problems_mode`) says what happens then:
+
+- **`shadow`**, which is how it ships: one line in the desk's journal, `problems (shadow): “…” was solved
+  3 times in 30 days (tickets …)`, and `service_desk_problems_total{outcome="shadow"}`. Nothing is
+  opened, and it says so again only after three more.
+- **`live`**:
+  1. a problem in GLPI named `Recurring: <ticket title>`, listing each ticket with when and how it was
+     solved, in the ticket's category and at its urgency, with the owner as requester and
+     `Line 3 – Owner` assigned;
+  2. each of those tickets tied to it (its Tickets tab, through the classic API as for a change);
+  3. **a ticket that asks for a lasting fix**, `Lasting fix: <ticket title>`: a request with the owner as
+     requester, tied to the problem and assigned to `homelab-agent`. It is a ticket like any a person
+     raises, so the desk takes it up on its next poll: the agent plans it or carries it out as its mode
+     says, what it cannot make a change of goes to line 2, and it ends with the owner. With no agent,
+     line 1 reads it.
+- Empty: recurrence is left alone.
+
+**While the problem is open**, a further ticket solved for the same target is tied to it, with a word on
+the problem ("It came back. …"), and opens nothing new. **It is closed on evidence**: once the ticket that
+asked for the fix is solved and thirty days have passed with no further ticket solved for that target, the
+desk solves the problem and says why. A problem the owner solves or closes is over too, and the count
+starts again after the last ticket that was on it.
+
+**Nothing is written on the solved tickets**: GLPI can reopen a solved ticket that gets a followup, so the
+tie is all they get. The question is asked through the ticket's outbox, behind its solution, so GLPI being
+away delays the problem and a problem GLPI refuses is tried five times and let go; neither holds a solve
+up. The problem is made once. Its requester, its ties and the ticket for the fix are each tried once and
+logged where GLPI will not, so a problem can lack one of them.
+
+What it can cost: one run of the agent for a problem, inside `DESK_PLANS_PER_DAY`, and one open problem
+for a target at a time. The titles and solutions in the problem and the ticket come from alerts: they are
+escaped for GLPI, and reach the agent fenced as any ticket's text does.
+
+**Not yet tried against the real GLPI**: making a problem, tying a ticket to it and solving it as the
+`service-desk` account, whose profile the `glpi` role gives the right (see all, create, update). Try them
+before `live`.
 
 ## Patch windows
 
@@ -634,7 +682,8 @@ carries requests out), `service_desk_l1_consecutive_failures`,
 the spool size, the last GLPI success and the file's own timestamp. Patch windows add `service_desk_changes_total{outcome}`
 (succeeded, failed, unverified, expired, cancelled), `service_desk_change_windows_open` and
 `service_desk_change_plans_unwritten_total`; `service_desk_runbook_changes_total{outcome}` counts the
-changes recorded for runbooks, and `service_desk_approvals_total{outcome}` the runbooks proposed for approval
+changes recorded for runbooks, `service_desk_problems_total{outcome}` the recurring alerts (opened, joined,
+closed, or shadow), and `service_desk_approvals_total{outcome}` the runbooks proposed for approval
 (asked, and how each ended). `grafana/` alerts on the desk not working (critical)
 and the model failing (warning); neither goes through the desk.
 
@@ -655,7 +704,8 @@ and GLPI keeps what was made. To stop only the AI, empty `L1_API_KEY` in the env
 then escalates every ticket without a rule – and to stop only line 2 set
 `DESK_INVESTIGATIONS_PER_DAY=0` there (unset, which is how it ships, there is no limit), and to
 stop only the planning agent set `DESK_PLANS_PER_DAY=0`, which stops it carrying requests out as
-well; to have it plan and no more, empty `DESK_IMPLEMENT_MODE`. Each needs `ci.yml` or an edit and a restart by a person.
+well; to have it plan and no more, empty `DESK_IMPLEMENT_MODE`; and to have no problem opened or noted,
+empty `DESK_PROBLEMS_MODE`. Each needs `ci.yml` or an edit and a restart by a person.
 
 ## Testing
 
@@ -675,6 +725,12 @@ handed on, questions answered and the three runs the desk starts, the owner's ow
 the agent cannot make a change of going to line 2 once and from there to an approval, a
 change refused with a reason going back to the agent, one refused with none or after three runs
 staying the owner's, and the ticket solved when the pull request's change is closed.
+`Problems`, `ProblemsInShadow` and `NoProblems` cover an alert that keeps coming back: the third solve
+opening a problem with its ties and the ticket for the agent, nothing before it, nothing written on a
+solved ticket, a later solve joining, another host or unit, the thirty days, what was solved before the
+desk counted, a synthetic alert, GLPI refusing the problem or a tie, GLPI away, no agent, a problem the
+owner closed, escaping, the problem solved after thirty quiet days and not before, the metric, what
+shadow writes and how often, and nothing at all unless the mode says so.
 `Approvals` covers a runbook that waits for the owner: the change and the request, nothing run
 before the answer, one run on approval, a refusal, a failed or refused run, the engine or GLPI away,
 a ticket solved meanwhile, a week unanswered, and a ticket a person raised.

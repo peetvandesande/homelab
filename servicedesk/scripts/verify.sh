@@ -23,7 +23,7 @@ code() { printf 'header = "Authorization: Bearer %s"\n' "${2:-$DESK_TOKEN}" | cu
 metric() { $R "grep -v '^#' /var/lib/service-desk-metrics/service-desk.prom | grep -F '$1 ' | cut -d' ' -f2" | head -1 | grep . || echo 0; }
 send() { # send <status> <fingerprint> <title> <host> <severity> [description]
   local body answer
-  body=$(printf '{"alerts":[{"status":"%s","fingerprint":"%s","labels":{"alertname":"%s","instance":"%s.home:9100","severity":"%s"},"annotations":{"summary":"Synthetic alert from servicedesk/scripts/verify.sh","description":"%s"}}]}' \
+  body=$(printf '{"alerts":[{"status":"%s","fingerprint":"%s","labels":{"alertname":"%s","instance":"%s.home:9100","severity":"%s","synthetic":"true"},"annotations":{"summary":"Synthetic alert from servicedesk/scripts/verify.sh","description":"%s"}}]}' \
     "$1" "$2" "$3" "$4" "$5" "${6:-synthetic}")
   # The token goes in on stdin, so the body (nothing secret) is an argument.
   answer=$(printf 'header = "Authorization: Bearer %s"\n' "$DESK_TOKEN" | curl -sS --cacert "$CA_ROOT" -K - \

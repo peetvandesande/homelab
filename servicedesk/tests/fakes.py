@@ -92,6 +92,8 @@ class FakeGlpi(Server):
         self.links, self.refuse_link = [], False       # (change, ticket) pairs tied through the classic API
         self.stuck = set()                             # (type, id) of members GLPI will not remove
         self.refuse_ask = False                        # whether an approval can be asked for
+        self.problems, self.refuse_problem, self.next_problem = {}, False, 900
+        self.problem_links, self.refuse_problem_link = [], False   # (problem, ticket) pairs tied through the classic API
 
     def add(self, name, content="", external_id=None, team=()):
         """A ticket somebody else opened."""
@@ -141,6 +143,12 @@ class FakeGlpi(Server):
                 return 400, ["ERROR_GLPI_ADD", "You don't have permission to perform this action."]
             self.links.append(pair)
             return 201, {"id": len(self.links), "message": ""}
+        if path == "/Problem_Ticket" and method == "POST":
+            pair = (body["input"]["problems_id"], body["input"]["tickets_id"])
+            if self.refuse_problem_link or pair[0] not in self.problems or pair[1] not in self.tickets:
+                return 400, ["ERROR_GLPI_ADD", "You don't have permission to perform this action."]
+            self.problem_links.append(pair)
+            return 201, {"id": len(self.problem_links), "message": ""}
         tied = re.fullmatch(r"/Ticket/(\d+)/Change_Ticket", path)
         if tied and method == "GET":
             return 200, [{"id": n, "changes_id": change, "tickets_id": ticket}
@@ -177,6 +185,18 @@ class FakeGlpi(Server):
         if found_change:
             t = self.changes.get(int(found_change.group(1)))
             return (404, None) if t is None else self.item(method, t, found_change.group(2) or "", body)
+        if path == "/Assistance/Problem" and method == "POST":
+            if self.refuse_problem:
+                return 400, {"title": "Bad request"}
+            number, self.next_problem = self.next_problem, self.next_problem + 1
+            self.problems[number] = {"id": number, "name": body["name"], "content": body["content"], "external_id": None, "is_deleted": False,
+                                     "status": {"id": 1}, "team": [], "followups": [], "solutions": [], "sla_ttr": None,
+                                     "category": body.get("category"), "fields": body}
+            return 201, {"id": number}
+        found_problem = re.fullmatch(r"/Assistance/Problem/(\d+)(/.*)?", path)
+        if found_problem:
+            t = self.problems.get(int(found_problem.group(1)))
+            return (404, None) if t is None else self.item(method, t, found_problem.group(2) or "", body)
         if path == "/Assistance/Ticket" and method == "POST":
             if self.refuse_create:
                 return 400, {"title": "Bad request"}
@@ -457,6 +477,7 @@ class World:
                 "loki_url": self.loki.url, "ha_url": self.home.url + "/hook",
                 "ticket_url": "https://itsm.example/front/ticket.form.php?id={id}", "investigations_per_day": self.cap,
                 "change_url": "https://itsm.example/front/change.form.php?id={id}", "plans_per_day": self.plans,
+                "problem_url": "https://itsm.example/front/problem.form.php?id={id}",
                 "patch_key": PATCH_KEY, "grafana_url": self.grafana.url, "grafana_token": "gt",
                 "prometheus_url": self.prometheus.url}
 

@@ -23,6 +23,10 @@ servicedesk_grafana_password: "{{ (servicedesk_grafana_admin | regex_search(\"(?
 # ticket in a private note, and no pull request is opened. `live`: the change goes on to a pull request from
 # responder-bot's fork. Empty: the agent only plans, and only a ticket assigned to it.
 servicedesk_implement_mode: shadow
+# An alert solved three times in thirty days for one target is a problem. `shadow`: the desk writes to its
+# journal what it would open. `live`: it opens the problem in GLPI, ties the tickets to it, and opens a
+# ticket that asks the agent for a lasting fix. Empty: recurrence is left alone.
+servicedesk_problems_mode: shadow
 # change-merge: change-bot's Forgejo token, which can write to the repository the estate is deployed from,
 # so it reaches lexie only through this playbook, run by a person. `shadow` makes it say what it would
 # merge and merge nothing.

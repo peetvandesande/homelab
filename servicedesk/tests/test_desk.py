@@ -1962,6 +1962,252 @@ class FollowsItsChanges(Base):
         self.assertEqual(self.solved(number), [])
 
 
+class Problems(Base):
+    """An alert solved three times in thirty days for one target is a problem, with a ticket asking for a lasting fix."""
+
+    mode = "live"
+
+    def setUp(self):
+        super().setUp()
+        self.d.tick()                                    # the first poll notes what is already there
+        self.d.problems = self.mode
+        self.d.set_kv("problems_since", self.w.clock() - 1)
+        self.d.classic = sd.Classic(dict(self.d.cfg["glpi"], classic_url=self.g.url + "/v1", classic_app_token="app"))
+
+    def flap(self, times=1, apart=25 * HOUR, **what):
+        """The alert fires and clears inside the settle, so its ticket is solved; then more than a day passes."""
+        for _ in range(times):
+            self.w.send(alert(**what))
+            self.w.clock.advance(60)
+            self.w.send(alert(status="resolved", **what))
+            self.w.run(120)
+            self.w.clock.advance(apart)
+            self.w.run(200)
+
+    def counter(self, label, name="problems_total"):
+        row = self.d.one("select value from counters where name = ? and label = ?", name, label)
+        return row["value"] if row else 0
+
+    def test_the_third_solve_opens_a_problem_and_asks_the_agent_for_a_lasting_fix(self):
+        self.flap(2)
+        self.assertEqual(self.g.problems, {})
+        self.flap()
+        (problem,) = self.g.problems.values()
+        self.assertEqual(problem["name"], "Recurring: systemd unit failed – moby (nginx.service)")
+        self.assertIn("has been solved 3 times in 30 days", problem["content"])
+        for number in (1, 2, 3):
+            self.assertIn(f"Ticket {number}, solved ", problem["content"])
+            self.assertIn(f"https://itsm.example/front/ticket.form.php?id={number}", problem["content"])
+        self.assertIn("cleared by itself", problem["content"])
+        self.assertEqual((problem["category"], problem["fields"]["urgency"]), (11, 2))
+        self.assertIn({"type": "User", "id": 7, "role": "requester"}, problem["team"])
+        self.assertIn({"type": "Group", "id": 3, "role": "assigned"}, problem["team"])
+        fix = self.g.tickets[4]
+        self.assertEqual((fix["name"], fix["fields"]["type"], fix["external_id"]), ("Lasting fix: systemd unit failed – moby (nginx.service)", 2, None))
+        self.assertIn("which makes it problem 900: https://itsm.example/front/problem.form.php?id=900", fix["content"])
+        self.assertIn("Find what keeps causing it", fix["content"])
+        self.assertIn({"type": "User", "id": 7, "role": "requester"}, fix["team"])
+        self.assertEqual(self.g.problem_links, [(900, 1), (900, 2), (900, 3), (900, 4)])
+        (ask,) = self.w.responder.to("/plan")                # the agent was on it, so the agent had it first
+        self.assertEqual(ask[3]["ticket"], "4")
+        self.assertIn("has been solved 3 times in 30 days", ask[3]["text"])
+        self.assertEqual(self.d.one("select kind from tickets where glpi_id = 4")["kind"], "other")
+        self.assertEqual((self.counter("opened"), self.counter("joined")), (1, 0))
+        self.assertEqual(self.g.sessions, 0)
+
+    def test_nothing_is_written_on_the_solved_tickets(self):
+        self.flap(3)
+        for number in (1, 2, 3):
+            self.assertEqual(self.g.tickets[number]["status"], {"id": 5})
+            self.assertNotIn("problem", self.w.notes(number).lower())
+
+    def test_a_later_solve_joins_the_open_problem(self):
+        self.flap(4)
+        self.assertEqual(list(self.g.problems), [900])
+        (note,) = [f["content"] for f in self.g.problems[900]["followups"]]
+        self.assertIn("It came back. Ticket 5, solved ", note)
+        self.assertIn((900, 5), self.g.problem_links)
+        self.assertEqual((self.counter("opened"), self.counter("joined")), (1, 1))
+        self.assertEqual(len([t for t in self.g.tickets.values() if t["name"].startswith("Lasting fix")]), 1)
+
+    def test_another_host_or_unit_is_another_count(self):
+        self.flap(2)
+        self.flap(host="lexie", fp="f2")
+        self.flap(fp="f3", name="docker.service")
+        self.assertEqual(self.g.problems, {})
+
+    def test_what_was_solved_more_than_thirty_days_ago_is_not_counted(self):
+        self.flap()
+        self.w.clock.advance(31 * 24 * HOUR)
+        self.flap(2)
+        self.assertEqual(self.g.problems, {})
+        self.flap()
+        self.assertEqual(len(self.g.problems), 1)
+        self.assertNotIn("Ticket 1,", self.g.problems[900]["content"])
+
+    def test_what_was_solved_before_the_desk_counted_is_not_counted(self):
+        self.flap(2)
+        self.d.set_kv("problems_since", self.w.clock())
+        self.flap(2)
+        self.assertEqual(self.g.problems, {})
+
+    def test_a_check_of_the_desk_itself_is_never_a_problem(self):
+        self.flap(4, synthetic="true")
+        self.assertEqual((self.g.problems, self.counter("opened")), ({}, 0))
+        self.assertEqual(len(self.g.tickets), 4)
+
+    def test_a_problem_glpi_refuses_holds_no_solve_up_and_is_let_go(self):
+        self.g.refuse_problem = True
+        self.flap(3)
+        self.assertEqual(self.g.problems, {})
+        self.assertEqual([self.g.tickets[n]["status"]["id"] for n in (1, 2, 3)], [5, 5, 5])
+        self.assertEqual(self.counter("recur", "outbox_dropped_total"), 1)
+        self.assertEqual(len(self.g.tickets), 3)
+
+    def test_glpi_away_delays_the_problem_and_loses_nothing(self):
+        self.flap(2)
+        self.g.down = True
+        self.w.send(alert())
+        self.w.clock.advance(60)
+        self.w.send(alert(status="resolved"))
+        self.w.run(300)
+        self.assertEqual((self.g.problems, len(self.g.tickets)), ({}, 2))
+        self.g.down = False
+        self.w.clock.advance(HOUR)
+        self.w.run(300)
+        self.assertEqual(self.g.tickets[3]["status"], {"id": 5})
+        self.assertEqual((list(self.g.problems), self.g.problem_links), ([900], [(900, 1), (900, 2), (900, 3), (900, 4)]))
+
+    def test_a_tie_glpi_refuses_still_leaves_the_problem_and_its_ticket(self):
+        self.g.refuse_problem_link = True
+        self.flap(3)
+        self.assertEqual((list(self.g.problems), self.g.problem_links), ([900], []))
+        self.assertEqual(self.g.tickets[4]["name"], "Lasting fix: systemd unit failed – moby (nginx.service)")
+
+    def test_without_an_agent_the_ticket_is_one_line_1_reads(self):
+        self.d.agent = None
+        self.flap(3)
+        self.assertEqual(self.w.responder.to("/plan"), [])
+        self.assertIn("Line 1 has picked this ticket up.", self.w.notes(4))
+
+    def test_a_problem_the_owner_closed_starts_the_count_again(self):
+        self.flap(3)
+        self.g.problems[900]["status"] = {"id": 6}
+        self.flap(2)
+        self.assertEqual(list(self.g.problems), [900])
+        self.assertEqual(self.g.problems[900]["followups"], [])
+        self.flap()
+        self.assertEqual(list(self.g.problems), [900, 901])
+        self.assertNotIn("Ticket 3,", self.g.problems[901]["content"])
+
+    def test_alert_text_is_escaped_in_the_problem_and_the_ticket(self):
+        self.flap(3, title="Disk <b>full</b>")
+        self.assertNotIn("<b>full", self.g.problems[900]["content"])
+        self.assertIn("&lt;b&gt;full", self.g.problems[900]["content"])
+        self.assertNotIn("<b>full", self.g.tickets[4]["content"])
+
+    def fixed(self):
+        """Three solves, a problem, and its ticket solved by hand."""
+        self.flap(3)
+        self.g.tickets[4]["status"] = {"id": 5}
+        self.w.clock.advance(70)
+        self.w.run(100)
+        self.assertEqual(self.w.stage(4), "solved")
+
+    def test_thirty_quiet_days_after_the_fix_solve_the_problem(self):
+        self.fixed()
+        self.w.clock.advance(29 * 24 * HOUR)
+        self.w.run(100)
+        self.assertEqual(self.g.problems[900]["solutions"], [])
+        self.w.clock.advance(2 * 24 * HOUR)
+        self.w.run(100)
+        (solution,) = self.g.problems[900]["solutions"]
+        self.assertIn("Ticket 4 asked for a lasting fix and was solved on ", solution["content"])
+        self.assertIn("has not been solved again in the 30 days since", solution["content"])
+        self.assertEqual(self.counter("closed"), 1)
+        self.w.clock.advance(2 * HOUR)
+        self.w.run(100)
+        self.assertEqual(len(self.g.problems[900]["solutions"]), 1)
+
+    def test_an_alert_that_came_back_after_the_fix_keeps_the_problem_open(self):
+        self.fixed()
+        self.w.clock.advance(20 * 24 * HOUR)
+        self.flap()
+        self.w.clock.advance(15 * 24 * HOUR)
+        self.w.run(100)
+        self.assertEqual(self.g.problems[900]["solutions"], [])
+        self.assertEqual(len(self.g.problems[900]["followups"]), 1)
+
+    def test_a_problem_whose_fix_is_still_open_is_not_closed(self):
+        self.flap(3)
+        self.w.clock.advance(40 * 24 * HOUR)
+        self.w.run(100)
+        self.assertEqual(self.g.problems[900]["solutions"], [])
+
+    def test_the_metric_says_what_became_of_them(self):
+        self.flap(4)
+        with open(self.d.cfg["prom"]) as f:
+            text = f.read()
+        self.assertIn('service_desk_problems_total{outcome="opened"} 1', text)
+        self.assertIn('service_desk_problems_total{outcome="joined"} 1', text)
+
+
+class ProblemsInShadow(Base):
+    """In shadow the desk only writes to its journal what it would have opened."""
+
+    def setUp(self):
+        super().setUp()
+        self.d.tick()
+        self.d.problems = "shadow"
+        self.d.set_kv("problems_since", self.w.clock() - 1)
+        self.said, log = [], sd.log
+        sd.log = lambda *words: self.said.append(" ".join(map(str, words)))
+        self.addCleanup(setattr, sd, "log", log)
+
+    flap = Problems.flap
+    counter = Problems.counter
+
+    def would(self):
+        return [line for line in self.said if line.startswith("problems (shadow)")]
+
+    def test_it_says_what_it_would_open_and_opens_nothing(self):
+        self.flap(2)
+        self.assertEqual(self.would(), [])
+        self.flap()
+        (line,) = self.would()
+        self.assertIn("“systemd unit failed – moby (nginx.service)” was solved 3 times in 30 days (tickets 1, 2, 3)", line)
+        self.assertEqual((self.g.problems, len(self.g.tickets), self.counter("shadow")), ({}, 3, 1))
+        self.assertEqual(self.w.responder.to("/plan"), [])
+
+    def test_it_says_so_again_only_after_three_more(self):
+        self.flap(5)
+        self.assertEqual(len(self.would()), 1)
+        self.flap()
+        self.assertEqual(len(self.would()), 2)
+        self.assertIn("(tickets 4, 5, 6)", self.would()[1])
+
+
+class NoProblems(Base):
+    """Unless DESK_PROBLEMS_MODE says so, a recurring alert is only its tickets."""
+
+    flap = Problems.flap
+
+    def test_nothing_is_counted(self):
+        self.flap(4)
+        self.assertEqual(self.g.problems, {})
+        self.assertIsNone(self.d.kv("problems_since"))
+        self.assertIsNone(self.d.one("select 1 from counters where name = 'problems_total'"))
+
+    def test_the_mode_is_one_of_two(self):
+        for value, mode in (("live", "live"), ("Shadow", "shadow"), ("yes", ""), ("", "")):
+            w = World()
+            self.addCleanup(w.close)
+            w.desk.db.close()
+            w.desk = sd.Desk(dict(w.config(), problems=value), w.clock)
+            self.assertEqual(w.desk.problems, mode)
+            self.assertEqual(w.desk.kv("problems_since") is not None, bool(mode))
+
+
 class Markup(unittest.TestCase):
     def test_a_plan_becomes_paragraphs_lists_code_and_bold_and_nothing_else(self):
         self.assertEqual(sd.rich("Intro\n\n1. one\n2) `two`\n- a\n* **b**\n## Head\n<script>"),

@@ -109,6 +109,17 @@ DAY = 86400
 HOST_LIMIT = 2            # windows one host may open in a day
 LENORA = "lenora"         # every guest runs on it, so its window pauses all of them
 PATCH_SERVICE = "security-patching"
+# An alert that keeps coming back for one target is a problem (servicedesk/CLAUDE.md, "Problems"). "live"
+# opens one in GLPI with a ticket that asks for a lasting fix; "shadow" only writes what it would open
+# to the journal; anything else leaves recurrence alone.
+PROBLEM_MODES = ("shadow", "live")
+PROBLEM_AFTER = 3             # tickets solved for one alert on one target ...
+PROBLEM_WITHIN = 30 * DAY     # ... in this long; and this long with none after the fix closes the problem
+PROBLEM_OVER = {5, 6}         # a GLPI problem that is solved or closed
+PROBLEMS_EVERY = 3600         # how often open problems are looked at for closing
+PROBLEM_FIX = ("Each of those tickets was solved, and the alert came back. Find what keeps causing it and make the "
+               "change that stops it for good. If the cause is the alert itself, a threshold or a window that is too "
+               "tight, change the rule. If nothing in the repository can stop it, say what would.")
 MODEL = "claude-haiku-5-5"
 ANTHROPIC_VERSION = "2026-10-21"
 PRICE_IN, PRICE_OUT = 0.10 / 1e6, 0.50 / 1e6     # claude-haiku-5-5, prompts up to 100k tokens
@@ -404,6 +415,12 @@ class Classic:
         if not (isinstance(reply, dict) and reply.get("id")):
             raise HttpError(200, f"not linked: {one_line(reply)}")
 
+    def tie_problem(self, problem, ticket):
+        """Put a ticket on a problem's Tickets tab. Raises HttpError or Unreachable unless GLPI says it did."""
+        reply = self.session("POST", "/Problem_Ticket", {"input": {"problems_id": int(problem), "tickets_id": int(ticket)}})
+        if not (isinstance(reply, dict) and reply.get("id")):
+            raise HttpError(200, f"not tied: {one_line(reply)}")
+
     def changes_of(self, ticket):
         """The numbers of the changes tied to a ticket, whoever tied them."""
         reply = self.session("GET", f"/Ticket/{int(ticket)}/Change_Ticket", None)
@@ -552,6 +569,9 @@ class Desk:
         self.implement = mode if mode in IMPLEMENT_MODES else ""
         if self.implement:   # the responder works one thing at a time, so an investigation may wait behind such a run
             self.responder = Peer(config["responder_url"], config["responder_token"], IMPLEMENT_TIMEOUT)
+        mode = str(config.get("problems") or "").lower()
+        self.problems = mode if mode in PROBLEM_MODES else ""
+        self.problems_due = 0
         self.anthropic = Anthropic(config["anthropic_url"], config["l1_key"])
         self.grafana = Grafana(config.get("grafana_url", ""), config.get("grafana_token", ""))
         self.prometheus = Prometheus(config.get("prometheus_url", ""))
@@ -571,6 +591,8 @@ class Desk:
         self.next_poll = 0
         with self.lock:   # whatever a crash left running is started again from its stage
             self.db.execute("update tickets set busy = 0")
+        if self.problems and self.kv("problems_since") is None:
+            self.set_kv("problems_since", self.clock())   # what was solved before this is not counted
 
     # ---- small database helpers
 
@@ -996,6 +1018,7 @@ class Desk:
         self.update(t["id"], stage="solved", solved_at=self.clock(), solved_line=line, solution=text)
         self.post(t, "solution", text=text)
         self.count("tickets_solved_total", f"{line}|{outcome}")
+        self.recurred(t)
 
     # ---- lines: moving a ticket on
 
@@ -1191,6 +1214,154 @@ class Desk:
         self.glpi.solve(t["glpi_id"], esc("The alert resolved while the ticket was waiting for the owner."))
         self.update(t["id"], stage="solved", solved_at=self.clock(), solved_line=3, solution="resolved at line 3")
         self.count("tickets_solved_total", "3|resolved")
+        self.recurred(t)
+
+    # ---- problems: an alert that keeps coming back
+
+    def recurred(self, t):
+        """A ticket has just been solved. Whether that makes a problem is asked through its outbox,
+        behind the solution, so GLPI being away or refusing never holds a solve up."""
+        if self.problems and t["kind"] == "alert" and not t["weekly"]:
+            self.post(t, "recur")
+
+    def synthetic(self, t):
+        """A ticket from a check of the desk itself, which verify.sh labels: it recurs by design."""
+        return any(json.loads(a["labels"]).get("synthetic") == "true" for a in self.alerts_of(t["id"]))
+
+    def problem_open(self, number):
+        try:
+            got = self.glpi.get(number, "Problem")
+        except HttpError as error:
+            if error.status == 404:
+                return False
+            raise
+        return bool(got) and not got.get("is_deleted") and (got.get("status") or {}).get("id") not in PROBLEM_OVER
+
+    def quietly(self, what, call, *args):
+        """Something a problem is the better for and does not depend on. None if GLPI would not."""
+        try:
+            return call(*args)
+        except (Unreachable, HttpError) as error:
+            log(f"{what}: {one_line(error)}")
+            return None
+
+    def solved_words(self, r):
+        return (f"Ticket {r['glpi_id']}, solved {clock_text(r['solved_at'])} at line {r['solved_line']}: "
+                f"{one_line(r['solution'] or 'solved by hand in GLPI', 300)} {self.cfg['ticket_url'].format(id=r['glpi_id'])}")
+
+    def do_recur(self, t, arg):
+        """Three tickets solved for one alert on one target in thirty days are a problem: the fault is
+        being cleared and not removed. Nothing is written on the solved ticket, which a followup
+        could reopen: live, it is tied to the problem; in shadow the journal says what would be opened."""
+        t = self.ticket(t["id"])
+        if not self.problems or t["stage"] != "solved" or t["kind"] != "alert" or self.synthetic(t):
+            return
+        target = (t["alert_title"], t["host"], t["service"], t["unit"])
+        key = "problem:" + json.dumps(target)
+        state = self.kv(key) or {}
+        number = state.get("problem")
+        if number and not state.get("ended") and self.problem_open(number):
+            return self.problem_join(key, state, t)
+        floor = max(self.kv("problems_since") or 0, state.get("last") or 0, self.clock() - PROBLEM_WITHIN)
+        rows = [r for r in self.q("select * from tickets where kind = 'alert' and weekly = 0 and stage = 'solved' and glpi_id is not null "
+                                  "and alert_title = ? and host = ? and service = ? and unit = ? and solved_at > ? order by solved_at",
+                                  *target, floor) if not self.synthetic(r)]
+        if len(rows) < PROBLEM_AFTER:
+            return
+        tickets = [r["glpi_id"] for r in rows]
+        if self.problems != "live":
+            log(f"problems (shadow): “{one_line(t['title'], 120)}” was solved {len(rows)} times in {PROBLEM_WITHIN // DAY} days "
+                f"(tickets {', '.join(map(str, tickets))}); live, that would be a problem and a ticket asking for a lasting fix")
+            self.set_kv(key, {"last": t["solved_at"]})
+            return self.count("problems_total", "shadow")
+        number = self.glpi.create(self.problem_fields(t, rows), "Problem")
+        state = {"problem": number, "at": self.clock(), "last": t["solved_at"], "tickets": [], "fix": None}
+        self.set_kv(key, state)   # made once, whatever becomes of the rest
+        self.count("problems_total", "opened")
+        cred = self.cfg["glpi"]
+        owner = next(iter(cred["users"].values()))
+        self.quietly(f"problem {number}: the owner is not its requester", self.glpi.add_member, number, "User", owner, "Problem", "requester")
+        self.quietly(f"problem {number}: line 3 is not on it", self.glpi.add_member, number, "Group", cred["groups"]["line3"], "Problem")
+        state["tickets"] = [n for n in tickets if self.problem_tie(number, n)]
+        state["fix"] = self.problem_fix(t, rows, number, owner)
+        self.set_kv(key, state)
+
+    def problem_tie(self, number, ticket):
+        """True once GLPI shows the ticket on the problem. Only the classic API can say that."""
+        if not self.classic.ready():
+            return False
+        try:
+            self.classic.tie_problem(number, ticket)
+            return True
+        except (Unreachable, HttpError) as error:
+            log(f"problem {number}: ticket {ticket} is not tied to it in GLPI: {one_line(error)}")
+            return False
+
+    def problem_fields(self, t, rows):
+        cred = self.cfg["glpi"]
+        head = (f"“{t['title']}” has been solved {len(rows)} times in {PROBLEM_WITHIN // DAY} days. Each time the alert was "
+                "cleared and came back, so what keeps causing it is a problem of its own.")
+        fields = {"name": one_line(f"Recurring: {t['title']}", 200), "urgency": LEVELS[t["level"]], "impact": LEVELS[t["level"]], "entity": 0,
+                  "content": f"<p>{esc(head)}</p><ul>" + "".join(f"<li>{esc(self.solved_words(r))}</li>" for r in rows)
+                             + f"</ul><p>Host: {esc(t['host'] or 'none')}</p>"}
+        category = cred["categories"].get(t["category"])
+        if category:
+            fields["category"] = category
+        return fields
+
+    def problem_fix(self, t, rows, number, owner):
+        """The ticket that asks for a lasting fix. It is a ticket like any a person raises, so the
+        next poll takes it up; with the agent on it, the agent has it first. None if GLPI would not."""
+        cred = self.cfg["glpi"]
+        text = (f"The alert “{t['title']}” has been solved {len(rows)} times in {PROBLEM_WITHIN // DAY} days, which makes it "
+                f"problem {number}: {self.cfg['problem_url'].format(id=number)}\n\n"
+                + "\n".join(f"- {self.solved_words(r)}" for r in rows) + f"\n\n{PROBLEM_FIX}")
+        fields = {"name": one_line(f"Lasting fix: {t['title']}", 200), "content": rich(text), "type": 2, "entity": 0,
+                  "urgency": LEVELS["Low"], "impact": LEVELS["Low"]}
+        category = cred["categories"].get(t["category"])
+        if category:
+            fields["category"] = category
+        fix = self.quietly(f"problem {number}: no ticket asks for its fix", self.glpi.create, fields)
+        if fix is None:
+            return None
+        self.quietly(f"ticket {fix}: the owner is not its requester", self.glpi.add_member, fix, "User", owner, "Ticket", "requester")
+        self.problem_tie(number, fix)
+        if self.agent is not None:
+            self.quietly(f"ticket {fix}: the agent is not on it", self.glpi.add_member, fix, "User", self.agent)
+        return fix
+
+    def problem_join(self, key, state, t):
+        """The alert came back while its problem is open: one more ticket on it, and a word there."""
+        number = state["problem"]
+        if t["glpi_id"] in state.get("tickets", []):
+            return
+        self.glpi.followup(number, esc(f"It came back. {self.solved_words(t)}"), False, "Problem")
+        self.problem_tie(number, t["glpi_id"])
+        self.set_kv(key, dict(state, tickets=state.get("tickets", []) + [t["glpi_id"]], last=t["solved_at"]))
+        self.count("problems_total", "joined")
+
+    def close_problems(self):
+        """A problem is over when the ticket that asked for its fix is solved and the alert has stayed
+        away for thirty days since. That is the evidence, so the desk solves it and says so."""
+        if self.problems != "live" or self.clock() < self.problems_due:
+            return
+        self.problems_due = self.clock() + PROBLEMS_EVERY
+        for row in self.q("select key, value from kv where key like 'problem:%'"):
+            state = json.loads(row["value"])
+            if not isinstance(state, dict) or not state.get("problem") or not state.get("fix") or state.get("ended"):
+                continue
+            fix = self.one("select * from tickets where glpi_id = ?", state["fix"])
+            if fix is None or fix["stage"] != "solved":
+                continue
+            since = max(fix["solved_at"] or 0, state.get("last") or 0)
+            if self.clock() - since < PROBLEM_WITHIN:
+                continue
+            number = state["problem"]
+            if self.problem_open(number):
+                self.glpi.solve(number, esc(f"Ticket {state['fix']} asked for a lasting fix and was solved on {clock_text(fix['solved_at'])}. "
+                                            f"The alert has not been solved again in the {PROBLEM_WITHIN // DAY} days since, so this problem is solved."), "Problem")
+                self.count("problems_total", "closed")
+            self.set_kv(row["key"], dict(state, ended=True))
 
     def try_push(self, row, t):
         arg = json.loads(row["arg"])
@@ -1221,6 +1392,7 @@ class Desk:
             self.poll_new()
             self.poll_owner()
             self.process_approvals()
+            self.close_problems()
         except Unreachable as error:
             log(f"poll: GLPI is unreachable: {one_line(error)}")
         except Exception as error:
@@ -1274,6 +1446,7 @@ class Desk:
             got = self.glpi.get(t["glpi_id"])
             if (got.get("status") or {}).get("id") in (5, 6):
                 self.update(t["id"], stage="solved", solved_at=self.clock(), solved_line=max(t["line"] - 1, 0) if t["line"] < 3 else 3)
+                self.recurred(t)
                 continue
             if t["kind"] == "other" and t["stage"] in ("l3", "hands") and self.follow_changes(t):
                 continue
@@ -2493,6 +2666,8 @@ class Desk:
                by("approvals_total", "outcome") or [('{outcome="none"}', 0)])
         metric("runbook_changes_total", "counter", "Standard changes recorded for a runbook that acted, by its outcome.",
                by("runbook_changes_total", "outcome") or [('{outcome="none"}', 0)])
+        metric("problems_total", "counter", "Recurring alerts made a problem: opened, joined by a later ticket, closed, or only noted in shadow.",
+               by("problems_total", "outcome") or [('{outcome="none"}', 0)])
         metric("change_plans_unwritten_total", "counter", "Changes whose plan stayed in the description, as GLPI's classic API would not take it.",
                [("", counters.get(("change_plans_unwritten_total", ""), 0))])
         metric("change_windows_open", "gauge", "Patch windows open now.",
@@ -2651,9 +2826,11 @@ def load_config(env=os.environ):
         "loki_url": env.get("LOKI_URL", "https://loki.home:3100"), "ha_url": env["DESK_HA_URL"],
         "ticket_url": "https://itsm.sogode.com/front/ticket.form.php?id={id}",
         "change_url": "https://itsm.sogode.com/front/change.form.php?id={id}",
+        "problem_url": "https://itsm.sogode.com/front/problem.form.php?id={id}",
         "investigations_per_day": env.get("DESK_INVESTIGATIONS_PER_DAY", ""),
         "plans_per_day": env.get("DESK_PLANS_PER_DAY", ""),
         "implement": env.get("DESK_IMPLEMENT_MODE", ""),
+        "problems": env.get("DESK_PROBLEMS_MODE", ""),
         # Patch windows: without these, change calls are refused and nothing else is affected.
         "patch_key": env.get("PATCH_KEY", ""), "grafana_url": env.get("GRAFANA_URL", "https://grafana.home:3000"),
         "grafana_token": env.get("GRAFANA_SILENCE_TOKEN", ""),

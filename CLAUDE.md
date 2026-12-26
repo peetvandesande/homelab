@@ -246,7 +246,8 @@ runbook engine, a small model, the responder and then the owner. Built but not y
 receiving Grafana's alerts. A ticket assigned to `homelab-agent` in GLPI gets an
 implementation plan instead, written read-only and filed as a change – "Planning a request" there.
 Where the desk is set to it, a request goes to that agent by itself and comes back as a pull
-request for the owner to approve – "Carrying a request out".
+request for the owner to approve – "Carrying a request out". An alert solved three times in thirty days
+for one target is a problem, noted in shadow for now – "Problems".
 
 **Lexie also runs `change-merge`**, as its own `change-merge` account: it opens a GLPI change for every
   pull request, merges the pull request once the owner has approved its change, closes the change once the

@@ -39,6 +39,7 @@ Success means all four of these:
 | A change that waits for the owner | Is approved in GLPI: the change lists the pull request, the pull request names the change, and the owner's approval merges it, through `change-merge` on lexie (decided 24 December 2026) – `servicedesk/CLAUDE.md`, "Merging on approval" |
 | A pull request written by AI is approved, then checked | One from responder-bot's fork has never been run by CI. The owner approves its diff on its change in GLPI; only then does `change-merge` push that commit to origin, where talos checks it, and merge it once it passes (decided 25 December 2026) – `servicedesk/CLAUDE.md`, "Carried over on approval" |
 | A refusal is the agent's to answer | The owner refuses the approval of a change the agent wrote and says why: `change-merge` closes the pull request and ends the change, and the desk gives the ticket back to the agent with those words. The agent amends the change it wrote, which becomes a new pull request and a new change. Three runs for a ticket; no reason, no run; failed checks stay with the owner (decided 25 December 2026) – `servicedesk/CLAUDE.md`, "Refused with a reason" |
+| An alert that keeps coming back is a problem | Three tickets solved for one alert on one target in thirty days: the service desk opens a problem in GLPI, ties the tickets to it and opens a ticket asking the agent for a lasting fix; the problem is solved once that ticket is and thirty days pass without the alert being solved again. In shadow, where it starts, it only writes to its journal what it would open (decided 25 December 2026) – `servicedesk/CLAUDE.md`, "Problems" |
 | A runbook that acts is a standard change | The owner approved the engine's list beforehand, so the service desk records each run that acted as a change in GLPI once it has run: tied to its ticket, closed if it worked, in review with the owner if it failed (decided 25 December 2026) – `servicedesk/CLAUDE.md`, "Runbooks under changes" |
 | A runbook that should not run unasked waits for an approval | A rule in `approval` mode is matched by no alert. It runs only under a change in GLPI that begins with exactly that run and that the owner approved within a day, once; the engine reads that in GLPI itself and takes nobody's word for it (decided 25 December 2026). First rule: `restart-core-unit` – `runbooks/CLAUDE.md`, "Rules that wait for an approval" |
 | Git home | Forgejo primary, mirrored to GitHub, with a separate deploy runner acting only on `main` |
@@ -257,6 +258,10 @@ after the table was numbered.
   line, `servicedesk_implement_mode: live`, and a person's `ci.yml --limit lexie`. Until
   fork pull requests are merged on approval, the owner pushes its branch to origin by hand –
   `servicedesk/CLAUDE.md`, "Carrying a request out".
+- **Problems on recurrence**, outside the task list: in shadow since its merge
+  (26 December 2026). Going live is one line, `servicedesk_problems_mode: live`, and a
+  person's `ci.yml --limit lexie`, after the calls have been tried against the real GLPI –
+  `servicedesk/CLAUDE.md`, "Problems".
 - **daedalus**, outside the task list: a disposable Windows 11 VM for building
   MSIs with WiX, reinstalled from scratch by one `-replace` (12 December 2026).
   Two PRs – its install media on lenora, then the guest – `daedalus/CLAUDE.md`,
