@@ -84,6 +84,11 @@ SHOWN_DIFF = 20000        # of a change shown on the ticket in shadow mode
 AGENT_HAS_IT = ("Line 1 reads this as a request, so the agent has it. It writes the change the request asks for; "
                 "nothing is merged or applied until you have approved it.")
 AGENT_AGAIN = "The questions have an answer, so the agent has taken this ticket up again."
+AGENT_CANNOT = "The agent could not carry this out as a change to the repository."
+AGENT_TO_LINE2 = ("So line 2 looks at it next: it investigates, and where a runbook would do what is asked it proposes "
+                  "that runbook for your approval.")
+# What the ticket's history says of a run where the agent carries requests out, where it differs from a plan's.
+AGENT_OUTCOMES = {"cannot": "could not make it a change to the repository.", "line2": "could not make it a change to the repository."}
 AGENT_PICKED_UP = ("The agent has picked this ticket up. It writes the change the ticket asks for; "
                    "nothing is merged or applied until you have approved it.")
 EVENT_TRIES = 3           # an alert the desk cannot file is pushed to the phone on the third failure
@@ -1624,6 +1629,7 @@ class Desk:
             log(f"ticket {t['id']}: not given to the agent: {one_line(error)}")
             return False
         self.say(t, words)
+        self.set_kv(f"desk_gave:{t['id']}", True)   # the desk's own doing, so what the agent cannot do is not the owner's yet
         self.update(t["id"], stage="plan", line=0, busy=0, next_try=0, first_try=0, resolved_queued=0)
         return True
 
@@ -1993,8 +1999,13 @@ class Desk:
                                      if self.implement and self.one("select count(*) as n from plans where ticket = ?", t["id"])["n"] < ROUNDS
                                      else "\n\nAnswer in a followup, then assign the ticket to the planning agent again."), cost)
         if verdict in ("plan", "cannot"):
-            return self.plan_back(t, row, "cannot", "The planning agent could not write a plan.\n\n"
-                                  + (part("summary", 2000) or "It gave no reason."), cost)
+            text = (AGENT_CANNOT if self.implement else "The planning agent could not write a plan.") + "\n\n" \
+                + (part("summary", 2000) or "It gave no reason.")
+            # A request the desk gave the agent itself may be for an act and not for a change: a restart, a
+            # rerun. Line 2 can propose a runbook for that, so it has the ticket next, once.
+            if self.implement and self.kv(f"desk_gave:{t['id']}") and not self.kv(f"to_line2:{t['id']}"):
+                return self.plan_on(t, row, text, part("summary", 400), cost)
+            return self.plan_back(t, row, "cannot", text, cost)
         self.plan_back(t, row, "failed", f"The planning agent did not finish: {one_line(answer.get('error') or 'it gave no reason', 300)}.", cost)
 
     def plan_file(self, t, row, plan, cost):
@@ -2084,6 +2095,18 @@ class Desk:
         except (Unreachable, HttpError) as error:
             log(f"change {change}: not tied to ticket {number} in GLPI: {one_line(error)}")
 
+    def plan_on(self, t, row, text, found, cost):
+        """The agent could not make a change of it: the ticket goes to line 2 with what the agent found,
+        the agent comes off it, and nobody is pushed yet. Line 2 ends on the owner as it always does."""
+        self.q("update plans set outcome = 'cannot', cost = ? where id = ?", cost or 0, row)
+        self.count("plans_total", "line2")
+        self.set_kv(f"to_line2:{t['id']}", True)
+        t = self.ticket(t["id"])
+        self.history_add(t, "The agent could not make it a change to the repository" + (f": {one_line(found, 400)}" if found else "."))
+        self.say(t, f"{text}\n\n{AGENT_TO_LINE2}\n\nThis run cost ${cost:.2f}.")
+        self.update(t["id"], stage="l2", line=2, busy=0, next_try=0, first_try=0, resolved_queued=0)
+        self.post(t, "set_line", line=2, release=True)
+
     def plan_back(self, t, row, outcome, text, cost=None):
         """Whatever came of it: the ticket goes to the owner with what there is, the agent comes off
         it, and the phone is told once."""
@@ -2092,7 +2115,8 @@ class Desk:
         if cost is not None:
             text += f"\n\nThis run cost ${cost:.2f}."
         t = self.ticket(t["id"])
-        self.history_add(t, f"The planning agent {PLAN_OUTCOMES[outcome]}")
+        self.history_add(t, f"The agent {AGENT_OUTCOMES[outcome]}" if self.implement and outcome in AGENT_OUTCOMES
+                         else f"The planning agent {PLAN_OUTCOMES[outcome]}")
         self.say(t, text)
         self.update(t["id"], stage="l3", line=3, busy=0, resolved_queued=0)
         self.post(t, "set_line", line=3, release=True)

@@ -215,6 +215,13 @@ it writes the change itself, and the owner's part is to approve it (decided 25 D
    is still a plan, filed as a change as in "Planning a request". Something that changes
    nothing (a look, a decision, a word with a third party) is neither: the agent says what the
    owner should look at, and no change is opened. Change 8 of 25 December was one of those.
+6. **What the agent cannot make a change of goes to line 2**, when the desk gave it the ticket.
+   A request can be for an act and not for a change – "restart Grafana" was ticket 24, on
+   26 December, and ended with the agent saying a person had to do it. Line 2 investigates
+   with what the agent found, and may propose a runbook for the owner's approval ("A runbook
+   that waits for your approval"). Once for a ticket, and with no push of its own: line 2 ends
+   on the owner as it always does. A ticket the owner gave the agent by hand comes back to the
+   owner instead, as they asked for the agent and nothing else.
 
 **The two modes.** `shadow` is how it ships: the agent writes the change, the desk shows it on
 the ticket in a private note, cut at 20,000 characters, and nothing is handed on for a pull
@@ -589,7 +596,7 @@ refusal costs a tidy record, not a window or a merge.
 `/var/lib/service-desk-metrics/service-desk.prom`, linked into node-exporter's textfile
 directory: tickets opened, folded into their cause, open by line, solved by line and outcome, escalations by reason,
 AI cost by line (the planning agent's as `line="plan"`), `service_desk_plans_total{outcome}`
-(plan, questions, cannot, failed, unfiled, limit, off, and change, shadow and unproposed where it
+(plan, questions, cannot, failed, unfiled, limit, off, and change, shadow, unproposed and line2 where it
 carries requests out), `service_desk_l1_consecutive_failures`,
 the spool size, the last GLPI success and the file's own timestamp. Patch windows add `service_desk_changes_total{outcome}`
 (succeeded, failed, unverified, expired, cancelled), `service_desk_change_windows_open` and
@@ -631,7 +638,8 @@ a failed run and its cost, the responder away, every refusal by GLPI, the daily 
 GLPI refuses, a restart, and text that tries to pass as markup or as a pull request line.
 `Implementing` and `ImplementingInShadow` cover a request carried out: one that finds the agent by
 itself, an incident that does not, the change handed on or only shown, one that could not be
-handed on, questions answered and the three runs the desk starts, the owner's own assignment, and
+handed on, questions answered and the three runs the desk starts, the owner's own assignment, what
+the agent cannot make a change of going to line 2 once and from there to an approval, and
 the ticket solved when the pull request's change is closed.
 `Approvals` covers a runbook that waits for the owner: the change and the request, nothing run
 before the answer, one run on approval, a refusal, a failed or refused run, the engine or GLPI away,

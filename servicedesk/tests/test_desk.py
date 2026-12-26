@@ -1685,6 +1685,48 @@ class Implementing(Base):
         self.assertIn("The agent has picked this ticket up. It writes the change the ticket asks for", self.w.notes(number))
         self.assertIn(self.wrote, self.w.notes(number))
 
+    def test_what_the_agent_cannot_make_a_change_of_goes_to_line_two_which_may_propose_a_runbook(self):
+        self.w.responder.change = {"verdict": "cannot", "summary": "A restart changes no file. Docker answers.", "cost": 0.02}
+        self.w.responder.reply = dict(self.w.responder.reply, verdict="action-needed", report="A restart would do it.",
+                                      runbook={"rule": "restart-core-unit", "host": "moby", "unit": "docker.service"})
+        number = self.mailed(title="Please restart docker on moby")
+        notes = self.w.notes(number)
+        self.assertIn("The agent could not carry this out as a change to the repository.", notes)
+        self.assertIn("So line 2 looks at it next", notes)
+        self.assertIn("This run cost $0.02.", notes)
+        self.assertNotIn("planning agent", notes)
+        (asked,) = self.w.responder.to("/investigate")
+        self.assertIn("The agent could not make it a change to the repository: A restart changes no file. Docker answers.", asked[3]["notes"])
+        self.assertEqual([r["name"] for r in asked[3]["runbooks"]], ["restart-core-unit"])
+        (change,) = self.g.changes.values()
+        self.assertTrue(change["content"].startswith("<p>Runbook: restart-core-unit on moby (docker.service).</p>"))
+        self.assertEqual(len(change["validations"]), 1)
+        self.assertEqual((self.w.stage(), self.g.users(number), self.g.groups(number)), ("l3", [7], [3]))
+        self.assertEqual(len(self.w.home.to("/hook")), 1)          # one push, line 3's, with the approval asked
+        self.assertEqual((self.counter("plans_total", "line2"), self.counter("plans_total", "cannot")), (1, 0))
+        self.g.answer_approval(max(self.g.changes))
+        self.w.run(120)
+        self.assertEqual(self.w.engine.runs()[-1]["change"], str(max(self.g.changes)))
+
+    def test_it_goes_to_line_two_once_and_then_to_the_owner(self):
+        self.w.responder.change = {"verdict": "cannot", "summary": "Nothing to change.", "cost": 0.02}
+        number = self.mailed(title="Have a look at the printer")
+        self.assertEqual((len(self.w.responder.to("/investigate")), self.w.stage()), (1, "l3"))
+        self.g.tickets[number]["team"].append(dict(AGENT))          # the owner gives it to the agent again
+        self.w.clock.advance(70)
+        self.w.run(300)
+        self.assertEqual((len(self.asked()), len(self.w.responder.to("/investigate")), self.w.stage()), (2, 1, "l3"))
+        self.assertIn("The agent could not carry this out as a change to the repository.", self.w.notes(number).split("line 2 looks at it next")[-1])
+
+    def test_a_ticket_the_owner_gave_the_agent_comes_back_to_the_owner(self):
+        self.w.responder.change = {"verdict": "cannot", "summary": "Nothing to change.", "cost": 0.02}
+        number = self.g.add("Mine", "<p>x</p>", team=[REQUESTER, OWNER, AGENT])
+        self.w.clock.advance(70)
+        self.w.run(300)
+        self.assertEqual((len(self.asked()), self.w.responder.to("/investigate"), self.w.stage()), (1, [], "l3"))
+        self.assertIn("The agent could not carry this out as a change to the repository.", self.w.notes(number))
+        self.assertEqual(self.counter("plans_total", "cannot"), 1)
+
     def test_a_responder_that_is_away_gives_the_ticket_back(self):
         self.w.responder.change = None
         number = self.mailed()
