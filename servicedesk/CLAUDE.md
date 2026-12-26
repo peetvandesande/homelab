@@ -351,8 +351,8 @@ too, once the pull request names it.
 
 A pull request merged before its change was opened – inside the first minute, or while `change-merge`
 was stopped – still gets one, which says so. Those closed before `change-merge` first ran with this
-are not gone back over. A draft, and a pull request from a fork, get a change like any other, and
-nobody is asked until it is one that could be merged.
+are not gone back over. A draft and a pull request from a fork get a change like any other. Nobody
+is asked about a draft until it is ready; one from a fork is in "Carried over on approval" below.
 
 An open pull request can still end up with no open change: its change was refused, cancelled or closed
 while it stayed open, or its `Change:` line names a change that does not list it. `change-merge` never
@@ -364,6 +364,39 @@ behind `main`, which it rebases once through Forgejo and then waits for the chec
 Forgejo refuses, tried again after 2, 4, 8 minutes and so on up to hourly. It never forces:
 Forgejo's protection of `main` decides, so a branch that is stale or whose checks have not passed
 does not land.
+
+### Carried over on approval
+
+A pull request from a fork has had no checks: `checks.yml` runs on a push to this repository, and
+the runner takes no other. Until now a person pushed each of the responder's pull requests to origin
+by hand. The owner's approval does it instead (decided 25 December 2026: approve, then check), for
+the forks in `servicedesk_change_merge_forks`, which is responder-bot's alone, and under a change
+`change-merge` opened itself:
+
+1. The change says where the pull request comes from and that nothing has checked it, and the
+   owner is asked in those words. The approval is what lets talos run that code, so the diff is
+   read first.
+2. On the approval, `promote:pull-request` goes in the action log, the approved commit becomes the
+   branch `agent/<number>-<its branch>` of this repository, and a pull request is opened for it
+   with the same description. That is done through Forgejo's API: nothing is cloned, and none of
+   it ever runs on lexie. The change lists the new pull request from then on, the fork's is
+   closed, and the change and its tickets are told.
+3. From there it is any approved pull request: its checks run, a branch behind `main` is rebased
+   once, it is merged by commit and followed to its end. The approval carries over only if the
+   new pull request's diff is the one that was approved; otherwise it is asked again.
+4. **If the checks fail**, the pull request is closed, its branch deleted and the change
+   cancelled, and its tickets are told. Nothing was merged.
+
+Never carried over, each said on the change and left for a person to push: a diff that changes
+`.forgejo/` (the workflows decide what the runners run, and where), one too big to read or with
+binary files, a fork that is not on the list, a change written by hand, and whatever a fork's
+description says about being a standard change.
+
+**`servicedesk_change_merge_promote: shadow`** is how it ships: the change says what would be asked
+and carried over, nobody is asked, and a person pushes the branch as before. `live` turns it on.
+One thing is not proven until then: that this Forgejo makes a branch from a commit it knows only
+through a fork's pull request. The first live approval shows it, and a refusal is said on the
+change with nothing pushed.
 
 ### Closing on evidence
 
@@ -418,13 +451,19 @@ its change may be the fix, but only its resolve proves it (invariant 2).
 2. **The pull request must name the change.** The desk's account can edit a change, so a change
    pointing at a pull request proves nothing by itself. The line in the pull request can only be
    written by someone who can already write to the repository. `change-merge` writes it only for a
-   change it has just opened itself, never for one it found in GLPI.
+   change it has just opened itself, never for one it found in GLPI; the pull request it makes
+   when it carries one over names that same change.
 3. **An approval covers a diff.** What is remembered is the files and the lines added and removed.
    If that changes after the approval, the approval is spent and a new one is needed; a rebase onto
    `main` does not change it. A diff with binary files, or over 5 MB, is tied to its commit instead.
    The merge names the commit (`head_commit_id`), so a push in the same second is refused by Forgejo.
-4. **One repository, no forks.** `servicedesk_change_merge_repos` lists `peet/homelab`. A pull
-   request from a fork is refused: the checks never ran on it (`responder/CLAUDE.md` invariant 9).
+   An approval already given when a new diff is first seen was given for another one, and is spent
+   too: that closes the minute between a push and the next look. For a pull request from a fork
+   it holds from the first look, so only an approval given after the change said what it covers counts.
+4. **One repository, and no fork is merged as it is.** `servicedesk_change_merge_repos` lists
+   `peet/homelab`. A pull request from a fork is never merged: the checks never ran on it
+   (`responder/CLAUDE.md` invariant 9). One from a fork on the list is carried over on approval
+   (above), and what is merged is the pull request made here, once its checks have passed.
    A draft, a closed one and one not into `main` are refused too.
 5. **The action log first.** `merge:pull-request`, with the change as the trigger and the commit, is
    written before the merge and again after. If it cannot be written, nothing is merged.
@@ -433,6 +472,8 @@ its change may be the fix, but only its resolve proves it (invariant 2).
    `/etc/change-merge/change-merge.env`, root-only, on a host only a person deploys to, and in
    Bitwarden's restricted project. It also means **GLPI is now a way into `main`**: whoever is `peet`
    in GLPI, or root on glpi, can merge a pull request that names a change and has passed its checks.
+   Where carrying over is live, the token does push a branch, on purpose: the commit the owner
+   approved. So an approval in GLPI then also decides **what talos runs**, before anything is merged.
 7. **One change for a pull request, and its text is untrusted.** The change it opened is saved before
    anything else is tried, so a description Forgejo will not take is retried with the same change
    and never answered with a second. The title, author and branch are escaped, and cannot add a
@@ -469,8 +510,9 @@ then says on each change what it would merge, opens no change, and merges and re
 `change_merge_merged_total`, `change_merge_refused_total`, `change_merge_approved_waiting`,
 `change_merge_oldest_approved_seconds`, `change_merge_changes_opened_total`,
 `change_merge_plans_unwritten_total`, `change_merge_pulls_without_change`, `change_merge_live`,
-`change_merge_closed_total` and `change_merge_unapplied_total`, the gauges `change_merge_applying`,
-`change_merge_waiting_for_person` and `change_merge_unapplied`, and when GLPI and Forgejo were last
+`change_merge_closed_total`, `change_merge_unapplied_total`, `change_merge_promoted_total` and
+`change_merge_dropped_total`, the gauges `change_merge_applying`, `change_merge_waiting_for_person`,
+`change_merge_unapplied` and `change_merge_promotes`, and when GLPI and Forgejo were last
 both read. `change-merge-stuck` in `grafana/` warns when an approved change has waited two hours or neither
 has been read for fifteen minutes, `change-merge-unrecorded` when a pull request has been open for
 fifteen minutes with no open change, and `change-merge-unapplied` while a merged change is not shown
@@ -556,7 +598,11 @@ description carries, and one edited later. The tickets a pull request names: tie
 number or address, closed or missing ones, a refused tie, a cancelled change. And closing on
 evidence, against a local server standing in for Loki: each row of its table, an entry from another
 host or for another commit, a merge that got another commit, a run that proves nothing, Loki away, a
-restart, and text in the log that tries to pass as what is left. `test_desk.py`'s
+restart, and text in the log that tries to pass as what is left. And carrying over (`Carrying`,
+`CarryingInShadow`): the owner asked in its own words, nothing pushed before the approval, the
+approved commit carried over and merged on its checks, a push that spends the approval, failed
+checks, the diffs and forks never carried over, a refusal by Forgejo, a run that stopped halfway,
+and shadow mode. `test_desk.py`'s
 `FollowsItsChanges` covers the desk's side: solved on a closed change, waiting while one is open,
 given back when all were dropped, and an alert ticket left to its resolve.
 `test_changes.py` covers the patch windows: each host's own token and DESK_TOKEN refused, both 409s,

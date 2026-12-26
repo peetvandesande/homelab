@@ -45,6 +45,13 @@ that has the merge. A failed apply, or one never seen, leaves it in review for a
 evidence for closing a change and never for merging one. Without LOKI_URL nothing is followed: a
 merged change is closed if it is standard and put in review if not.
 
+A pull request from a fork has had no checks: they run only in the repository itself. One from a
+fork named in CHANGE_MERGE_FORKS is carried over on the owner's approval of its diff: the approved
+commit becomes a branch of the repository, a pull request is opened for it there, the change lists
+that one from then on, and it is merged like any other once its checks pass. If they fail it is
+closed and its change cancelled. The approval is what lets the runner run that code, so it is
+asked for in those words. CHANGE_MERGE_PROMOTE=shadow only says what would be carried over.
+
 It is its own account and its own program because the token it holds can write to the repository
 the estate is deployed from. The service desk, which reads alert text and talks to models, never
 sees that token, and nothing can ask this program to merge: it reads GLPI and decides for itself.
@@ -85,12 +92,15 @@ PAGE = 200                 # changes read from GLPI at a time
 RETRY_MAX = 3600           # a merge Forgejo refuses is tried again, less and less often, up to hourly
 MAX_DIFF = 5 * 1024 * 1024
 ACTION = "merge:pull-request"
+PROMOTE = "promote:pull-request"   # the approved commit of a fork's pull request, pushed to the repository
+# A diff that touches the workflows, which decide what the runners run and where.
+WORKFLOWS = re.compile(r'^(?:diff --git "?a/|diff --git .* "?b/|rename (?:from|to) "?)\.forgejo/', re.M)
 TAGS = re.compile(r"<[^>]*>")
 REPO = r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+"
 STANDARD = re.compile(r"^\s*Change type:\s*standard\s*$", re.I | re.M)
 HEX = re.compile(r"[0-9a-f]{7,64}")
 HEADING = re.compile(r"#{1,6}[ \t]+(.*?)[ \t#]*")
-NOT_PLAN = re.compile(r"\s*(Change|Change type|Pull request|Ticket):", re.I)
+NOT_PLAN = re.compile(r"\s*((Change|Change type|Pull request|Ticket):|🤖 Generated with )", re.I)
 PLAN_HEADS = {"impact": "impactcontent", "impacts": "impactcontent", "rollout": "rolloutplancontent",
               "deployment plan": "rolloutplancontent", "backout": "backoutplancontent", "backup plan": "backoutplancontent",
               "checklist": "checklistcontent"}
@@ -278,6 +288,8 @@ class Merger:
         self.owner_name, self.owner = next(iter(config["glpi"]["users"].items()))
         self.repos = set(config["repos"])
         self.live = config.get("mode", "live") == "live"
+        self.forks = set(config.get("forks") or [])   # the forks whose pull requests are carried over on approval
+        self.promotes = self.live and bool(self.forks) and config.get("promote") == "live"
         self.listed = re.compile(r"Pull request:\s*" + re.escape(config["forgejo_url"]) + rf"/({REPO})/pulls/([0-9]{{1,9}})(?![0-9A-Za-z/])")
         self.names = re.compile(r"Change:\s*" + re.escape(config["change_url"].format(id="")) + r"([0-9]{1,9})(?![0-9])")
         self.ticket_url = config.get("ticket_url") or config["change_url"].replace("change.form", "ticket.form")
@@ -498,11 +510,22 @@ class Merger:
         return bool(item.get("is_deleted")) or (item.get("status") or {}).get("id") in OVER
 
     def standard(self, p):
-        return bool(STANDARD.search(str(p.get("body") or "")))
+        """A pull request from a fork is never standard, whatever its description says."""
+        return bool(STANDARD.search(str(p.get("body") or ""))) and not self.fork(p)
+
+    def fork(self, p):
+        """The repository a pull request comes from, when it is not the one it is for: a fork. Else ""."""
+        name = str(((p.get("head") or {}).get("repo") or {}).get("full_name") or "a repository that is gone")
+        base = ((p.get("base") or {}).get("repo") or {}).get("full_name")
+        return "" if (name == base if base else name in self.repos) else name
 
     def open_change(self, repo, p, name):
-        """Only the first line is read back, and by this program alone. The rest is for people."""
-        standard = self.standard(p)
+        return int(self.glpi("POST", "/Assistance/Change", self.described(repo, p, name))["id"])
+
+    def described(self, repo, p, name, carried=None):
+        """The name and description of a change for that pull request. Only the first line is read
+        back, and by this program alone. The rest is for people."""
+        standard, fork = self.standard(p), self.fork(p)
         title = quiet(p.get("title") or "untitled", 150)
         rows = [f"Pull request: {self.cfg['forgejo_url']}/{repo}/pulls/{p['number']}",
                 f"“{title}”, opened by {quiet((p.get('user') or {}).get('login') or 'someone', 40)} "
@@ -514,14 +537,21 @@ class Merger:
         elif standard:
             rows.append("A standard change: the owner approved this kind beforehand, so no approval is asked. "
                         "Whoever opened it merges it once its checks pass, and I close this change then.")
+        elif fork in self.forks and self.promotes:
+            rows.append(f"It comes from {quiet(fork, 80)}, a fork, where no checks have run. A normal change: on {self.owner_name}'s approval here I push the "
+                        f"approved commit to {repo}, where the checks run on talos, and merge it once they have passed.")
+        elif fork:
+            rows.append(f"It comes from {quiet(fork, 80)}, a fork, where no checks have run: a person pushes it to {repo} before it can be merged.")
         else:
             rows.append(f"A normal change: it waits for {self.owner_name}'s approval here, and I merge it on that approval once its checks have passed.")
+        if carried:
+            rows.append(carried)
         rows.append("Opened by change-merge, because every pull request has a change.")
         fields = {"name": f"{title} ({name})", "content": "".join(f"<p>{esc(row)}</p>" for row in rows)}
         category = self.cfg["glpi"].get("pull_category")
         if standard and category:
             fields["category"] = int(category)
-        return int(self.glpi("POST", "/Assistance/Change", fields)["id"])
+        return fields
 
     def plans(self, number, s, p, name):
         """Fill the plans of a change this program opened, once. They are for people: nothing waits
@@ -552,6 +582,10 @@ class Merger:
         elif standard:
             first = [f"Whoever opened pull request {name} merges it by rebase, once its checks have passed on the head commit. "
                      "Nobody is asked: the owner approved this kind of change beforehand."]
+        elif self.fork(p) in self.forks and self.promotes:
+            first = [f"{self.owner_name} approves this change, having read the diff: it comes from a fork and nothing has checked it. The approval covers the diff as it is then.",
+                     f"change-merge pushes the approved commit to {name.rsplit('#', 1)[0]} as a branch and opens a pull request for it there, where the checks run on talos for the first time.",
+                     "change-merge merges that pull request by rebase, once its checks have passed. If they fail it closes it, and this change is cancelled."]
         else:
             first = [f"{self.owner_name} approves this change. The approval covers the diff as it is then: if the diff changes afterwards, it needs approving again.",
                      f"change-merge merges pull request {name} by rebase, once its checks have passed on the head commit."]
@@ -600,10 +634,13 @@ class Merger:
 
     def ask(self, number, s, p, name):
         """Ask the owner to approve a change this program opened. GLPI lets only them answer."""
+        fork, title = self.fork(p), one_line(p.get("title"), 120)
+        words = (f"Approve to have pull request {name}, “{title}”, pushed to {name.rsplit('#', 1)[0]}, checked on talos and merged once its checks "
+                 f"have passed. It comes from {quiet(fork, 80)} and nothing has checked it yet: read its diff first."
+                 if fork else f"Approve to merge pull request {name}, “{title}”, once its checks have passed.")
         try:
             self.glpi("POST", f"/Assistance/Change/{number}/Timeline/Validation", {
-                "requested_approver_type": "User", "requested_approver_id": self.owner,
-                "submission_comment": esc(f"Approve to merge pull request {name}, “{one_line(p.get('title'), 120)}”, once its checks have passed.")})
+                "requested_approver_type": "User", "requested_approver_id": self.owner, "submission_comment": esc(words)})
         except HttpError as error:
             self.tell(number, s, f"unasked:{s.get('plan')}", f"I could not ask {self.owner_name} for approval (HTTP {error.status}). "
                       "Ask them by name under Approvals, and I will go on from there.")
@@ -620,6 +657,8 @@ class Merger:
         s = self.state["changes"].setdefault(str(number), {"said": []})
         if s.get("done"):
             return self.finish(number, s)
+        if s.get("promoted") and not s["promoted"].get("settled"):
+            return self.settle(number, s)
         if len(listed) > 1:
             return self.tell(number, s, "several", "This change lists more than one pull request, so I will merge none of them. List one.")
         repo, pr = listed.pop()
@@ -634,33 +673,50 @@ class Merger:
             return self.over(number, s, p, repo, name)
         if s.get("mine"):
             self.plans(number, s, p, name)
-        problem = self.unfit(p, repo, name, number)
+        problem = self.unfit(p, repo, name, number, s.get("mine"))
         if problem:
             return self.tell(number, s, *problem)
         self.tie(number, s, p, name)
-        head = p["head"]["sha"]
-        plan = f"{name}@{patch_id(self.forgejo('GET', f'/repos/{repo}/pulls/{pr}.diff', raw=True), head)}"
+        head, fork = p["head"]["sha"], self.fork(p)
+        text = self.forgejo("GET", f"/repos/{repo}/pulls/{pr}.diff", raw=True)
+        plan = f"{name}@{patch_id(text, head)}"
+        if fork:
+            problem = self.uncarried(text, plan, name, repo)
+            if problem:
+                return self.tell(number, s, *problem)
         if s.get("plan") != plan:
-            late, asking = bool(s.get("approved")), bool(s.get("mine")) and not self.standard(p)
+            # An approval already given when a diff is first seen here was given for another diff, or for none
+            # this had said: it may have been pushed since. For a fork that holds from the first look on.
+            early = [v["id"] for v in self.validations(number) if v.get("status") == ACCEPTED and v.get("id") not in s.get("void", [])] \
+                if s.get("plan") or fork else []
+            late, asking, first = bool(s.get("approved") or early), bool(s.get("mine")) and not self.standard(p), not s.get("plan")
             if late:   # what was approved is no longer what would be merged
-                s["void"] = sorted(set(s.get("void", [])) | set(s.get("counted", [])))
+                s["void"] = sorted(set(s.get("void", [])) | set(s.get("counted", [])) | set(early))
                 s.pop("approved", None), s.pop("approved_at", None), s.pop("counted", None), s.pop("asked", None)
             s.update(plan=plan, tries=0, retry_at=0)
+            what = f"“{one_line(p.get('title'), 120)}”: commit {head[:10]}, {p.get('changed_files', '?')} file(s), +{p.get('additions', '?')} -{p.get('deletions', '?')}. "
             self.tell(number, s, f"plan:{plan}", (
-                f"When {self.owner_name} approves this change I will merge pull request {name}, “{one_line(p.get('title'), 120)}”: "
-                f"commit {head[:10]}, {p.get('changed_files', '?')} file(s), +{p.get('additions', '?')} -{p.get('deletions', '?')}. "
-                "The approval must be asked of them by name. It covers this diff: if the diff changes afterwards it needs approving again."
+                (f"Pull request {name} comes from {quiet(fork, 80)}, a fork, where no checks have run. When {self.owner_name} approves this change I will "
+                 f"push its commit to {repo} as a branch, where the checks run on talos for the first time, open a pull request for it there and merge "
+                 f"that once they have passed. Read the diff before approving, because nothing else has: {what}" if fork and self.promotes else
+                 f"Pull request {name} comes from {quiet(fork, 80)}, a fork, where no checks have run: {what}Shadow mode: I would ask {self.owner_name} "
+                 f"now, and on their approval push its commit to {repo}, have it checked on talos and merge it. As it is, a person pushes it to {repo} first. "
+                 if fork else f"When {self.owner_name} approves this change I will merge pull request {name}, {what}")
+                + "The approval must be asked of them by name. It covers this diff: if the diff changes afterwards it needs approving again."
                 + (" This is a standard change, so I ask nobody: whoever opened the pull request merges it once its checks pass."
                    if s.get("mine") and not asking else "")
-                + (" The diff has changed since it was approved, so that approval no longer counts"
+                + ((" An approval given before I had said here what it covers does not count" if first else
+                    " The diff has changed since it was approved, so that approval no longer counts")
                    + (", and I am asking again." if asking else ". Ask for approval again.") if late else "")))
-        if self.live and s.get("mine") and not s.get("asked") and not self.standard(p):
+        if self.live and s.get("mine") and not s.get("asked") and not self.standard(p) and (self.promotes or not fork):
             return self.ask(number, s, p, name)
         counted = self.approvals(item, number, s)
         if not counted:
             return
         if not s.get("approved"):
             s.update(approved=True, approved_at=self.clock(), counted=counted)
+        if fork:
+            return self.promote(number, s, p, repo, pr, name, fork)
         self.merge(number, s, p, repo, pr, name)
 
     def names_this(self, p, number):
@@ -715,14 +771,15 @@ class Merger:
                 log(f"change {number}: GLPI refused status {s['end']}: {one_line(error)}")
             del s["end"]
 
-    def unfit(self, p, repo, name, number):
+    def unfit(self, p, repo, name, number, mine=False):
         """(key, text) for an open pull request this must not merge, or None."""
         if p.get("draft") or str(p.get("title", "")).upper().startswith(("WIP:", "[WIP]", "DRAFT:")):
             return f"draft:{name}", f"Pull request {name} is a draft. I will go on when it is ready."
         base, head = p.get("base") or {}, p.get("head") or {}
         if base.get("ref") != ((base.get("repo") or {}).get("default_branch") or "main"):
             return f"base:{name}", f"Pull request {name} is not into the main branch, so I will not merge it."
-        if ((head.get("repo") or {}).get("full_name")) != repo:
+        fork = self.fork(p)
+        if fork and not (mine and fork in self.forks):   # one from a fork it knows, under a change it opened itself, is carried over on approval
             return f"fork:{name}", f"Pull request {name} comes from a fork, where the checks never ran. A person pushes it to {repo} first."
         link = self.cfg["change_url"].format(id=number)
         if not self.names_this(p, number):
@@ -735,12 +792,15 @@ class Merger:
         on it accepted, and at least one of them asked of the owner by name and not spent on an earlier diff."""
         if item.get("global_validation") != ACCEPTED:
             return []
-        listed = [e.get("item") if isinstance(e.get("item"), dict) else e
-                  for e in self.glpi("GET", f"/Assistance/Change/{number}/Timeline/Validation") or [] if isinstance(e, dict)]
+        listed = self.validations(number)
         if not listed or any(v.get("status") != ACCEPTED for v in listed):
             return []
         return [v["id"] for v in listed if v.get("requested_approver_type") == "User"
                 and v.get("requested_approver_id") == self.owner and v.get("id") not in s.get("void", [])]
+
+    def validations(self, number):
+        return [e.get("item") if isinstance(e.get("item"), dict) else e
+                for e in self.glpi("GET", f"/Assistance/Change/{number}/Timeline/Validation") or [] if isinstance(e, dict)]
 
     def merge(self, number, s, p, repo, pr, name):
         head, base = p["head"]["sha"], p["base"]["ref"]
@@ -748,6 +808,8 @@ class Merger:
             return
         checks = (self.forgejo("GET", f"/repos/{repo}/commits/{head}/status") or {}).get("state") or "pending"
         if checks in ("failure", "error"):
+            if self.live and (s.get("promoted") or {}).get("to") == pr:
+                return self.drop(number, s, repo, pr, name, head)
             return self.tell(number, s, f"failed:{head}", f"Approved, but the checks failed on commit {head[:10]} of pull request {name}, so I will not merge it.")
         tip = ((self.forgejo("GET", f"/repos/{repo}/branches/{urllib.parse.quote(base, safe='')}") or {}).get("commit") or {}).get("id")
         if p.get("merge_base") != tip:
@@ -801,6 +863,124 @@ class Merger:
             return self.tell(number, s, f"behind:{head}", f"Approved, but pull request {name} is behind main and Forgejo could not rebase it "
                              f"({one_line(error.body) or error.status}). It needs a person; I will go on when it is up to date.")
         self.tell(number, s, f"rebased:{head}", f"Approved. main has moved, so I have rebased pull request {name} onto it and am waiting for its checks. The diff is the same.")
+
+    # ---- an approved pull request from a fork is carried over to where the checks run
+
+    def uncarried(self, text, plan, name, repo):
+        """(key, text) for a fork's pull request that no approval carries over, or None."""
+        if plan.split("@", 1)[1].startswith("commit:"):
+            return f"toobig:{plan}", (f"Pull request {name} comes from a fork, and its diff is too big to read or has binary files, "
+                                      f"so I will not carry it over on an approval. A person pushes it to {repo} first.")
+        if WORKFLOWS.search(text):
+            return f"workflows:{plan}", (f"Pull request {name} comes from a fork and changes the workflows under .forgejo, which decide what "
+                                         f"the runners run. I do not carry that over on an approval: a person pushes it to {repo} first.")
+        return None
+
+    def promote(self, number, s, p, repo, pr, name, fork):
+        """The owner approved the diff of a pull request from a fork: push that commit to the
+        repository, where the checks run, and open a pull request for it there. The action log first."""
+        head = p["head"]["sha"]
+        branch = f"agent/{pr}-" + (re.sub(r"[^a-z0-9]+", "-", str(p["head"].get("ref") or "").lower()).strip("-")[:40] or "change")
+        if not self.promotes:
+            return self.tell(number, s, f"shadow-carry:{head}", f"Shadow mode: approved. I would push commit {head[:10]} of pull request {name} to {repo} "
+                             f"as branch {branch}, open a pull request for it there and merge that once its checks pass, and have not.")
+        if self.clock() < s.get("retry_at", 0):
+            return
+        env = {"ACTION_ACTOR": "change-merge", "ACTION_TRIGGER": f"GLPI change {number} approved by {self.owner_name}",
+               "ACTION_COMMIT": head, "ACTION_URL": str(p.get("html_url") or "")}
+        action_id = self.action(env, "start", f"--action={PROMOTE}", f"--targets={name}")
+        try:
+            new = self.carry(number, s, p, repo, branch, head, name, fork)
+        except (HttpError, Unreachable) as error:
+            self.action(env, "end", action_id, f"--action={PROMOTE}", "failed", f"--detail={one_line(error)}")
+            if isinstance(error, Unreachable):
+                raise
+            s["tries"] = s.get("tries", 0) + 1
+            s["retry_at"] = self.clock() + min(EVERY * 2 ** s["tries"], RETRY_MAX)
+            self.tell(number, s, f"uncarried:{head}:{error.status}", f"Approved, but Forgejo would not let me carry pull request {name} over to {repo} "
+                      f"({one_line(error.body) or error.status}). I will keep trying, up to hourly, while this change stays approved.")
+            return
+        self.action(env, "end", action_id, f"--action={PROMOTE}", "succeeded", f"--detail=change {number}, {repo}#{new}")
+        s["promoted"] = {"repo": repo, "from": pr, "to": new, "branch": branch, "fork": fork, "head": head}
+        s.update(tries=0, retry_at=0)
+        self.count("promoted")
+        self.save()   # before anything else can fail: it is carried over once
+        log(f"change {number}: carried {name} over as {repo}#{new}, branch {branch} at {head}")
+        self.settle(number, s)
+
+    def carry(self, number, s, p, repo, branch, head, name, fork):
+        """The approved commit as a branch of the repository, and a pull request for it there: its
+        number. Each is looked for before it is made, so a run that stopped halfway is taken up."""
+        at = f"/repos/{repo}/branches/{urllib.parse.quote(branch, safe='')}"
+
+        def tip():
+            try:
+                return ((self.forgejo("GET", at) or {}).get("commit") or {}).get("id")
+            except HttpError as error:
+                if error.status != 404:
+                    raise
+            return None
+
+        if tip() is None:
+            self.forgejo("POST", f"/repos/{repo}/branches", {"new_branch_name": branch, "old_ref_name": head})
+        if tip() != head:
+            raise HttpError(409, f"branch {branch} is not at the commit that was approved")
+        found = next((q for q in self.forgejo("GET", f"/repos/{repo}/pulls?state=open&limit=50") or []
+                      if (q.get("head") or {}).get("ref") == branch and not self.fork(q)), None)
+        if not found:
+            body = "\n".join(line for line in str(p.get("body") or "").splitlines() if not STANDARD.match(line)).rstrip()
+            found = self.forgejo("POST", f"/repos/{repo}/pulls", {
+                "head": branch, "base": p["base"]["ref"], "title": str(p.get("title") or "untitled"),
+                "body": f"{body}\n\nCarried over from pull request #{p['number']} of {fork}, on {self.owner_name}'s approval of change {number}."})
+        new = int(found["number"])
+        same = patch_id(self.forgejo("GET", f"/repos/{repo}/pulls/{new}.diff", raw=True), head)
+        if s.get("plan") == f"{name}@{same}":
+            s["plan"] = f"{repo}#{new}@{same}"   # the same diff under its new number: the approval stands
+        return new
+
+    def settle(self, number, s):
+        """After the carrying over: the change lists the new pull request, the fork's is closed, and
+        the change and its tickets are told. Each once; what GLPI or Forgejo will not take now is
+        tried again on the next look, and nothing is merged until the change lists the new one."""
+        m = s["promoted"]
+        repo, old, new = m["repo"], f"{m['repo']}#{m['from']}", f"{m['repo']}#{m['to']}"
+        if not m.get("listed"):
+            p = self.forgejo("GET", f"/repos/{repo}/pulls/{m['to']}")
+            fields = self.described(repo, p, new, carried=f"Carried over from pull request {old} of {quiet(m['fork'], 80)} on {self.owner_name}'s "
+                                    f"approval: commit {m['head'][:10]}, the diff that was approved.")
+            self.glpi("PATCH", f"/Assistance/Change/{number}", {"name": fields["name"], "content": fields["content"]})
+            m["listed"] = True
+            self.save()
+        if not m.get("closed"):
+            link = self.cfg["change_url"].format(id=number)
+            try:
+                self.forgejo("POST", f"/repos/{repo}/issues/{m['from']}/comments",
+                             {"body": f"Carried over as #{m['to']} on {self.owner_name}'s approval of change {number}: {link}"})
+                self.forgejo("PATCH", f"/repos/{repo}/pulls/{m['from']}", {"state": "closed"})
+            except HttpError as error:
+                log(f"change {number}: could not close {old}: {one_line(error)}")
+                self.tell(number, s, f"unclosed:{m['from']}", f"I could not close pull request {old}, the fork's. Close it by hand: {new} has taken its place.")
+            m["closed"] = True
+        self.tell(number, s, f"carried:{m['to']}", f"On {self.owner_name}'s approval I have pushed commit {m['head'][:10]} to {repo} as branch {m['branch']} and opened "
+                  f"pull request {new} for it: {self.cfg['forgejo_url']}/{repo}/pulls/{m['to']} It is the diff that was approved, and it has taken the "
+                  f"place of {old}, which is closed. Its checks run on talos now, and I merge it once they have passed.")
+        self.note(s, "carried", f"Change {number} is approved: its pull request is now {new}, where the checks run. I write here when it is merged.")
+        m["settled"] = True
+
+    def drop(self, number, s, repo, pr, name, head):
+        """The checks failed on a pull request carried over from a fork: it is closed and its branch
+        deleted, and the change is cancelled on the next look, as for any pull request closed unmerged."""
+        m = s["promoted"]
+        self.tell(number, s, f"failed:{head}", f"The checks failed on commit {head[:10]} of pull request {name}, which I carried over from {quiet(m['fork'], 80)} "
+                  "on your approval. Nothing was merged. I am closing it and deleting its branch, and this change is cancelled; the failed run is on the pull request.")
+        self.note(s, "failed", f"Change {number}: the checks failed on pull request {name}, so nothing was merged and the change is cancelled.")
+        self.forgejo("PATCH", f"/repos/{repo}/pulls/{pr}", {"state": "closed"})
+        if str(m.get("branch", "")).startswith("agent/"):
+            try:
+                self.forgejo("DELETE", f"/repos/{repo}/branches/{urllib.parse.quote(m['branch'], safe='')}")
+            except HttpError as error:
+                log(f"change {number}: could not delete branch {m['branch']}: {one_line(error)}")
+        self.count("dropped")
 
     # ---- a merged change is followed until the action log shows it applied
 
@@ -980,6 +1160,9 @@ class Merger:
                  sum(1 for at in self.state["landing"].values() if at.get("state") == "person")),
                 ("unapplied", "gauge", "Merged changes whose merge was not shown applied, in review until a person ends them.",
                  sum(1 for at in self.state["landing"].values() if at.get("state") == "unapplied")),
+                ("promoted_total", "counter", "Pull requests from a fork carried over to the repository on an approved change.", counters.get("promoted", 0)),
+                ("dropped_total", "counter", "Pull requests carried over from a fork and closed because their checks failed.", counters.get("dropped", 0)),
+                ("promotes", "gauge", "1 when an approved pull request from a fork is carried over, 0 in shadow mode or with no fork named.", int(self.promotes)),
                 ("approved_waiting", "gauge", "Approved changes whose pull request is not merged yet.", len(waiting)),
                 ("oldest_approved_seconds", "gauge", "How long the oldest of those has been approved.", max(waiting, default=0)),
                 ("live", "gauge", "1 when it merges, 0 in shadow mode.", int(self.live)),
@@ -1003,6 +1186,7 @@ def load_config(env=os.environ):
     return {"glpi": glpi, "forgejo_url": env.get("FORGEJO_URL", "https://git.sogode.com").rstrip("/"),
             "forgejo_token": env["FORGEJO_TOKEN"], "repos": env.get("CHANGE_MERGE_REPOS", "peet/homelab").split(),
             "mode": env.get("CHANGE_MERGE_MODE", "live"),
+            "forks": env.get("CHANGE_MERGE_FORKS", "").split(), "promote": env.get("CHANGE_MERGE_PROMOTE", "shadow"),
             "change_url": "https://itsm.sogode.com/front/change.form.php?id={id}",
             "ticket_url": "https://itsm.sogode.com/front/ticket.form.php?id={id}",
             "loki_url": env.get("LOKI_URL", ""), "runner_host": env.get("RUNNER_HOST", "talos"),
@@ -1013,7 +1197,8 @@ def load_config(env=os.environ):
 
 def main():
     merger = Merger(load_config())
-    log(f"change-merge started, {'live' if merger.live else 'shadow'}, for {', '.join(sorted(merger.repos))}")
+    log(f"change-merge started, {'live' if merger.live else 'shadow'}, for {', '.join(sorted(merger.repos))}"
+        + (f"; pull requests from {', '.join(sorted(merger.forks))} are {'carried over on approval' if merger.promotes else 'not carried over (shadow)'}" if merger.forks else ""))
     while True:
         try:
             merger.run()

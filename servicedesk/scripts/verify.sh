@@ -76,6 +76,9 @@ without=$($R "sed -n 's/^change_merge_pulls_without_change //p' /var/lib/change-
   || bad "every open pull request has an open change" "${without:-no metric}; journalctl -u change-merge on lexie names them"
 mode=$($R "sed -n 's/^change_merge_live //p' /var/lib/change-merge-metrics/change-merge.prom")
 pass "change-merge is $([[ $mode == 1 ]] && echo live || echo in shadow mode)"
+promotes=$($R "sed -n 's/^change_merge_promotes //p' /var/lib/change-merge-metrics/change-merge.prom")
+[[ -n $promotes ]] && pass "an approved pull request from the responder's fork is $([[ $promotes == 1 ]] && echo 'carried over and checked' || echo 'not carried over (shadow)')" \
+  || bad "change-merge says whether it carries fork pull requests over" "no change_merge_promotes metric"
 
 echo "== endpoint"
 c=$(code "$URL/health" wrong); [[ $c == 401 ]] && pass "a wrong token is refused (401)" || bad "a wrong token is refused" "$c"

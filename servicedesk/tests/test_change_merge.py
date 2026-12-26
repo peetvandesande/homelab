@@ -25,6 +25,7 @@ cm = importlib.util.module_from_spec(spec)
 loader.exec_module(cm)
 
 REPO = "peet/homelab"
+FORK = "responder-bot/homelab"   # the one fork whose pull requests may be carried over
 OWNER = 7          # peet in GLPI
 DESK = 9           # the service-desk account
 
@@ -52,7 +53,7 @@ class Web:
                 self.send_header("Content-Length", str(len(data)))
                 self.end_headers()
                 self.wfile.write(data)
-            do_GET = do_POST = do_PATCH = do_PUT = handle_any
+            do_GET = do_POST = do_PATCH = do_PUT = do_DELETE = handle_any
 
             def log_message(self, *args):
                 pass
@@ -72,7 +73,7 @@ class Glpi(Web):
     def __init__(self):
         super().__init__()
         self.changes = {}
-        self.create_reply = self.ask_reply = None   # a (status, body) GLPI answers with instead
+        self.create_reply = self.ask_reply = self.edit_reply = None   # a (status, body) GLPI answers with instead
         self.sessions, self.classic_reply = 0, None   # classic sessions open now; a (status, body) to refuse an update with
         self.tickets, self.links, self.refuse_link = {}, [], False   # tickets by number; (change, ticket) pairs tied
 
@@ -176,7 +177,11 @@ class Glpi(Web):
         c = self.changes[int(found.group(1))]
         if not found.group(2):
             if method == "PATCH":
-                c["status"] = {"id": body["status"]}
+                if self.edit_reply and "content" in body:
+                    return self.edit_reply
+                c.update({k: v for k, v in body.items() if k != "status"})
+                if "status" in body:
+                    c["status"] = {"id": body["status"]}
             return 200, public(c)
         if found.group(2) == "Validation" and method == "POST":
             if self.ask_reply:
@@ -202,12 +207,13 @@ class Forgejo(Web):
         self.merge_reply, self.update_reply, self.edit_reply = (200, None), (200, None), None
         self.merged_as = None      # the commit a merge makes on main, when a rebase gave it another than the head
         self.later = set()         # commits whose history has every merge: a checkout as main is now
+        self.branches, self.branch_reply = {}, None   # branches made here by name; a (status, body) to refuse one with
 
-    def add(self, number=131, body="Change: https://itsm.example/front/change.form.php?id=4", head="h1", checks="success", **more):
+    def add(self, number=131, body="Change: https://itsm.example/front/change.form.php?id=4", head="h1", checks="success", head_ref="branch", **more):
         self.pulls[number] = dict({"number": number, "title": "glpi-agent: 1.22", "body": body, "state": "open", "merged": False,
                                    "draft": False, "html_url": f"https://git.example/{REPO}/pulls/{number}", "merge_base": self.main,
                                    "additions": 3, "deletions": 1, "changed_files": 2, "user": {"login": "homelab-bot"},
-                                   "head": {"ref": "branch", "sha": head, "repo": {"full_name": REPO}},
+                                   "head": {"ref": head_ref, "sha": head, "repo": {"full_name": REPO}},
                                    "base": {"ref": "main", "sha": self.main, "repo": {"default_branch": "main"}}}, **more)
         self.diffs[number] = diff()
         self.checks[head] = checks
@@ -221,9 +227,27 @@ class Forgejo(Web):
             self.diffs[number] = text
 
     def answer(self, method, path, body, query):
-        path = path.removeprefix("/api/v1")
+        path = urllib.parse.unquote(path.removeprefix("/api/v1"))
         if path == f"/repos/{REPO}/branches/main":
             return 200, {"commit": {"id": self.main}}
+        if path == f"/repos/{REPO}/branches" and method == "POST":
+            if self.branch_reply:
+                return self.branch_reply
+            self.branches[body["new_branch_name"]] = body["old_ref_name"]
+            return 201, {"name": body["new_branch_name"]}
+        if path.startswith(f"/repos/{REPO}/branches/"):
+            name = path.removeprefix(f"/repos/{REPO}/branches/")
+            if name not in self.branches:
+                return 404, {"message": "not found"}
+            return (204, None) if method == "DELETE" and self.branches.pop(name) else (200, {"commit": {"id": self.branches[name]}})
+        if path == f"/repos/{REPO}/pulls" and method == "POST":   # a pull request for a branch made here: the same commit, so the same diff
+            sha = self.branches[body["head"]]
+            source = next(n for n, p in self.pulls.items() if p["head"]["sha"] == sha)
+            number = max(self.pulls) + 1
+            self.add(number, body=body["body"], head=sha, checks=self.checks.get(sha, "pending"), title=body["title"],
+                     user={"login": "change-bot"}, head_ref=body["head"])
+            self.diffs[number] = self.diffs[source]
+            return 201, self.pulls[number]
         status = re.fullmatch(rf"/repos/{REPO}/commits/(\w+)/status", path)
         if status:
             return 200, {"state": self.checks.get(status.group(1), "pending")}
@@ -313,12 +337,14 @@ class Base(unittest.TestCase):
         os.chmod(self.log, stat.S_IRWXU)
 
     classic = False   # whether glpi.json names GLPI's classic API
+    forks, promote = (), "live"   # the forks whose pull requests are carried over on approval, and whether they are
 
     def merger(self, mode="live"):
         more = {"classic_url": self.g.url + "/v1", "classic_app_token": "app"} if self.classic else {}
         return cm.Merger({"glpi": dict({"url": self.g.url, "client_id": "c", "client_secret": "s", "username": "service-desk",
                                         "password": "p", "users": {"peet": OWNER}}, **more),
                           "forgejo_url": "https://git.example", "forgejo_token": "tok", "repos": [REPO], "mode": mode,
+                          "forks": list(self.forks), "promote": self.promote,
                           "change_url": "https://itsm.example/front/change.form.php?id={id}",
                           "loki_url": self.loki.url if self.loki else "",
                           "state": os.path.join(self.dir.name, "state.json"), "prom": os.path.join(self.dir.name, "m.prom"),
@@ -424,6 +450,21 @@ class Merging(Wired):
         self.f.add()
         self.run_once()
         self.assertEqual(self.merges(), [])
+
+    def test_a_push_between_the_approval_and_the_next_look_spends_the_approval(self):
+        self.g.add(content=self.listed)
+        self.f.add()
+        self.run_once()                           # it says what an approval covers
+        self.g.ask()
+        self.g.answer_all()
+        self.f.push(131, head="h2", text=diff(added="+something nobody approved"))
+        self.run_once()
+        self.assertEqual(self.merges(), [])
+        self.assertIn("The diff has changed since it was approved, so that approval no longer counts. Ask for approval again.", self.g.said())
+        self.g.ask()
+        self.g.answer_all()
+        self.run_once()
+        self.assertEqual(self.merges()[0][2]["head_commit_id"], "h2")
 
     def test_the_pull_request_must_name_the_change(self):
         self.approved_change(body="A fix.\n\nChange: https://itsm.example/front/change.form.php?id=41")
@@ -1027,6 +1068,12 @@ class Described(Wired):
         self.assertNotIn("change.form.php", change["checklistcontent"])
         self.assertEqual(len(self.g.to("PUT", "/v1/Change/41")), 1)
 
+    def test_the_attribution_under_the_last_heading_is_no_part_of_it(self):
+        self.f.add(body="## Checklist\n- Works\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code)\n")
+        self.run_once()
+        self.assertTrue(self.g.only()["checklistcontent"].startswith("<ul><li>Works</li></ul><p><b>Before the merge</b></p>"))
+        self.assertNotIn("Generated", self.g.only()["checklistcontent"])
+
     def test_a_description_edited_later_rewrites_the_plans_once(self):
         self.f.add(body="")
         self.run_once()
@@ -1036,6 +1083,228 @@ class Described(Wired):
             self.run_once()
         self.assertEqual(self.g.only()["impactcontent"], "<p>None to speak of.</p>")
         self.assertEqual(len(self.g.to("PUT", "/v1/Change/41")), 2)
+
+
+class Carrying(Wired):
+    """A pull request from a fork it knows is carried over to the repository on the owner's approval
+    of its diff, and only then do the checks run on it."""
+
+    forks = (FORK,)
+    link = "Change: https://itsm.example/front/change.form.php?id=41"
+
+    def fork_pull(self, body="The agent's change.\n\nTicket: 17\n", fork=FORK, **more):
+        self.g.ticket()
+        p = self.f.add(body=body, checks="pending", user={"login": "responder-bot"}, **more)
+        p["head"] = {"ref": "fix/Backup severity", "sha": "h1", "repo": {"full_name": fork}}
+        return p
+
+    def recorded_and_asked(self, **pull):
+        self.fork_pull(**pull)
+        self.run_once()
+        self.run_once()
+
+    def asked(self):
+        return self.g.to("POST", "/Assistance/Change/41/Timeline/Validation")
+
+    def branches(self):
+        return self.f.to("POST", f"/api/v1/repos/{REPO}/branches")
+
+    def merges(self, number=132):
+        return self.f.to("POST", f"/api/v1/repos/{REPO}/pulls/{number}/merge")
+
+    def test_its_change_asks_the_owner_in_its_own_words_and_nothing_is_pushed(self):
+        self.recorded_and_asked()
+        change = self.g.changes[41]
+        self.assertIn("It comes from responder-bot/homelab, a fork, where no checks have run", change["content"])
+        self.assertIn("I will push its commit to peet/homelab as a branch, where the checks run on talos for the first time", self.g.said(41))
+        self.assertIn("Read the diff before approving", self.g.said(41))
+        (ask,) = self.asked()
+        self.assertEqual((ask[2]["requested_approver_type"], ask[2]["requested_approver_id"]), ("User", OWNER))
+        self.assertIn("nothing has checked it yet", ask[2]["submission_comment"])
+        for _ in range(3):
+            self.run_once()
+        self.assertEqual((self.branches(), len(self.asked()), self.recorded()), ([], 1, ""))
+
+    def test_the_approval_carries_it_over_and_its_checks_then_decide(self):
+        self.recorded_and_asked()
+        self.g.answer_all(41)
+        self.run_once()
+        (made,) = self.branches()
+        self.assertEqual(made[2], {"new_branch_name": "agent/131-fix-backup-severity", "old_ref_name": "h1"})
+        new = self.f.pulls[132]
+        self.assertEqual((new["head"]["ref"], new["head"]["sha"], new["title"]), ("agent/131-fix-backup-severity", "h1", "glpi-agent: 1.22"))
+        self.assertIn(self.link, new["body"])
+        self.assertIn("Ticket: 17", new["body"])
+        self.assertIn("Carried over from pull request #131 of responder-bot/homelab, on peet's approval of change 41.", new["body"])
+        change = self.g.changes[41]
+        self.assertIn(f"Pull request: https://git.example/{REPO}/pulls/132</p>", change["content"])
+        self.assertNotIn("pulls/131<", change["content"])
+        self.assertEqual(change["name"], "glpi-agent: 1.22 (peet/homelab#132)")
+        self.assertIn("Carried over from pull request peet/homelab#131 of responder-bot/homelab on peet's approval: commit h1", change["content"])
+        self.assertEqual(self.f.pulls[131]["state"], "closed")
+        self.assertIn("start --action=promote:pull-request --targets=peet/homelab#131 trigger=GLPI change 41 approved by peet commit=h1", self.recorded())
+        self.assertIn("--action=promote:pull-request succeeded --detail=change 41, peet/homelab#132", self.recorded())
+        self.assertIn("opened pull request peet/homelab#132 for it", self.g.said(41))
+        self.assertIn("its pull request is now peet/homelab#132", self.g.heard())
+        self.assertEqual((self.metric("promoted_total"), self.metric("promotes")), (1, 1))
+        self.run_once()                           # the checks have not passed yet
+        self.assertEqual(self.merges(), [])
+        self.assertEqual(change["status"], {"id": 1})
+        self.f.checks["h1"] = "success"
+        self.run_once()
+        self.assertEqual(self.merges()[0][2]["head_commit_id"], "h1")
+        self.assertEqual(change["status"], {"id": 8})
+        self.assertEqual((len(self.branches()), len(self.asked()), self.merges(131)), (1, 1, []))
+
+    def test_an_approval_that_is_waiting_or_refused_pushes_nothing(self):
+        self.recorded_and_asked()
+        self.run_once()
+        self.g.answer_all(41, status=4)
+        self.run_once()
+        self.assertEqual((self.branches(), self.f.pulls[131]["state"], list(self.f.pulls)), ([], "open", [131]))
+
+    def test_a_push_to_the_fork_after_the_approval_spends_it(self):
+        self.recorded_and_asked()
+        self.g.answer_all(41)
+        self.f.push(131, head="h2", text=diff(added="+something else"), checks="pending")
+        self.run_once()
+        self.assertEqual(self.branches(), [])
+        self.assertIn("that approval no longer counts, and I am asking again", self.g.said(41))
+        self.run_once()
+        self.assertEqual((self.branches(), len(self.asked())), ([], 2))
+
+    def test_failed_checks_take_it_back_and_the_change_is_cancelled(self):
+        self.recorded_and_asked()
+        self.g.answer_all(41)
+        self.run_once()
+        self.f.checks["h1"] = "failure"
+        self.run_once()
+        self.assertEqual((self.f.pulls[132]["state"], self.f.branches, self.merges()), ("closed", {}, []))
+        self.assertIn("The checks failed on commit h1 of pull request peet/homelab#132, which I carried over from responder-bot/homelab", self.g.said(41))
+        self.assertEqual(self.metric("dropped_total"), 1)
+        self.run_once()
+        self.assertEqual(self.g.changes[41]["status"], {"id": 14})
+        self.assertIn("the checks failed on pull request peet/homelab#132, so nothing was merged", self.g.heard())
+        self.assertIn("Change 41 is cancelled", self.g.heard())
+
+    def test_a_diff_no_approval_carries_over(self):
+        cases = {"changes the workflows under .forgejo": diff().replace("a/x.yml b/x.yml", "a/.forgejo/workflows/checks.yml b/.forgejo/workflows/checks.yml"),
+                 "changes the workflows under .forgejo ": diff().replace("b/x.yml", "b/.forgejo/x.yml") + "rename from x.yml\nrename to .forgejo/x.yml\n",
+                 "too big to read or has binary files": diff() + "Binary files a/a.png and b/a.png differ\n"}
+        for reason, text in cases.items():
+            with self.subTest(reason=reason):
+                self.g.changes.clear(), self.f.pulls.clear(), self.m.state["changes"].clear(), self.m.state["pulls"].clear()
+                self.fork_pull()
+                self.f.diffs[131] = text
+                self.run_once()
+                number = max(self.g.changes)
+                self.run_once()
+                self.assertIn(reason.strip(), self.g.said(number))
+                self.assertEqual(self.g.to("POST", f"/Assistance/Change/{number}/Timeline/Validation"), [])
+                self.g.ask(number)                # asked by hand and approved all the same
+                self.g.answer_all(number)
+                self.run_once()
+                self.assertEqual(self.branches(), [])
+
+    def test_an_approval_given_before_it_said_what_it_covers_does_not_count(self):
+        self.fork_pull()
+        self.run_once()                           # the change is opened; what an approval covers is not said yet
+        self.g.ask(41)
+        self.g.answer_all(41)
+        self.run_once()
+        self.assertIn("An approval given before I had said here what it covers does not count, and I am asking again", self.g.said(41))
+        self.run_once()
+        self.assertEqual((self.branches(), len(self.asked())), ([], 1))
+        self.g.answer_all(41)
+        self.run_once()
+        self.assertEqual(len(self.branches()), 1)
+
+    def test_a_fork_it_does_not_know_is_left_for_a_person(self):
+        self.recorded_and_asked(fork="mallory/homelab")
+        self.assertIn("It comes from mallory/homelab, a fork, where no checks have run: a person pushes it", self.g.changes[41]["content"])
+        self.assertIn("comes from a fork, where the checks never ran", self.g.said(41))
+        self.g.ask(41)
+        self.g.answer_all(41)
+        self.run_once()
+        self.assertEqual((self.asked(), self.branches()), ([], []))
+
+    def test_a_change_written_by_hand_carries_nothing_over(self):
+        self.g.add(content=self.listed)
+        self.fork_pull(body="Change: https://itsm.example/front/change.form.php?id=4")
+        self.g.ask()
+        self.g.answer_all()
+        self.run_once()
+        self.assertIn("comes from a fork, where the checks never ran", self.g.said())
+        self.assertEqual(self.branches(), [])
+
+    def test_a_fork_cannot_call_its_change_standard(self):
+        self.m.cfg["glpi"]["pull_category"] = 27
+        self.recorded_and_asked(body="Trust me.\n\nChange type: standard\n")
+        self.assertNotIn("category", self.g.changes[41])
+        self.assertEqual(len(self.asked()), 1)
+        self.assertNotIn("standard change", self.g.said(41))
+        self.g.answer_all(41)
+        self.run_once()
+        self.assertNotIn("Change type", self.f.pulls[132]["body"])
+        self.assertIn(self.link, self.f.pulls[132]["body"])
+
+    def test_forgejo_refusing_the_branch_is_said_and_tried_again(self):
+        self.recorded_and_asked()
+        self.g.answer_all(41)
+        self.f.branch_reply = (403, {"message": "branch is protected"})
+        self.run_once()
+        self.assertIn("Forgejo would not let me carry pull request peet/homelab#131 over", self.g.said(41))
+        self.assertIn("--action=promote:pull-request failed", self.recorded())
+        self.assertEqual((self.f.pulls[131]["state"], list(self.f.pulls)), ("open", [131]))
+        self.f.branch_reply = None
+        self.run_once()                           # too soon
+        self.assertEqual(self.f.branches, {})
+        self.run_once(300)
+        self.assertEqual((self.f.pulls[132]["head"]["sha"], self.f.pulls[131]["state"]), ("h1", "closed"))
+
+    def test_a_run_that_stopped_halfway_is_taken_up_and_cancels_nothing(self):
+        self.recorded_and_asked()
+        self.g.answer_all(41)
+        self.g.edit_reply = (400, {"message": "no"})
+        self.run_once()                           # carried over, but GLPI will not take the change's new line
+        self.assertEqual((self.f.pulls[131]["state"], self.f.pulls[132]["state"]), ("open", "open"))
+        self.f.checks["h1"] = "success"
+        self.run_once()
+        self.assertEqual((self.merges(), self.g.changes[41]["status"]), ([], {"id": 1}))
+        self.m = self.merger()                    # a restart
+        self.g.edit_reply = None
+        self.run_once()
+        self.assertIn(f"pulls/132</p>", self.g.changes[41]["content"])
+        self.assertEqual(self.f.pulls[131]["state"], "closed")
+        self.run_once()
+        self.assertEqual((len(self.merges()), len(self.branches()), list(self.f.pulls)), (1, 1, [131, 132]))
+        self.assertEqual(self.recorded().count("start --action=promote:pull-request"), 1)
+
+    def test_nothing_is_pushed_unless_the_action_log_can_be_written(self):
+        self.recorded_and_asked()
+        self.g.answer_all(41)
+        self.action_log_works(False)
+        self.run_once()
+        self.assertEqual((self.branches(), list(self.f.pulls)), ([], [131]))
+
+
+class CarryingInShadow(Carrying):
+    promote = "shadow"
+
+    def test_its_change_asks_the_owner_in_its_own_words_and_nothing_is_pushed(self):
+        self.recorded_and_asked()
+        self.assertIn("a fork, where no checks have run: a person pushes it to peet/homelab", self.g.changes[41]["content"])
+        self.assertIn("Shadow mode: I would ask peet now", self.g.said(41))
+        self.assertEqual((self.asked(), self.metric("promotes")), ([], 0))
+        self.g.ask(41)                            # asked by hand, and approved
+        self.g.answer_all(41)
+        self.run_once()
+        self.assertIn("Shadow mode: approved. I would push commit h1 of pull request peet/homelab#131 to peet/homelab as branch agent/131-fix-backup-severity", self.g.said(41))
+        self.assertEqual((self.branches(), self.recorded(), self.f.pulls[131]["state"]), ([], "", "open"))
+
+
+for _name in [n for n in vars(Carrying) if n.startswith("test_") and n not in vars(CarryingInShadow)]:
+    setattr(CarryingInShadow, _name, None)   # the rest is what it does when live
 
 
 class Tickets(Wired):

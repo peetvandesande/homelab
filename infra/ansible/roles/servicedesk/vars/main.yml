@@ -33,3 +33,9 @@ servicedesk_change_merge_repos:
 # Where change-merge reads the action log, to follow a merged change until the merge is shown
 # applied. Empty, it follows nothing: a merged change is closed if standard and put in review if not.
 servicedesk_change_merge_loki: https://loki.home:3100
+# The forks whose pull requests change-merge carries over to the repository once the owner has approved
+# their diff: the approved commit is pushed as a branch, so the checks run on talos, and merged when
+# they pass. The responder's fork alone. `shadow` makes it say what it would carry over, and ask nobody.
+servicedesk_change_merge_forks:
+  - responder-bot/homelab
+servicedesk_change_merge_promote: shadow

@@ -37,6 +37,7 @@ Success means all four of these:
 | A missed backup does not wake anyone | A guest's backup to sally, OVH's of ruby and jennie, and the off-site copy each alert as a warning when a night is missed, and become a Medium ticket. A pool at risk on sally is still critical (decided 25 December 2026) – `grafana/CLAUDE.md`, "Alerting" |
 | A merged change is closed on evidence | `change-merge` follows a merge in the action log: applied by the runner with nothing left, the change is closed; left for a person, it is in review until the log shows their playbook run from a checkout that has the merge; failed or never seen, it stays in review and alerts. A pull request names the tickets it settles (`Ticket: 17`), and a ticket someone raised is solved once its changes are closed (decided 25 December 2026) – `servicedesk/CLAUDE.md`, "Closing on evidence" |
 | A change that waits for the owner | Is approved in GLPI: the change lists the pull request, the pull request names the change, and the owner's approval merges it, through `change-merge` on lexie (decided 24 December 2026) – `servicedesk/CLAUDE.md`, "Merging on approval" |
+| A pull request written by AI is approved, then checked | One from responder-bot's fork has never been run by CI. The owner approves its diff on its change in GLPI; only then does `change-merge` push that commit to origin, where talos checks it, and merge it once it passes (decided 25 December 2026; in shadow) – `servicedesk/CLAUDE.md`, "Carried over on approval" |
 | Git home | Forgejo primary, mirrored to GitHub, with a separate deploy runner acting only on `main` |
 | Restarts | Staggered service restarts by runbook, DNS hosts one at a time |
 | Reboots | lenora, ruby and jennie may reboot unattended only for security updates, after a successful backup, before 06:00, with the reason recorded and service restoration verified afterwards (decided 10 November 2026) |
@@ -74,6 +75,9 @@ That person need not open Forgejo. A change in GLPI that lists the pull request,
 request that names the change, is merged by `change-merge` on lexie as soon as the owner
 approves the change there and the checks have passed – `servicedesk/CLAUDE.md`, "Merging on
 approval". The owner's approval in GLPI is the person; the protection of `main` is unchanged.
+A pull request from the responder's fork, which no check has run on, is pushed to origin by
+`change-merge` on that same approval and merged once its checks pass ("Carried over on approval"
+there; in shadow until it is switched on).
 
 Every pull request has a change in GLPI: `change-merge` opens one within a minute and writes its
 address into the pull request's description. A change that need not wait for a person is a standard

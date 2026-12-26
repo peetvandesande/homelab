@@ -162,8 +162,11 @@ the owner has approved it. `servicedesk/CLAUDE.md`, "Carrying a request out".
    peet's repositories only, so a branch on the fork runs nowhere. Read the
    diff first; to check it, push it to origin
    (`git fetch <fork> <branch> && git push origin FETCH_HEAD:refs/heads/<branch>`),
-   which is what runs it on talos. Until task 22's required review exists,
-   merging stays by hand. Claude reads the repo from a shallow copy of the
+   which is what runs it on talos. `change-merge` can make that push on the
+   owner's approval of the pull request's change in GLPI, and then merge it once
+   it passes (`servicedesk/CLAUDE.md`, "Carried over on approval"); that ships
+   in shadow, and until it is live the push stays a person's. Until task 22's
+   required review exists, merging stays by hand. Claude reads the repo from a shallow copy of the
    public GitHub mirror in `/var/lib/responder/repo`, refreshed before each run.
 
 10. **Claude runs on an API key, and the shell is `lab`, so the key cannot
