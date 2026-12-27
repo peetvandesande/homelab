@@ -8,6 +8,9 @@ and the spool. `root/` mirrors lexie's filesystem, `infra/ansible/roles/serviced
 installs it from `ci.yml` (a person runs `ci.yml --limit lexie`), `scripts/verify.sh`
 checks it live, and `tests/` run in CI.
 
+What line 1 sends to the supplier of its model, and on what terms, is in `infra/README.md`,
+"Data and the model".
+
 ## What it serves
 
 TLS off the lab certificate and `Authorization: Bearer <DESK_TOKEN>` for both:

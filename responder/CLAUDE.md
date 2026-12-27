@@ -7,6 +7,9 @@ as its own `responder` user. It is second line support: the service desk
 called until December 2026 and which pushes to the phone instead, still works but
 nothing uses it.
 
+What a run sends to the supplier of the model, and on what terms, is in `infra/README.md`,
+"Data and the model". A change to what a run can read changes that table too.
+
 `root/` mirrors lexie's filesystem. `infra/ansible/ci.yml` pushes it,
 `fleet.yml`'s `responder_target` role creates the matching unprivileged account on every
 fleet host, and `scripts/verify.sh` checks it. `homelab-private/responder/secrets.env` holds

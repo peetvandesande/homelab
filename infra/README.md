@@ -45,6 +45,7 @@ Success means all four of these:
 | A container is rebooted on the owner's approval | `reboot-guest` is an engine rule that waits for an approval, as `restart-core-unit` does: line 2 proposes it, the change asks the owner, and the engine reboots the guest once and proves it came back, with its alerts paused meanwhile. The eleven containers the runner reaches; never lexie, the VMs, the CA, the hypervisor or the hosts outside (decided 25 December 2026) – `runbooks/CLAUDE.md`, "Rules that wait for an approval" |
 | A runbook that acts is a standard change | The owner approved the engine's list beforehand, so the service desk records each run that acted as a change in GLPI once it has run: tied to its ticket, closed if it worked, in review with the owner if it failed (decided 25 December 2026) – `servicedesk/CLAUDE.md`, "Runbooks under changes" |
 | A runbook that should not run unasked waits for an approval | A rule in `approval` mode is matched by no alert. It runs only under a change in GLPI that begins with exactly that run and that the owner approved within a day, once; the engine reads that in GLPI itself and takes nobody's word for it (decided 25 December 2026). First rule: `restart-core-unit` – `runbooks/CLAUDE.md`, "Rules that wait for an approval" |
+| Data sent to a model | One supplier, under its commercial terms. What each caller sends, what does not leave and the choices made on purpose are written down as the lab's data contract, and a new caller adds its row in the same change (decided 27 December 2026) – "Data and the model" below |
 | Git home | Forgejo primary, mirrored to GitHub, with a separate deploy runner acting only on `main` |
 | Restarts | Staggered service restarts by runbook, DNS hosts one at a time |
 | Reboots | lenora, ruby and jennie may reboot unattended only for security updates, after a successful backup, before 06:00, with the reason recorded and service restoration verified afterwards (decided 10 November 2026) |
@@ -219,6 +220,58 @@ an action that died halfway. If the entry cannot be written, the action does not
 
 The `homelab-actions` dashboard shows it, Loki keeps it for a year, and
 `infra/scripts/verify-action-log.sh`, run on `talos`, proves the path end to end.
+
+## Data and the model
+
+The lab sends data to one supplier of language models, Anthropic, over its API. This is the
+lab's data contract: where the six questions about data that leaves stand, what each caller
+sends, and the choices made on purpose. The supplier's terms are as read on 27 December 2026.
+A line marked **TBC** is for the owner to settle, and stays marked until it is.
+
+| Question | Where it stands |
+|---|---|
+| Who owns the data and what is derived from it | The customer keeps its rights to what it sends and owns what comes back, and the supplier may not train models on either (Commercial Terms, section B). What the lab learns stays in the lab's own records: GLPI, this repository and the reports on lexie. |
+| Where it lives and how it is used | In the lab: GLPI, Loki, Prometheus and this repository. At the supplier: what is sent and what comes back is deleted within 30 days by default, and what its usage policy flags is kept for up to two years. The pages read name no region where it is processed: **TBC**. |
+| The parties, and who is not one | The owner, as the customer of the Console workspaces whose keys the lab uses. Anthropic: Anthropic Ireland, Limited for a customer in the EEA, Switzerland or the UK, and Anthropic, PBC otherwise – which of the two, **TBC**. Its sub-processors, listed at `anthropic.com/subprocessors`. Not a party: whoever mails the helpdesk, and whoever a log line names. |
+| The terms it rests on | Anthropic's Commercial Terms of Service (effective 17 June 2025) and its Data Processing Addendum (effective 24 February 2025), which makes the customer the controller and Anthropic the processor. They came with the Console account; the lab has negotiated none of its own. |
+| Which takes precedence | The addendum over the Commercial Terms where they conflict, and the standard contractual clauses over both. Nothing of the lab's overrides them: this section records what the lab does within them. |
+| What happens at the end | Either side may end it. Within 30 days the supplier returns customer data on request and deletes its copies, apart from what the law makes it keep. Nothing the lab needs is held only there, so closing a workspace loses no record. |
+
+### What each caller sends
+
+| Caller | Model | What goes to the supplier |
+|---|---|---|
+| The service desk's line 1 (`servicedesk/`) | `claude-haiku-5-5`, the Messages API directly, no tools | The alert or the ticket's text, the runbooks allowed on that host, up to five past solutions of the same title and the last 30 journal lines from Loki |
+| The responder: line 2, the planning agent and the implementing agent (`responder/`) | `claude-sonnet-5-5` through `claude -p --bare` | The ticket's text and line 1's notes, what GLPI holds for the numbers the owner names, and whatever the run reads through `lab`: command output from fleet hosts, Prometheus and Loki queries, DNS answers, and this repository with its history |
+| The weekly report (`estate-report/`) | `claude-haiku-5-5` through `claude -p --bare` | A summary of the week's figures and the issues the checks flagged |
+| Claude Code, in a session with the owner | The owner's own plan | Whatever the session reads: this repository, hosts, GLPI. Under commercial terms (an API key, Team or Enterprise) nothing is trained on and it is kept 30 days; on a consumer plan the account's own setting decides, 30 days with training off and five years with it on. Which plan, and that setting: **TBC** |
+
+Each of the lab's own callers has a key of a Console workspace with a spend cap, so a stolen key
+spends that and no more.
+
+### What does not leave
+
+- **Secrets.** This repository holds none, and the checks scan its whole history. The responder's key and
+  every `RESPONDER_*` variable are dropped before `lab` starts a child, and `lab ssh` refuses lexie,
+  where the key is.
+- **What the `responder` account cannot read.** On a fleet host a run is that unprivileged account,
+  so it sends what that account may read there and nothing else. That is a limit, not a filter:
+  nothing removes a name or an address from what it does read.
+
+### Choices made on purpose
+
+1. **Mail from outside senders reaches the model.** A ticket from the helpdesk mailbox is read by
+   line 1 like any other, fenced as data, so the sender's address and words go to the supplier. The
+   same holds for a log line that names a correspondent, such as ruby's mail log in Loki, when a run
+   queries it. Accepted while the helpdesk has few outside senders (27 December 2026); it is to be
+   looked at again before customers are pointed at it.
+2. **The supplier's API directly, and not a model rented inside a cloud the lab already uses.** What ties
+   the lab to this supplier is the two programs that call it: the Messages API
+   in `service-desk` and the `claude` command line in the responder and the weekly report. The
+   prompts, the records and everything learned are plain text in the lab's own systems, so another
+   supplier means changing those callers and nothing else (27 December 2026).
+
+A new caller, a new supplier or a new kind of data gets its row here in the change that adds it.
 
 ## Kept out of the automation
 
