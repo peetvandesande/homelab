@@ -7,7 +7,7 @@
     "servicedesk"
   ],
   "schemaVersion": 39,
-  "version": 3,
+  "version": 4,
   "editable": false,
   "refresh": "1m",
   "time": {
@@ -1654,6 +1654,42 @@
           "expr": "sum(increase(change_merge_unapplied_total[$__range]))",
           "legendFormat": "not shown applied",
           "refId": "G",
+          "instant": true,
+          "range": false
+        },
+        {
+          "datasource": {
+            "type": "datasource",
+            "uid": "${prom}"
+          },
+          "editorMode": "code",
+          "expr": "sum(increase(change_merge_pre_authorised_total[$__range]))",
+          "legendFormat": "went ahead as a kind approved beforehand",
+          "refId": "H",
+          "instant": true,
+          "range": false
+        },
+        {
+          "datasource": {
+            "type": "datasource",
+            "uid": "${prom}"
+          },
+          "editorMode": "code",
+          "expr": "sum(increase(change_merge_sandbox_dropped_total[$__range]))",
+          "legendFormat": "closed: checks failed before anyone was asked",
+          "refId": "I",
+          "instant": true,
+          "range": false
+        },
+        {
+          "datasource": {
+            "type": "datasource",
+            "uid": "${prom}"
+          },
+          "editorMode": "code",
+          "expr": "sum(increase(change_merge_standard_barred_total[$__range]))",
+          "legendFormat": "called standard, and were not",
+          "refId": "J",
           "instant": true,
           "range": false
         }

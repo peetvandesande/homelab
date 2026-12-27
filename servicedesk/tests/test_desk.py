@@ -1740,7 +1740,7 @@ class Implementing(Base):
         self.assertIn("The agent has written the change this ticket asks for, and its pull request is being opened.", notes)
         self.assertIn("The backup alerts are now warnings.", notes)
         self.assertIn("It changes 1 file(s), +1 -1.", notes)
-        self.assertIn("Nothing is merged or applied until you approve that change", notes)
+        self.assertIn("nothing is merged or applied until you approve that change, unless it is a kind of change you approved beforehand", notes)
         self.assertIn("This run cost $0.90.", notes)
         self.assertEqual(self.g.changes, {})                       # the pull request's change is change-merge's to open
         self.assertEqual((self.w.stage(), self.g.users(number), self.g.groups(number)), ("l3", [7], [3]))

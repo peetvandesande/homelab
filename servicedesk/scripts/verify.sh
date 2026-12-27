@@ -82,6 +82,11 @@ pass "change-merge is $([[ $mode == 1 ]] && echo live || echo in shadow mode)"
 promotes=$($R "sed -n 's/^change_merge_promotes //p' /var/lib/change-merge-metrics/change-merge.prom")
 [[ -n $promotes ]] && pass "an approved pull request from the responder's fork is $([[ $promotes == 1 ]] && echo 'carried over and checked' || echo 'not carried over (shadow)')" \
   || bad "change-merge says whether it carries fork pull requests over" "no change_merge_promotes metric"
+kinds=$($R "sed -n 's/^change_merge_catalogue_agent_kinds //p' /var/lib/change-merge-metrics/change-merge.prom")
+case $kinds in
+  ''|-1) bad "change-merge reads the catalogue of standard changes on main" "${kinds:-no metric}: servicedesk/standard-changes.toml" ;;
+  *) pass "the catalogue of standard changes is read from main: $kinds kind(s) the agent may carry" ;;
+esac
 boxed=$($R "sed -n 's/^change_merge_sandbox //p' /var/lib/change-merge-metrics/change-merge.prom")
 case $boxed in
   2) pass "a commit from the agent's fork is checked in the sandbox before you are asked" ;;

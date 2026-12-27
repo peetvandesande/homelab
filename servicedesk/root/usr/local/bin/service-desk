@@ -99,8 +99,11 @@ NO_PULL_REQUEST = ("The agent's change was handed on for a pull request a quarte
                    "the phone was told. Nothing waits for your approval. Once that is put right, assign this ticket to the "
                    "agent again.")
 SHOWN_DIFF = 20000        # of a change shown on the ticket in shadow mode
+# A change goes ahead on the owner's approval, or with nobody asked where it is of a kind in the catalogue
+# of standard changes (change-merge decides that, and says so on the ticket).
+UNTIL_APPROVED = "nothing is merged or applied until you have approved it, unless it is a kind of change you approved beforehand."
 AGENT_HAS_IT = ("Line 1 reads this as a request, so the agent has it. It writes the change the request asks for; "
-                "nothing is merged or applied until you have approved it.")
+                + UNTIL_APPROVED)
 AGENT_AGAIN = "The questions have an answer, so the agent has taken this ticket up again."
 AGENT_CANNOT = "The agent could not carry this out as a change to the repository."
 AGENT_TO_LINE2 = ("So line 2 looks at it next: it investigates, and where a runbook would do what is asked it proposes "
@@ -108,7 +111,7 @@ AGENT_TO_LINE2 = ("So line 2 looks at it next: it investigates, and where a runb
 # What the ticket's history says of a run where the agent carries requests out, where it differs from a plan's.
 AGENT_OUTCOMES = {"cannot": "could not make it a change to the repository.", "line2": "could not make it a change to the repository."}
 AGENT_PICKED_UP = ("The agent has picked this ticket up. It writes the change the ticket asks for; "
-                   "nothing is merged or applied until you have approved it.")
+                   + UNTIL_APPROVED)
 EVENT_TRIES = 3           # an alert the desk cannot file is pushed to the phone on the third failure
 CREATE_TRIES = 3          # GLPI refusing to make a ticket this often is pushed once, then retried hourly
 CREATE_RETRY = 3600
@@ -2510,8 +2513,9 @@ class Desk:
         if self.implement == "live" and answer.get("proposed") is True:
             self.handed_on(t)
             return self.plan_back(t, row, "change", "The agent has written the change this ticket asks for, and its pull request is being opened.\n\n"
-                                  f"{wrote}\n\nThe pull request gets a change in GLPI, which is named here as soon as it exists. Nothing is "
-                                  "merged or applied until you approve that change, and this ticket is solved when it is closed.", cost)
+                                  f"{wrote}\n\nThe pull request gets a change in GLPI, which is named here as soon as it exists. Its checks run "
+                                  "first, in a sandbox. Then nothing is merged or applied until you approve that change, unless it is a kind of "
+                                  "change you approved beforehand, and this ticket is solved when the change is closed.", cost)
         if self.implement == "live":
             return self.plan_back(t, row, "unproposed", "The agent wrote the change this ticket asks for, but it could not be handed on for a "
                                   f"pull request; the responder's journal on lexie says why.\n\n{wrote}\n\nAssign the ticket to the agent to try again.", cost)

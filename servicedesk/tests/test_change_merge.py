@@ -210,6 +210,10 @@ class Forgejo(Web):
         self.branches, self.branch_reply = {}, None   # branches made here by name; a (status, body) to refuse one with
         self.comment_reply = None                      # a (status, body) to refuse a comment with
         self.sandbox, self.dispatch_reply = {}, None   # what the sandbox left on a commit; a (status, body) to refuse a dispatch with
+        # The catalogue of standard changes as main has it (None: it is not there), and what each pull request changes.
+        self.catalogue = 'never = ["servicedesk/standard-changes.toml", "outside/**", "**/ruby/**", "runbooks/**"]\n' \
+                         '[[kind]]\nname = "dashboard"\npaths = ["grafana/dashboards/*.json"]\nmax_files = 1\nmax_lines = 10\nagent = true\n'
+        self.files, self.files_reply = {}, None
 
     def add(self, number=131, body="Change: https://itsm.example/front/change.form.php?id=4", head="h1", checks="success", head_ref="branch", **more):
         self.pulls[number] = dict({"number": number, "title": "glpi-agent: 1.22", "body": body, "state": "open", "merged": False,
@@ -250,6 +254,13 @@ class Forgejo(Web):
                      user={"login": "change-bot"}, head_ref=body["head"])
             self.diffs[number] = self.diffs[source]
             return 201, self.pulls[number]
+        if path == f"/repos/{REPO}/contents/servicedesk/standard-changes.toml":
+            if self.catalogue is None:
+                return 404, {"message": "not found"}
+            return 200, {"content": base64.b64encode(self.catalogue.encode()).decode(), "encoding": "base64"}
+        changed = re.fullmatch(rf"/repos/{REPO}/pulls/(\d+)/files", path)
+        if changed:
+            return self.files_reply or (200, self.files.get(int(changed.group(1)), [{"filename": "glpi-agent/version", "status": "changed", "additions": 3, "deletions": 1}]))
         if path == f"/repos/{REPO}/actions/workflows/sandbox.yml/dispatches" and method == "POST":
             return self.dispatch_reply or (204, None)
         status = re.fullmatch(rf"/repos/{REPO}/commits/(\w+)/status", path)
@@ -529,7 +540,8 @@ class Merging(Wired):
             self.run_once()
             self.assertEqual(self.g.changes[4]["followups"], [])
         # Forgejo is asked for its pull requests and nothing more: none is read, and nothing is written
-        self.assertEqual({(c[0], c[1]) for c in self.f.calls}, {("GET", f"/api/v1/repos/{REPO}/pulls")})
+        self.assertEqual({(c[0], c[1]) for c in self.f.calls},     # the pull requests, and the catalogue, which is read every pass
+                         {("GET", f"/api/v1/repos/{REPO}/pulls"), ("GET", f"/api/v1/repos/{REPO}/contents/servicedesk/standard-changes.toml")})
         self.assertEqual(list(self.g.changes), [4])
 
     def test_a_link_glpis_editor_made_is_read(self):
@@ -1517,6 +1529,222 @@ class SandboxedInShadow(Sandboxed):
 
     def test_the_sandbox_status_is_not_one_of_the_checks_that_merge_it(self):
         pass   # the failing case above covers it: a failed sandbox status did not stop the merge
+
+
+
+class Catalogue(Wired):
+    """What a pull request says of itself is checked against the catalogue of standard changes on main."""
+
+    barred = [{"filename": "runbooks/rules.toml", "status": "changed", "additions": 1, "deletions": 0}]
+
+    def asked(self):
+        return self.g.to("POST", "/Assistance/Change/41/Timeline/Validation")
+
+    def claimed(self, files=None):
+        self.f.add(body="A small thing.\n\nChange type: standard\n")
+        if files is not None:
+            self.f.files[131] = files
+        self.run_once()
+        self.run_once()
+
+    def test_a_claim_that_touches_nothing_barred_holds(self):
+        self.claimed()
+        self.assertEqual(self.asked(), [])
+        self.assertIn("A standard change: the owner approved this kind beforehand", self.g.changes[41]["content"])
+        self.assertEqual(self.metric("standard_barred_total"), 0)
+
+    def test_a_claim_that_touches_what_never_is_one_does_not_hold(self):
+        self.claimed(self.barred)
+        self.assertEqual(len(self.asked()), 1)
+        self.assertIn("A normal change: it waits for peet's approval here", self.g.changes[41]["content"])
+        self.assertIn("says it is a standard change, but it changes runbooks/rules.toml, which no standard change does "
+                      "(servicedesk/standard-changes.toml on main). So it is a normal change, and I am asking peet.", self.g.said(41))
+        self.assertEqual(self.metric("standard_barred_total"), 1)
+        self.run_once()
+        self.assertEqual((len(self.asked()), self.metric("standard_barred_total")), (1, 1))     # said and counted once
+
+    def test_a_file_moved_out_of_a_barred_place_is_barred_by_where_it_was(self):
+        self.claimed([{"filename": "notes/unbound.conf", "previous_filename": "dns/ruby/unbound.conf", "status": "renamed", "additions": 0, "deletions": 0}])
+        self.assertEqual(len(self.asked()), 1)
+        self.assertIn("it changes dns/ruby/unbound.conf", self.g.said(41))
+
+    def test_with_no_catalogue_to_read_nothing_is_a_standard_change(self):
+        self.f.catalogue = None
+        self.claimed()
+        self.assertEqual(len(self.asked()), 1)
+        self.assertIn("servicedesk/standard-changes.toml on main could not be read, which no standard change does", self.g.said(41))
+
+    def test_a_catalogue_that_is_not_toml_is_no_catalogue(self):
+        self.f.catalogue = "never = [unclosed"
+        self.claimed()
+        self.assertEqual(len(self.asked()), 1)
+
+    def test_files_that_cannot_be_read_bar_it(self):
+        self.f.files_reply = (500, {"message": "no"})
+        self.f.add(body="Change type: standard")
+        self.assertFalse(self.run_once())                      # Forgejo is away: nothing is decided on a guess
+        self.f.files_reply = (404, {"message": "gone"})
+        self.run_once()
+        self.run_once()
+        self.assertIn("its files could not be read (HTTP 404)", self.g.said(41))
+
+    def test_a_pull_request_whose_files_come_back_empty_is_not_taken_on_trust(self):
+        self.claimed([])
+        self.assertEqual(len(self.asked()), 1)
+        self.assertIn("its files could not be listed", self.g.said(41))
+
+    def test_the_catalogue_is_main_s_and_a_change_to_it_holds_from_the_next_look(self):
+        self.claimed(self.barred)
+        self.assertEqual(len(self.asked()), 1)
+        self.f.catalogue = 'never = ["outside/**"]\n'
+        self.f.add(132, body="Change type: standard")
+        self.f.files[132] = self.barred
+        self.run_once()
+        self.run_once()
+        self.assertIn("A standard change: the owner approved this kind beforehand", self.g.changes[42]["content"])
+
+    def test_a_barred_one_its_author_merged_anyway_is_left_in_review_and_says_so(self):
+        self.claimed(self.barred)
+        self.f.pulls[131].update(merged=True, state="closed", merged_by={"login": "homelab-bot"})
+        self.run_once()
+        self.assertIn("was merged in Forgejo by homelab-bot, not on an approval here, although it changes runbooks/rules.toml, which no standard change does",
+                      self.g.said(41))
+        self.assertEqual(self.g.changes[41]["status"], {"id": 8})
+
+    def test_patterns(self):
+        for pattern, path, hit in (("**/ruby/**", "forgejo/ruby/nginx.conf", True), ("**/ruby/**", "ruby/x", True), ("**/ruby/**", "rubyish/x", False),
+                                   ("apt/**", "apt/CLAUDE.md", True), ("apt/**", "apt", False), ("a/*.json", "a/b.json", True),
+                                   ("a/*.json", "a/b/c.json", False), ("a/?.json", "a/b.json", True), ("a/?.json", "a/bc.json", False),
+                                   (".forgejo/**", ".forgejo/workflows/checks.yml", True), ("a.b", "aXb", False)):
+            self.assertEqual(cm.covered([pattern], path), hit, (pattern, path))
+
+    def test_a_kind_that_is_not_well_formed_is_left_out_and_one_that_is_not_data_is_not_the_agents(self):
+        got = cm.read_catalogue('never = ["x/**", 7, ""]\n[[kind]]\nname = "ok"\npaths = ["d/*.json"]\nmax_files = 1\nmax_lines = 5\nagent = true\n'
+                                '[[kind]]\nname = "code"\npaths = ["d/*.py"]\nmax_files = 1\nmax_lines = 5\nagent = true\n'
+                                '[[kind]]\nname = "Bad Name"\npaths = ["d/*.json"]\nmax_files = 1\nmax_lines = 5\n'
+                                '[[kind]]\nname = "nolimit"\npaths = ["d/*.json"]\nmax_files = true\nmax_lines = 0\n'
+                                '[[kind]]\nname = "saysyes"\npaths = ["d/*.json"]\nmax_files = 1\nmax_lines = 5\nagent = "yes"\n')
+        self.assertEqual(got["never"], ["x/**"])
+        self.assertEqual([(k["name"], k["agent"]) for k in got["kinds"]], [("ok", True), ("code", False), ("saysyes", False)])
+        with self.assertRaises(ValueError):
+            cm.read_catalogue("never = [")
+
+    def test_the_catalogue_in_the_repository_is_what_it_says(self):
+        with open(os.path.join(os.path.dirname(__file__), "..", "standard-changes.toml")) as f:
+            got = cm.read_catalogue(f.read())
+        self.assertTrue(cm.covered(got["never"], "servicedesk/standard-changes.toml"))       # changing the rules is never standard
+        for path in (".forgejo/workflows/checks.yml", "infra/scripts/apply.sh", "forgejo/ruby/git.conf", "outside/x", "router/CLAUDE.md",
+                     "runbooks/root/etc/runbook-engine/rules.toml", "servicedesk/root/usr/local/bin/change-merge", "apt/x", ".claude/settings.json"):
+            self.assertTrue(cm.covered(got["never"], path), path)
+        for path in ("grafana/root/var/lib/grafana/dashboards/fleet.json", "glpi/services.json", "infra/README.md", "servicedesk/CLAUDE.md"):
+            self.assertFalse(cm.covered(got["never"], path), path)
+        mine = [k for k in got["kinds"] if k["agent"]]
+        self.assertEqual([k["name"] for k in mine], ["dashboard"])
+        for kind in got["kinds"]:
+            self.assertFalse(any(cm.covered(got["never"], x) for x in kind["paths"]), kind["name"])
+
+
+class Kinds(Wired):
+    """A change of the agent's that is of a kind in the catalogue goes ahead with nobody asked."""
+
+    forks, sandbox = (FORK,), "live"
+    fork_pull, asked, branches, merges = Carrying.fork_pull, Carrying.asked, Carrying.branches, Carrying.merges
+    dashboard = [{"filename": "grafana/dashboards/fleet.json", "status": "changed", "additions": 1, "deletions": 1}]
+
+    def written(self, files=None, owners=True, **pull):
+        """The agent's pull request, checked in the sandbox and passed."""
+        self.fork_pull(**pull)
+        if owners:
+            self.g.tickets[17]["team"] = [{"type": "User", "id": OWNER, "role": "requester"}]
+        self.f.files[131] = self.dashboard if files is None else files
+        self.run_once()
+        self.run_once()
+        self.f.sandbox["h1"] = {"status": "success", "description": "every check passed", "target_url": f"https://git.example/{REPO}/actions/runs/7"}
+        self.run_once()
+
+    def test_a_dashboard_change_for_the_owners_own_ticket_is_carried_over_and_merged_unasked(self):
+        self.written()
+        self.assertEqual(self.asked(), [])
+        (made,) = self.branches()
+        self.assertEqual(made[2]["old_ref_name"], "h1")
+        said = self.g.said(41)
+        self.assertIn("A standard change of the kind “dashboard”, which peet approved beforehand (servicedesk/standard-changes.toml on main): it changes "
+                      "1 file(s) and 2 line(s), all of that kind, its checks passed in the sandbox, and its ticket is peet's own. So nobody is asked", said)
+        self.assertIn("As a standard change of the kind “dashboard” I have pushed commit h1", said)
+        self.assertIn("needs no approval: it is a standard change of the kind “dashboard”, which you approved beforehand", self.g.heard())
+        self.assertIn("start --action=promote:pull-request --targets=peet/homelab#131 trigger=GLPI change 41, a standard change of the kind dashboard commit=h1", self.recorded())
+        new = self.f.pulls[132]
+        self.assertIn("Carried over from pull request #131 of responder-bot/homelab, as a standard change of the kind “dashboard”, under change 41.", new["body"])
+        change = self.g.changes[41]
+        self.assertIn("A standard change of the kind “dashboard”: the owner approved this kind beforehand, so no approval is asked.", change["content"])
+        self.assertNotIn("waits for peet's approval", change["content"])
+        self.run_once()
+        self.assertEqual(self.merges(), [])                    # its checks on talos have not passed yet
+        self.f.checks["h1"] = "success"
+        self.run_once()
+        self.assertEqual(self.merges()[0][2]["head_commit_id"], "h1")
+        self.assertIn("trigger=GLPI change 41, a standard change of the kind dashboard", self.recorded().split("merge:pull-request")[1])
+        self.assertIn("Merged pull request peet/homelab#132 at commit h1, as a standard change of the kind “dashboard”.", self.g.said(41))
+        self.assertEqual((change["status"], self.asked(), self.metric("pre_authorised_total")), ({"id": 6}, [], 1))
+
+    def not_a_kind(self, why, **how):
+        self.written(**how)
+        (ask,) = self.asked()
+        self.assertIn(f"Not a standard change: {why}. So peet is asked.", self.g.said(41))
+        self.assertIn("its checks have passed in a sandbox", ask[2]["submission_comment"])
+        self.assertEqual((self.branches(), self.metric("pre_authorised_total")), ([], 0))
+
+    def test_a_ticket_someone_else_raised_is_asked_about(self):
+        self.not_a_kind("ticket 17 was not raised by peet", owners=False)
+
+    def test_more_lines_than_the_kind_allows_is_asked_about(self):
+        self.not_a_kind("it is of no kind the catalogue lets the agent carry",
+                        files=[{"filename": "grafana/dashboards/fleet.json", "status": "changed", "additions": 9, "deletions": 2}])
+
+    def test_a_file_outside_the_kind_is_asked_about(self):
+        self.not_a_kind("it is of no kind the catalogue lets the agent carry",
+                        files=self.dashboard + [{"filename": "grafana/alerts.json", "status": "changed", "additions": 1, "deletions": 0}])
+
+    def test_a_new_file_is_asked_about(self):
+        self.not_a_kind("it adds, removes or renames a file",
+                        files=[{"filename": "grafana/dashboards/new.json", "status": "added", "additions": 5, "deletions": 0}])
+
+    def test_what_is_never_standard_is_asked_about_even_in_a_data_file(self):
+        self.not_a_kind("it changes what is never a standard change",
+                        files=[{"filename": "runbooks/list.json", "status": "changed", "additions": 1, "deletions": 0}])
+
+    def test_a_pull_request_that_names_no_ticket_is_asked_about(self):
+        self.not_a_kind("it does not name one ticket", body="The agent's change.\n")
+
+    def test_a_kind_for_files_the_checks_run_is_not_the_agents(self):
+        self.f.catalogue = 'never = []\n[[kind]]\nname = "rules"\npaths = ["grafana/dashboards/*.json", "grafana/*.yml"]\nmax_files = 2\nmax_lines = 20\nagent = true\n'
+        self.not_a_kind("it is of no kind the catalogue lets the agent carry")
+
+    def test_a_diff_that_changes_afterwards_spends_it_and_the_owner_is_asked(self):
+        self.written()
+        self.assertEqual(len(self.branches()), 1)
+        self.f.push(132, head="h9", text=diff(added="+something else altogether"), checks="success")
+        self.run_once()
+        self.run_once()
+        self.assertEqual((self.merges(), len(self.asked())), ([], 1))
+        self.assertNotIn("standard", self.m.state["changes"]["41"])
+        self.assertIn("The diff has changed since it was approved, so that approval no longer counts, and I am asking again.", self.g.said(41))
+
+    def test_a_rebase_of_the_same_diff_keeps_it(self):
+        self.written()
+        self.f.push(132, head="h9", text=diff(blob="7777777", at=9), checks="success")
+        self.run_once()
+        self.assertEqual((self.merges()[0][2]["head_commit_id"], self.asked()), ("h9", []))
+
+    def test_nothing_is_a_kind_without_the_sandbox(self):
+        self.fork_pull()
+        self.g.tickets[17]["team"] = [{"type": "User", "id": OWNER, "role": "requester"}]
+        self.f.files[131] = self.dashboard
+        self.run_once()
+        self.run_once()
+        self.f.sandbox["h1"] = {"status": "error", "description": "could not run: no bwrap", "target_url": ""}
+        self.run_once()
+        self.assertEqual((len(self.asked()), self.branches()), (1, []))       # no verdict from the sandbox: the owner is asked
 
 
 class CarryingInShadow(Carrying):

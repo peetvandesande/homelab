@@ -29,9 +29,11 @@ tasks, and a dated "Where it stands" list under Tasks.
   own executable, timer job or check (`homelab-security-reboot`,
   `estate-weekly`) – stdlib Python or plain shell, with tests in `tests/` wired
   into `infra/scripts/ci-checks.sh`. Keep even those minimal.
-- **Shadow first.** Anything that acts on its own (reboots, runbooks, the
-  responder's PRs) ships recording what it would do, and goes live per host by
-  a later PR for the owner.
+- **Live, with a first run that is checked.** The owner sees no value in a
+  shadow stage in this lab (27 December 2026). Something that acts on its own
+  ships live, its PR says plainly what is unproven, and its first real use is
+  run and read straight after the deploy. A shadow setting is kept only where
+  it helps to find a fault.
 
 ## Where the runner cannot reach
 
@@ -74,7 +76,11 @@ without asking.
    **material** – exposes a service, touches an outward-facing path, or changes
    ruby, jennie, the router or a reboot/act-on-its-own policy – leave that line
    out and leave the PR: the owner is asked for approval on its change in GLPI,
-   and the approval merges it. Never force-push; never push to GitHub.
+   and the approval merges it. `change-merge` checks the line against the
+   catalogue, `servicedesk/standard-changes.toml` on main: a PR that touches a
+   path in its `never` list is a normal change whatever it says, so read that
+   list before writing the line, and never merge a PR whose change says it is
+   not standard. Never force-push; never push to GitHub.
    If the PR settles a GLPI ticket, put `Ticket: <number>` on a line of its own:
    the change is tied to the ticket, and the ticket is solved when the change
    closes. For a material change, give the description `## Impact`, `## Rollout`,

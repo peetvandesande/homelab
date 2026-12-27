@@ -72,6 +72,7 @@ import re
 import subprocess
 import sys
 import time
+import tomllib
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -86,6 +87,10 @@ SANDBOX_WORKFLOW, SANDBOX_CONTEXT = "sandbox.yml", "sandbox / checks"
 SANDBOX_WAIT = 1800        # with no result after this, the owner is asked as if there were no sandbox
 SANDBOX_LINE = "Checks failed before approval:"   # in a change's description: the service desk reads it back
 SANDBOX_MODES = ("shadow", "live")
+# The catalogue of standard changes: what never is one, whoever says so, and the kinds the agent may carry
+# through with no approval. It is read from main, never from the pull request it is asked about.
+CATALOGUE = "servicedesk/standard-changes.toml"
+AGENT_FILES = (".json",)   # a kind for the agent covers data the checks read and never run
 OVER = {5, 6, 8, 13, 14}   # applied, closed, in review, refused, cancelled: nothing is merged for these
 ENDED = {6, 13, 14}        # closed, refused, cancelled: a merged change a person ended is followed no further
 APPLY_WAIT = 2 * 3600      # a merge the action log has not shown applied by then is left in review
@@ -158,6 +163,49 @@ def http(method, url, body=None, headers=None, form=None, raw=False, timeout=30)
         return json.loads(got) if got.strip() else None
     except ValueError:
         raise HttpError(200, "not JSON") from None
+
+
+def glob_re(pattern):
+    """A path pattern as a regular expression: ** is any depth, * and ? stay inside one directory."""
+    out, i = "", 0
+    while i < len(pattern):
+        if pattern.startswith("**/", i):
+            out, i = out + "(?:.*/)?", i + 3
+        elif pattern.startswith("**", i):
+            out, i = out + ".*", i + 2
+        elif pattern[i] == "*":
+            out, i = out + "[^/]*", i + 1
+        elif pattern[i] == "?":
+            out, i = out + "[^/]", i + 1
+        else:
+            out, i = out + re.escape(pattern[i]), i + 1
+    return re.compile(out)
+
+
+def covered(patterns, path):
+    return any(glob_re(x).fullmatch(path) for x in patterns)
+
+
+def read_catalogue(text):
+    """{"never": patterns, "kinds": [{"name", "paths", "max_files", "max_lines", "agent"}]} from the
+    catalogue's text. Raises ValueError for text that is not TOML. A kind that is not well formed is
+    left out, and a kind is the agent's only if it says so and covers nothing but data files."""
+    try:
+        data = tomllib.loads(text)
+    except tomllib.TOMLDecodeError as error:
+        raise ValueError(f"not TOML: {error}") from None
+    texts = lambda given: [x.strip() for x in given or [] if isinstance(x, str) and x.strip()] if isinstance(given, list) else []
+    kinds = []
+    for kind in data.get("kind") or [] if isinstance(data.get("kind"), list) else []:
+        if not isinstance(kind, dict):
+            continue
+        name, paths, limits = str(kind.get("name") or ""), texts(kind.get("paths")), (kind.get("max_files"), kind.get("max_lines"))
+        if not re.fullmatch(r"[a-z][a-z0-9-]{0,40}", name) or not paths \
+                or not all(isinstance(v, int) and not isinstance(v, bool) and v > 0 for v in limits):
+            continue
+        kinds.append({"name": name, "paths": paths, "max_files": limits[0], "max_lines": limits[1],
+                      "agent": kind.get("agent") is True and all(x.endswith(AGENT_FILES) for x in paths)})
+    return {"never": texts(data.get("never")), "kinds": kinds}
 
 
 def esc(text):
@@ -306,6 +354,7 @@ class Merger:
         self.loki = str(config.get("loki_url") or "").rstrip("/")
         self.runner = config.get("runner_host", "talos")
         self.lists, self.would, self.within = {}, set(), {}
+        self.cats, self.touched, self.bars = {}, {}, {}   # the catalogue as read this pass; files and bars by commit
         self.state = self.load()
         self.state.setdefault("since", self.clock())   # pull requests closed before this began are not recorded
 
@@ -404,6 +453,9 @@ class Merger:
         return ok
 
     def step(self):
+        self.cats = {}   # the catalogue is read again each pass: a merge to main changes it at once
+        for repo in sorted(self.repos):
+            self.catalogue(repo)
         changes = self.open_changes()
         self.lists = {}   # (repository, pull request) -> the open changes that list it
         for item in changes:
@@ -480,6 +532,7 @@ class Merger:
     def recorded(self, repo, p, name):
         """True if this pull request has an open change, or is closed and had one. Opens one if it names none."""
         number, is_open = int(p["number"]), p.get("state") == "open"
+        self.bar(repo, p)
         listing = self.lists.get((repo, number), set())
         named = {int(n) for n in self.names.findall(str(p.get("body") or ""))}
         if named:
@@ -519,8 +572,122 @@ class Merger:
         return bool(item.get("is_deleted")) or (item.get("status") or {}).get("id") in OVER
 
     def standard(self, p):
-        """A pull request from a fork is never standard, whatever its description says."""
-        return bool(STANDARD.search(str(p.get("body") or ""))) and not self.fork(p)
+        """Whether a pull request's own word that it is a standard change holds. One from a fork is
+        never standard by saying so, and neither is one that touches what the catalogue says never is."""
+        claims = bool(STANDARD.search(str(p.get("body") or ""))) and not self.fork(p)
+        return claims and not self.bars.get((int(p.get("number") or 0), str((p.get("head") or {}).get("sha") or "")))
+
+    def catalogue(self, repo):
+        """The catalogue of standard changes as main has it, read once a pass. None if it cannot be
+        read: then nothing is a standard change, and the owner is asked."""
+        if repo not in self.cats:
+            try:
+                got = self.forgejo("GET", f"/repos/{repo}/contents/{CATALOGUE}?ref=main") or {}
+                self.cats[repo] = read_catalogue(base64.b64decode(str(got.get("content") or "")).decode("utf-8"))
+            except (HttpError, ValueError) as error:
+                log(f"the catalogue of standard changes in {repo} could not be read: {one_line(error)}")
+                self.cats[repo] = None
+        return self.cats[repo]
+
+    def files(self, repo, pr, head):
+        """What a pull request changes, read once for a commit: (path, earlier path, status, lines) each."""
+        key = (repo, int(pr), head)
+        if key not in self.touched:
+            if len(self.touched) > 500:
+                self.touched.clear()
+            got = self.forgejo("GET", f"/repos/{repo}/pulls/{pr}/files?limit=100") or []
+            self.touched[key] = [(str(f.get("filename") or ""), str(f.get("previous_filename") or ""), str(f.get("status") or ""),
+                                  int(f.get("additions") or 0) + int(f.get("deletions") or 0)) for f in got if isinstance(f, dict)]
+        return self.touched[key]
+
+    def bar(self, repo, p):
+        """Note why a pull request that calls itself a standard change is none, for standard() to find:
+        the paths it touches that never are, or that the catalogue or its files could not be read."""
+        key = (int(p["number"]), str((p.get("head") or {}).get("sha") or ""))
+        if p.get("state") != "open":
+            return self.bars.get(key, "")   # as it stood while it was open
+        if not STANDARD.search(str(p.get("body") or "")) or self.fork(p):
+            self.bars.pop(key, None)
+            return ""
+        if len(self.bars) > 500:
+            self.bars.clear()
+        cat, why = self.catalogue(repo), ""
+        if cat is None:
+            why = f"{CATALOGUE} on main could not be read"
+        else:
+            try:
+                files = self.files(repo, key[0], key[1])
+                hit = sorted({path for f in files for path in f[:2] if path and covered(cat["never"], path)})
+                why = "its files could not be listed" if not files else "it changes a hundred files or more" if len(files) >= 100 else (
+                    "it changes " + ", ".join(quiet(x, 80) for x in hit[:3]) + (f" and {len(hit) - 3} more" if len(hit) > 3 else "")) if hit else ""
+            except HttpError as error:
+                why = f"its files could not be read (HTTP {error.status})"
+        self.bars[key] = why
+        return why
+
+    def kind_of(self, s, p, repo):
+        """(kind, what it changes) for a pull request from the agent's fork that is a standard change
+        of a kind in the catalogue, or ("", why it is none). Every file must be that kind's, changed and
+        not added, removed or renamed, within its limits; and the pull request names one ticket, which
+        the owner raised: what a kind pre-authorises is the owner's own requests."""
+        cat = self.catalogue(repo)
+        if cat is None:
+            return "", "the catalogue could not be read"
+        try:
+            files = self.files(repo, p["number"], p["head"]["sha"])
+        except HttpError as error:
+            return "", f"its files could not be read (HTTP {error.status})"
+        paths, lines = [x for f in files for x in f[:2] if x], sum(f[3] for f in files)
+        if not files:
+            return "", "it changes no file"
+        if any(covered(cat["never"], x) for x in paths):
+            return "", "it changes what is never a standard change"
+        if any(f[2] not in ("changed", "modified") for f in files):
+            return "", "it adds, removes or renames a file"
+        kind = next((k for k in cat["kinds"] if k["agent"] and len(files) <= k["max_files"] and lines <= k["max_lines"]
+                     and all(covered(k["paths"], x) and x.endswith(AGENT_FILES) for x in paths)), None)
+        if kind is None:
+            return "", "it is of no kind the catalogue lets the agent carry"
+        tickets = s.get("tickets") or []
+        if len(tickets) != 1:
+            return "", "it does not name one ticket"
+        try:
+            team = (self.glpi("GET", f"/Assistance/Ticket/{tickets[0]}") or {}).get("team") or []
+        except HttpError:
+            team = []
+        if not any(isinstance(m, dict) and (m.get("type"), m.get("id"), m.get("role")) == ("User", self.owner, "requester") for m in team):
+            return "", f"ticket {tickets[0]} was not raised by {self.owner_name}"
+        return kind["name"], f"{len(files)} file(s) and {lines} line(s)"
+
+    def pre_authorised(self, number, s, p, repo, name, head):
+        """True if the catalogue lets this change of the agent's go ahead with nobody asked. It then
+        stands as approved for this diff, by the kind and not by an approval; a changed diff spends it."""
+        kind, what = self.kind_of(s, p, repo)
+        if not kind:
+            self.tell(number, s, f"nokind:{head}", f"Not a standard change: {what}. So {self.owner_name} is asked.")
+            return False
+        s.update(approved=True, approved_at=self.clock(), counted=[], standard=kind)
+        self.count("pre_authorised")
+        self.tell(number, s, f"standard:{head}", f"A standard change of the kind “{kind}”, which {self.owner_name} approved beforehand ({CATALOGUE} on main): it changes "
+                  f"{what}, all of that kind, its checks passed in the sandbox, and its ticket is {self.owner_name}'s own. So nobody is asked: I carry it over, "
+                  "and merge it once its checks have passed on talos.")
+        self.note(s, "standard", f"Change {number} needs no approval: it is a standard change of the kind “{kind}”, which you approved beforehand. "
+                  "I write here when it is merged.")
+        category = self.cfg["glpi"].get("pull_category")
+        if category:
+            try:
+                self.glpi("PATCH", f"/Assistance/Change/{number}", {"category": int(category)})
+            except HttpError as error:
+                log(f"change {number}: GLPI would not file it as a standard change: {one_line(error)}")
+        return True
+
+    def leave(self, number, s):
+        """By whose leave a change goes ahead, in words and as the action log's trigger: the owner's
+        approval, or a kind of change they approved beforehand."""
+        kind = s.get("standard")
+        if kind:
+            return f"as a standard change of the kind “{kind}”", f"GLPI change {number}, a standard change of the kind {kind}"
+        return f"on {self.owner_name}'s approval", f"GLPI change {number} approved by {self.owner_name}"
 
     def fork(self, p):
         """The repository a pull request comes from, when it is not the one it is for: a fork. Else ""."""
@@ -531,7 +698,7 @@ class Merger:
     def open_change(self, repo, p, name):
         return int(self.glpi("POST", "/Assistance/Change", self.described(repo, p, name))["id"])
 
-    def described(self, repo, p, name, carried=None):
+    def described(self, repo, p, name, carried=None, kind=None):
         """The name and description of a change for that pull request. Only the first line is read
         back, and by this program alone. The rest is for people."""
         standard, fork = self.standard(p), self.fork(p)
@@ -543,6 +710,10 @@ class Merger:
             rows.append("It was merged before this change was opened.")
         elif p.get("state") != "open":
             rows.append("It was closed before this change was opened.")
+        elif kind:
+            standard = True
+            rows.append(f"A standard change of the kind “{kind}”: the owner approved this kind beforehand, so no approval is asked. "
+                        "I merge it once its checks have passed, and close this change when it is shown applied.")
         elif standard:
             rows.append("A standard change: the owner approved this kind beforehand, so no approval is asked. "
                         "Whoever opened it merges it once its checks pass, and I close this change then.")
@@ -567,7 +738,7 @@ class Merger:
         for them, and one GLPI will not take is tried again on each look while the change is open."""
         if not self.classic.ready() or not (p.get("merged") or p.get("state") == "open"):
             return
-        fields = self.plan_fields(p, name)
+        fields = self.plan_fields(p, name, s.get("standard"))
         digest = hashlib.sha256(json.dumps(fields, sort_keys=True).encode()).hexdigest()[:16]
         if s.get("planned") in (True, digest):   # True: written before the description could carry a plan
             return
@@ -582,7 +753,7 @@ class Merger:
         s.pop("unplanned", None)
         s["planned"] = digest
 
-    def plan_fields(self, p, name):
+    def plan_fields(self, p, name, kind=None):
         """How a pull request lands, the way back, and what to check, in GLPI's own fields. What its
         description says under headings of its own comes first, in the author's words."""
         standard, merged = self.standard(p), bool(p.get("merged"))
@@ -591,6 +762,10 @@ class Merger:
         elif standard:
             first = [f"Whoever opened pull request {name} merges it by rebase, once its checks have passed on the head commit. "
                      "Nobody is asked: the owner approved this kind of change beforehand."]
+        elif kind:
+            first = [f"Its checks passed in a sandbox on talos, with no network and no credentials, before anything else happened.",
+                     f"Nobody is asked: it is a standard change of the kind “{kind}”, which {self.owner_name} approved beforehand, for a ticket of their own.",
+                     "change-merge pushes the commit to the repository as a branch, where the checks run on talos with its reach, and merges it by rebase once they have passed."]
         elif self.fork(p) in self.forks and self.promotes:
             boxed = self.sandbox == "live"
             first = ([f"The checks run on the commit in a sandbox on talos, with no network and no credentials. If they fail, nobody is asked and the pull request is closed.",
@@ -696,6 +871,11 @@ class Merger:
             return self.tell(number, s, *problem)
         self.tie(number, s, p, name)
         head, fork = p["head"]["sha"], self.fork(p)
+        barred = self.bar(repo, p)
+        s["barred"] = barred   # kept with the change, so a merge by its author is still read for what it was
+        if barred and self.tell(number, s, f"notstandard:{head}", f"Pull request {name} says it is a standard change, but {barred}, which no standard change does "
+                                f"({CATALOGUE} on main). So it is a normal change" + (f", and I am asking {self.owner_name}." if s.get("mine") else ".")):
+            self.count("barred")
         text = self.forgejo("GET", f"/repos/{repo}/pulls/{pr}.diff", raw=True)
         plan = f"{name}@{patch_id(text, head)}"
         if fork:
@@ -711,6 +891,7 @@ class Merger:
             if late:   # what was approved is no longer what would be merged
                 s["void"] = sorted(set(s.get("void", [])) | set(s.get("counted", [])) | set(early))
                 s.pop("approved", None), s.pop("approved_at", None), s.pop("counted", None), s.pop("asked", None), s.pop("asked_at", None)
+                s.pop("standard", None)   # a kind covered the diff as it was, as an approval does
             s.update(plan=plan, tries=0, retry_at=0)
             what = f"“{one_line(p.get('title'), 120)}”: commit {head[:10]}, {p.get('changed_files', '?')} file(s), +{p.get('additions', '?')} -{p.get('deletions', '?')}. "
             self.tell(number, s, f"plan:{plan}", (
@@ -735,13 +916,15 @@ class Merger:
                     return
                 if came == "failed":
                     return self.unchecked(item, number, s, repo, pr, name, head)
-        if self.live and s.get("mine") and not s.get("asked") and not self.standard(p) and (self.promotes or not fork):
+                if came == "passed":
+                    self.pre_authorised(number, s, p, repo, name, head)
+        if self.live and s.get("mine") and not s.get("asked") and not s.get("standard") and not self.standard(p) and (self.promotes or not fork):
             return self.ask(number, s, p, name)
         if fork and self.live and self.promotes and s.get("mine") and item.get("global_validation") == REFUSED:
             why = self.refusal(number, s)
             if why is not None:
                 return self.refused(number, s, repo, pr, name, why)
-        counted = self.approvals(item, number, s)
+        counted = ["catalogue"] if s.get("standard") else self.approvals(item, number, s)
         if not counted:
             return
         if not s.get("approved"):
@@ -842,7 +1025,7 @@ class Merger:
         change, the change follows it; a change that merely lists it is only told."""
         named = self.names_this(p, number)
         if p.get("merged"):
-            who, standard = quiet((p.get("merged_by") or {}).get("login") or "someone", 40), self.standard(p)
+            who, standard = quiet((p.get("merged_by") or {}).get("login") or "someone", 40), self.standard(p) and not s.get("barred")
             end = None
             if named:
                 self.tie(number, s, p, name)
@@ -852,7 +1035,7 @@ class Merger:
             s.update(done=True, note=f"Pull request {name} was merged in Forgejo by {who}" + (
                 ". It does not name this change, so I leave the change as it is." if not named else
                 f", as a standard change, which needs no approval. {last}" if standard else
-                f", not on an approval here. {last}"))
+                f", not on an approval here" + (f", although {s['barred']}, which no standard change does" if s.get("barred") else "") + f". {last}"))
             if named:
                 s["end"] = end
             return self.finish(number, s)
@@ -963,7 +1146,8 @@ class Merger:
             return self.tell(number, s, f"waiting:{head}", f"Approved. I am waiting for the checks on commit {head[:10]} of pull request {name}.")
         if not self.live:
             return self.tell(number, s, f"shadow:{head}", f"Shadow mode: I would merge pull request {name} at commit {head[:10]} now, and have not.")
-        env = {"ACTION_ACTOR": "change-merge", "ACTION_TRIGGER": f"GLPI change {number} approved by {self.owner_name}",
+        leave, trigger = self.leave(number, s)
+        env = {"ACTION_ACTOR": "change-merge", "ACTION_TRIGGER": trigger,
                "ACTION_COMMIT": head, "ACTION_URL": str(p.get("html_url") or "")}
         action_id = self.action(env, "start", f"--action={ACTION}", f"--targets={name}")
         try:
@@ -979,17 +1163,18 @@ class Merger:
                 self.count("refused")
             return
         self.action(env, "end", action_id, f"--action={ACTION}", "succeeded", f"--detail=change {number}")
-        standard = self.standard(p)
+        standard = self.standard(p) or bool(s.get("standard"))
         end = self.landing(number, s, p, repo, name, head, standard, self.clock())
         s.update(done=True, end=end, note=(
-            f"Merged pull request {name} at commit {head[:10]}, on {self.owner_name}'s approval. The runner applies what it can reach, "
+            f"Merged pull request {name} at commit {head[:10]}, {leave}. The runner applies what it can reach, "
             "and its run names the playbook for any host it cannot. "
             + (FOLLOWING if end == TESTING else "A standard change, so I have closed it." if standard else "This change is now in review, for you to close.")))
         self.count("merged")
         log(f"change {number}: merged {name} at {head}")
         try:   # the pull request says why it was merged; the merge stands without it
             self.forgejo("POST", f"/repos/{repo}/issues/{pr}/comments",
-                         {"body": f"Merged on {self.owner_name}'s approval of change {number}: {self.cfg['change_url'].format(id=number)}"})
+                         {"body": f"Merged {leave}, under change {number}: {self.cfg['change_url'].format(id=number)}" if s.get("standard") else
+                                  f"Merged on {self.owner_name}'s approval of change {number}: {self.cfg['change_url'].format(id=number)}"})
         except (HttpError, Unreachable) as error:
             log(f"change {number}: could not comment on {name}: {one_line(error)}")
         self.finish(number, s)
@@ -1031,7 +1216,7 @@ class Merger:
                              f"as branch {branch}, open a pull request for it there and merge that once its checks pass, and have not.")
         if self.clock() < s.get("retry_at", 0):
             return
-        env = {"ACTION_ACTOR": "change-merge", "ACTION_TRIGGER": f"GLPI change {number} approved by {self.owner_name}",
+        env = {"ACTION_ACTOR": "change-merge", "ACTION_TRIGGER": self.leave(number, s)[1],
                "ACTION_COMMIT": head, "ACTION_URL": str(p.get("html_url") or "")}
         action_id = self.action(env, "start", f"--action={PROMOTE}", f"--targets={name}")
         try:
@@ -1076,7 +1261,8 @@ class Merger:
             body = "\n".join(line for line in str(p.get("body") or "").splitlines() if not STANDARD.match(line)).rstrip()
             found = self.forgejo("POST", f"/repos/{repo}/pulls", {
                 "head": branch, "base": p["base"]["ref"], "title": str(p.get("title") or "untitled"),
-                "body": f"{body}\n\nCarried over from pull request #{p['number']} of {fork}, on {self.owner_name}'s approval of change {number}."})
+                "body": f"{body}\n\nCarried over from pull request #{p['number']} of {fork}, "
+                        + (f"{self.leave(number, s)[0]}, under change {number}." if s.get("standard") else f"on {self.owner_name}'s approval of change {number}.")})
         new = int(found["number"])
         same = patch_id(self.forgejo("GET", f"/repos/{repo}/pulls/{new}.diff", raw=True), head)
         if s.get("plan") == f"{name}@{same}":
@@ -1091,8 +1277,11 @@ class Merger:
         repo, old, new = m["repo"], f"{m['repo']}#{m['from']}", f"{m['repo']}#{m['to']}"
         if not m.get("listed"):
             p = self.forgejo("GET", f"/repos/{repo}/pulls/{m['to']}")
-            fields = self.described(repo, p, new, carried=f"Carried over from pull request {old} of {quiet(m['fork'], 80)} on {self.owner_name}'s "
-                                    f"approval: commit {m['head'][:10]}, the diff that was approved.")
+            fields = self.described(repo, p, new, carried=(
+                f"Carried over from pull request {old} of {quiet(m['fork'], 80)} {self.leave(number, s)[0]}: commit {m['head'][:10]}, the diff its checks passed on in the sandbox."
+                if s.get("standard") else
+                f"Carried over from pull request {old} of {quiet(m['fork'], 80)} on {self.owner_name}'s approval: commit {m['head'][:10]}, the diff that was approved."),
+                kind=s.get("standard"))
             self.glpi("PATCH", f"/Assistance/Change/{number}", {"name": fields["name"], "content": fields["content"]})
             m["listed"] = True
             self.save()
@@ -1100,7 +1289,8 @@ class Merger:
             link = self.cfg["change_url"].format(id=number)
             try:   # the comment says why it is closed; it is closed without it
                 self.forgejo("POST", f"/repos/{repo}/issues/{m['from']}/comments",
-                             {"body": f"Carried over as #{m['to']} on {self.owner_name}'s approval of change {number}: {link}"})
+                             {"body": f"Carried over as #{m['to']} {self.leave(number, s)[0]}, under change {number}: {link}" if s.get("standard") else
+                                      f"Carried over as #{m['to']} on {self.owner_name}'s approval of change {number}: {link}"})
             except HttpError as error:
                 log(f"change {number}: could not comment on {old}: {one_line(error)}")
             try:
@@ -1109,10 +1299,14 @@ class Merger:
                 log(f"change {number}: could not close {old}: {one_line(error)}")
                 self.tell(number, s, f"unclosed:{m['from']}", f"I could not close pull request {old}, the fork's. Close it by hand: {new} has taken its place.")
             m["closed"] = True
-        self.tell(number, s, f"carried:{m['to']}", f"On {self.owner_name}'s approval I have pushed commit {m['head'][:10]} to {repo} as branch {m['branch']} and opened "
-                  f"pull request {new} for it: {self.cfg['forgejo_url']}/{repo}/pulls/{m['to']} It is the diff that was approved, and it has taken the "
+        kind = s.get("standard")
+        self.tell(number, s, f"carried:{m['to']}", (f"As a standard change of the kind “{kind}” " if kind else f"On {self.owner_name}'s approval ")
+                  + f"I have pushed commit {m['head'][:10]} to {repo} as branch {m['branch']} and opened "
+                  f"pull request {new} for it: {self.cfg['forgejo_url']}/{repo}/pulls/{m['to']} It is the diff that "
+                  + ("passed in the sandbox" if kind else "was approved") + ", and it has taken the "
                   f"place of {old}, which is closed. Its checks run on talos now, and I merge it once they have passed.")
-        self.note(s, "carried", f"Change {number} is approved: its pull request is now {new}, where the checks run. I write here when it is merged.")
+        self.note(s, "carried", f"Change {number} " + ("goes ahead" if kind else "is approved")
+                  + f": its pull request is now {new}, where the checks run. I write here when it is merged.")
         m["settled"] = True
 
     def drop(self, number, s, repo, pr, name, head):
@@ -1323,6 +1517,10 @@ class Merger:
                 ("sandbox_failed_total", "counter", "Commits from the agent's fork whose checks failed in the sandbox.", counters.get("sandbox_failed", 0)),
                 ("sandbox_unanswered_total", "counter", "Commits the sandbox gave no result for.", counters.get("sandbox_none", 0)),
                 ("sandbox_dropped_total", "counter", "Pull requests closed because their checks failed before anyone was asked.", counters.get("sandbox_dropped", 0)),
+                ("catalogue_agent_kinds", "gauge", "Kinds of standard change the catalogue on main lets the agent carry; -1 when it could not be read.",
+                 min((len([k for k in cat["kinds"] if k["agent"]]) if cat else -1 for cat in self.cats.values()), default=-1)),
+                ("pre_authorised_total", "counter", "Changes of the agent's that went ahead as a kind in the catalogue, with nobody asked.", counters.get("pre_authorised", 0)),
+                ("standard_barred_total", "counter", "Pull requests that called themselves a standard change and touched what never is one.", counters.get("barred", 0)),
                 ("approved_waiting", "gauge", "Approved changes whose pull request is not merged yet.", len(waiting)),
                 ("oldest_approved_seconds", "gauge", "How long the oldest of those has been approved.", max(waiting, default=0)),
                 ("awaiting_approval", "gauge", "Changes whose approval the owner was asked for and has not answered.", len(asking)),

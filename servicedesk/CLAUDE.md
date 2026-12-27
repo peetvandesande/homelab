@@ -631,6 +631,45 @@ that playbook is a run for a commit known to pass (start `sandbox.yml` on main b
 pull request and its commit): a sandbox that fails a sound commit would close the agent's next change
 and cost it a round.
 
+### Standard changes, by the catalogue
+
+`servicedesk/standard-changes.toml` is the catalogue of standard changes: what the owner approved
+beforehand (decided 27 December 2026). `change-merge` reads it **from main**, through Forgejo, on every
+pass, never from the pull request it is asked about. So a merge that changes the catalogue changes the
+rules at once, and the catalogue is itself in its own `never` list: changing it waits for an approval.
+
+**`never`** lists what is not a standard change whoever opened the pull request: the catalogue,
+the workflows, `.claude/`, `infra/scripts/`, ruby, jennie and what faces outwards through them, the
+router, and what reboots or acts by itself (patching, the runbook engine, the desk, the responder, the
+sandbox). A pull request that carries `Change type: standard` and touches one of them is a normal
+change: the change says which path, and the owner is asked. A file moved out of such a place is barred
+by where it was. If the catalogue or the pull request's files cannot be read, no claim holds. Nothing
+stops its author merging it all the same, as before; the change then ends in review and says
+"although it changes …", so it shows.
+
+**A `kind`** is a change the agent may carry through with nobody asked. All of this must hold, and
+`change-merge` works it out from the diff – nothing the pull request says of itself counts:
+
+1. every file it changes is one of the kind's paths, changed and not added, removed or renamed;
+2. it is within the kind's limits (files and lines), and touches nothing in `never`;
+3. its checks passed in the sandbox ("Checked before you are asked");
+4. its pull request names one ticket, and **the owner raised that ticket**. A kind pre-authorises
+   the owner's own requests: mail from anyone else still waits for an approval.
+
+A kind is the agent's only with `agent = true` and only if every path is a data file (`.json`),
+which the checks read and never run: after the sandbox, the commit runs the checks on talos with its
+reach and nobody has read it. One kind today, `dashboard`: one dashboard file, ten lines.
+
+Then the change says which kind it is and why, and goes the way an approved one does: carried over,
+checked on talos, merged, followed until it is shown applied, closed; the ticket is told at each
+step, and solved when the change is closed. The kind stands for an approval of that diff: a diff that
+changes afterwards spends it and the owner is asked, and a rebase of the same diff keeps it. The
+action log's trigger names the kind where it would name the approval. **There was no shadow period**,
+by the owner's decision: the first request for a dashboard change is its first use.
+
+`change_merge_pre_authorised_total` counts them, `change_merge_standard_barred_total` the claims that
+did not hold, and `change_merge_catalogue_agent_kinds` is -1 while the catalogue cannot be read.
+
 ### Closing on evidence
 
 A merged change is closed by the program, on what the action log shows, and by the owner only when
@@ -675,7 +714,9 @@ its change may be the fix, but only its resolve proves it (invariant 2).
 
 ### Invariants
 
-1. **Only an approval asked of the owner counts.** Every approval on the change must be accepted,
+1. **Only an approval asked of the owner counts**, or a kind of change they approved beforehand in the
+   catalogue on main ("Standard changes, by the catalogue"), which `change-merge` works out from the diff
+   and never takes from the pull request. Every approval on the change must be accepted,
    and at least one of them was asked of user `peet`. GLPI lets only the person asked answer an
    approval (`CommonITILValidation::canAnswer`), forces a new one to `waiting`, and never lets its
    target be changed. An approval asked of a group, or of any other account, merges nothing, and
@@ -714,7 +755,8 @@ its change may be the fix, but only its resolve proves it (invariant 2).
    anything else is tried, so a description Forgejo will not take is retried with the same change
    and never answered with a second. The title, author and branch are escaped, and cannot add a
    second `Pull request:` line to the change. `Change type: standard` decides only whether the owner
-   is asked and where the change ends; it merges nothing.
+   is asked and where the change ends; it merges nothing, and it holds only for a diff that touches
+   nothing in the catalogue's `never`.
 
 ### Setting it up
 

@@ -372,7 +372,9 @@ def desk_section(prom, window):
     changes = [(label, round(one(f"sum(increase(change_merge_{name}_total[{W}]))"))) for name, label in (
         ("changes_opened", "opened"), ("merged", "merged on approval"), ("closed", "closed on evidence"),
         ("promoted", "carried over from the agent's fork"), ("turned_down", "refused"),
-        ("dropped", "failed their checks"), ("unapplied", "not shown applied"))]
+        ("dropped", "failed their checks"), ("unapplied", "not shown applied"),
+        ("pre_authorised", "went ahead as a kind approved beforehand"), ("sandbox_dropped", "closed when their checks failed before anyone was asked"),
+        ("standard_barred", "called standard and were not"))]
     rows.append(["Changes for pull requests", ", ".join(f"{n(v)} {label}" for label, v in changes if v) or "none"])
     cost = one(f"sum(increase(service_desk_ai_cost_usd_total[{W}]))")
     rows.append(["AI cost", f"${cost:.2f}" + (f", ${cost / opened:.2f} a ticket" if opened >= 0.5 else "")])
