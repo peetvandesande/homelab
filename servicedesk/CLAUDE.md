@@ -737,8 +737,8 @@ all the same and has no target shown. Setting one is a pull request of the owner
 
 | Measure | What it is | Where it comes from |
 |---|---|---|
-| `match_rate` | How often what a line recommended is how the ticket really ended | Not measured yet: what each line said is kept (below), and the comparison is the next step |
-| `confidence_gap` | How far the models' stated confidence runs ahead of that | `service_desk_confidence_sum` and `_count`, by line, for the stated half |
+| `match_rate` | How often what a line recommended is how the ticket really ended | `service_desk_recommendations_total{result="match"}` over those scored `match`, `partial` or `miss` ("The feedback loop") |
+| `confidence_gap` | How far the models' stated confidence runs ahead of that | `service_desk_confidence_scored_sum` over `_count`, by line, less the match rate |
 | `resolve_hours` | Mean time from a ticket's start to its solution | `service_desk_solved_seconds_total` over `service_desk_solved_tickets_total` |
 | `solved_without_owner` | Share of tickets solved below line 3 | `service_desk_tickets_solved_total` |
 | `first_time_approval` | Share of the agent's changes approved as it wrote them | `change_merge_promoted_total` against `change_merge_turned_down_total` |
@@ -760,6 +760,33 @@ and one figure over both says nothing about either. A ticket from the desk's own
 from 0 to 100, and the responder's reports a `CONFIDENCE:` line beside their verdict. The `said` table
 holds the ticket, the line, the words and the number, for comparing with how the ticket ended.
 
+### The feedback loop
+
+Once a ticket has stayed solved, each thing a line said on it is compared with how it ended, and the result
+is a row in `scores` (`DESK_FEEDBACK_MODE=on`, `servicedesk_feedback_mode`; decided 27 December 2026). It
+waits a day for an alert's ticket, because an alert that comes back within a day reopens it, and a week for a
+ticket a person raised, because they may reopen it. It writes to the desk's own database and nowhere else.
+
+| Line | How it is scored |
+|---|---|
+| 1 | From the records. A runbook it chose: `match` if the ticket was solved at line 1 by that run, else `miss`. Leaving it alone: `match` if the alert cleared. Handing it on: `match` if a later line or a person then had to act, and no reference if it cleared by itself. A runbook a rule ran is no recommendation, so there is nothing to score. |
+| 2 | `match` from the records when the runbook it named ended the ticket, or when it said nothing needed doing and the alert cleared with nobody writing a word. Otherwise against **what the owner wrote**, by line 1's model with a fixed set of answers: `match`, `partial`, `miss` or no reference, one sentence on what the owner knew that the finding lacked, and the kind of thing that was missing. |
+| The agent | From the records. A change that was approved, carried out and left solved: `match`. One the owner refused: `miss`, with their reason, at once. One on a ticket the owner reopened: `miss`. A question is counted as `asked`, beside the rate and not in it. |
+
+- **The reference is the owner's own words**: their solution, and on an alert's ticket their followups. On a
+  ticket a person raised the followups are the request itself, and a sender's words are never a reference,
+  so mail cannot write its own score.
+- **No reference is a result, and it is counted**: the alert cleared and nobody wrote what they did, or the
+  note said too little ("done"). A high count is a finding about the closing notes, not about the line.
+  So the hand-over to line 3 now ends by asking the owner to write what they did and why.
+- **What was missing is one of** documentation, method, architecture, data, ownership, access or the agent
+  itself, in `service_desk_gaps_total{gap}`.
+- **Bounded**: a comparison that needs the model is one small call, counted as `line="feedback"`, at most
+  twenty a day (`DESK_FEEDBACK_PER_DAY`); the rest wait. GLPI or the model being away delays a ticket by
+  fifteen minutes; an answer that is none leaves the line without a reference.
+- **Not judged**: whether a question the agent asked could have been answered from the records. That is
+  counted as `asked` and left for a person to read.
+
 ## Metrics
 
 `/var/lib/service-desk-metrics/service-desk.prom`, linked into node-exporter's textfile
@@ -778,7 +805,9 @@ solution by the line that solved it, a ticket solved by hand in GLPI counting as
 `service_desk_solved_tickets_total`, `service_desk_solved_seconds_total` and `service_desk_solved_cost_usd_total`,
 each by `origin` and `line`, are the same tickets with who raised them and what the models cost on them;
 `service_desk_ai_cost_month_usd` is the month so far, `service_desk_confidence_sum{line}` and `_count{line}` what
-the lines said of their own recommendations, and `service_desk_kpi_target{kpi}` the targets set ("What it is held to"). The `homelab-servicedesk`
+the lines said of their own recommendations, and `service_desk_kpi_target{kpi}` the targets set ("What it is held to").
+`service_desk_recommendations_total{line,origin,result}`, `service_desk_confidence_scored_sum{line}` and `_count{line}`
+and `service_desk_gaps_total{gap}` are the feedback loop's. The `homelab-servicedesk`
 dashboard shows these beside `change-merge`'s, and the weekly report has them as a section of its own
 (`estate-report/CLAUDE.md`). `grafana/` alerts on the desk not working (critical)
 and the model failing (warning); neither goes through the desk.

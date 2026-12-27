@@ -7,7 +7,7 @@
     "servicedesk"
   ],
   "schemaVersion": 39,
-  "version": 2,
+  "version": 3,
   "editable": false,
   "refresh": "1m",
   "time": {
@@ -1328,12 +1328,230 @@
       }
     },
     {
+      "id": 25,
+      "type": "bargauge",
+      "title": "How often each line was right",
+      "description": "Of what a line recommended and could be compared, the share that matched how the ticket really ended. Line 1 and the agent are read off the records: the runbook ended it or not, the change was approved and stayed or was refused. Line 2 is compared with what the owner wrote, by the triage model. A ticket is counted once it has stayed solved for a day, or a week if a person raised it. \"target\" shows once the owner has set one.",
+      "datasource": {
+        "type": "datasource",
+        "uid": "${prom}"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 26,
+        "w": 8,
+        "h": 6
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "datasource",
+            "uid": "${prom}"
+          },
+          "editorMode": "code",
+          "expr": "(sum by (line) (increase(service_desk_recommendations_total{result=\"match\"}[$__range])) or sum by (line) (increase(service_desk_recommendations_total{result=~\"match|partial|miss\"}[$__range])) * 0) / sum by (line) (increase(service_desk_recommendations_total{result=~\"match|partial|miss\"}[$__range]) > 0)",
+          "legendFormat": "line {{line}}",
+          "refId": "A",
+          "instant": true,
+          "range": false
+        },
+        {
+          "datasource": {
+            "type": "datasource",
+            "uid": "${prom}"
+          },
+          "editorMode": "code",
+          "expr": "max(service_desk_kpi_target{kpi=\"match_rate\"})",
+          "legendFormat": "target",
+          "refId": "B",
+          "instant": true,
+          "range": false
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percentunit",
+          "min": 0,
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "blue"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "blue",
+                "value": null
+              }
+            ]
+          },
+          "decimals": 0,
+          "max": 1
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "orientation": "horizontal",
+        "displayMode": "basic",
+        "showUnfilled": false,
+        "valueMode": "color"
+      }
+    },
+    {
+      "id": 26,
+      "type": "bargauge",
+      "title": "Recommendations, by line and result",
+      "description": "Every recommendation scored in the period. \"no-reference\" is one nothing could be compared with: the alert cleared with nobody writing what they did, or the note said too little. A high count there is a finding about the closing notes, not about the line. \"asked\" is the agent asking a question.",
+      "datasource": {
+        "type": "datasource",
+        "uid": "${prom}"
+      },
+      "gridPos": {
+        "x": 8,
+        "y": 26,
+        "w": 8,
+        "h": 6
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "datasource",
+            "uid": "${prom}"
+          },
+          "editorMode": "code",
+          "expr": "sum by (line, result) (increase(service_desk_recommendations_total[$__range])) > 0",
+          "legendFormat": "line {{line}}: {{result}}",
+          "refId": "A",
+          "instant": true,
+          "range": false
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "min": 0,
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "blue"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "blue",
+                "value": null
+              }
+            ]
+          },
+          "decimals": 0
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "orientation": "horizontal",
+        "displayMode": "basic",
+        "showUnfilled": false,
+        "valueMode": "color"
+      }
+    },
+    {
+      "id": 27,
+      "type": "bargauge",
+      "title": "How far confidence ran ahead of being right",
+      "description": "The mean confidence a line stated with the recommendations that were compared, less the share of them that matched. Near zero is a line that knows how good it is; well above zero is one that is sure and wrong. \"target\" shows once the owner has set one.",
+      "datasource": {
+        "type": "datasource",
+        "uid": "${prom}"
+      },
+      "gridPos": {
+        "x": 16,
+        "y": 26,
+        "w": 8,
+        "h": 6
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "datasource",
+            "uid": "${prom}"
+          },
+          "editorMode": "code",
+          "expr": "sum by (line) (increase(service_desk_confidence_scored_sum[$__range])) / sum by (line) (increase(service_desk_confidence_scored_count[$__range]) > 0) / 100 - (sum by (line) (increase(service_desk_recommendations_total{result=\"match\"}[$__range])) or sum by (line) (increase(service_desk_recommendations_total{result=~\"match|partial|miss\"}[$__range])) * 0) / sum by (line) (increase(service_desk_recommendations_total{result=~\"match|partial|miss\"}[$__range]) > 0)",
+          "legendFormat": "line {{line}}",
+          "refId": "A",
+          "instant": true,
+          "range": false
+        },
+        {
+          "datasource": {
+            "type": "datasource",
+            "uid": "${prom}"
+          },
+          "editorMode": "code",
+          "expr": "max(service_desk_kpi_target{kpi=\"confidence_gap\"}) / 100",
+          "legendFormat": "target",
+          "refId": "B",
+          "instant": true,
+          "range": false
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percentunit",
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "blue"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "blue",
+                "value": null
+              }
+            ]
+          },
+          "decimals": 0,
+          "min": -1,
+          "max": 1
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "orientation": "horizontal",
+        "displayMode": "basic",
+        "showUnfilled": false,
+        "valueMode": "color"
+      }
+    },
+    {
       "type": "row",
       "title": "Changes",
       "collapsed": false,
       "gridPos": {
         "x": 0,
-        "y": 26,
+        "y": 32,
         "w": 24,
         "h": 1
       },
@@ -1350,7 +1568,7 @@
       },
       "gridPos": {
         "x": 0,
-        "y": 27,
+        "y": 33,
         "w": 12,
         "h": 7
       },
@@ -1486,7 +1704,7 @@
       },
       "gridPos": {
         "x": 12,
-        "y": 27,
+        "y": 33,
         "w": 12,
         "h": 7
       },
@@ -1557,7 +1775,7 @@
       "collapsed": false,
       "gridPos": {
         "x": 0,
-        "y": 34,
+        "y": 40,
         "w": 24,
         "h": 1
       },
@@ -1574,7 +1792,7 @@
       },
       "gridPos": {
         "x": 0,
-        "y": 35,
+        "y": 41,
         "w": 6,
         "h": 7
       },
@@ -1638,7 +1856,7 @@
       },
       "gridPos": {
         "x": 6,
-        "y": 35,
+        "y": 41,
         "w": 4,
         "h": 7
       },
@@ -1702,7 +1920,7 @@
       },
       "gridPos": {
         "x": 10,
-        "y": 35,
+        "y": 41,
         "w": 8,
         "h": 7
       },
@@ -1746,7 +1964,7 @@
       },
       "gridPos": {
         "x": 18,
-        "y": 35,
+        "y": 41,
         "w": 6,
         "h": 7
       },

@@ -85,6 +85,9 @@ promotes=$($R "sed -n 's/^change_merge_promotes //p' /var/lib/change-merge-metri
 month=$($R "sed -n 's/^service_desk_ai_cost_month_usd //p' /var/lib/service-desk-metrics/service-desk.prom")
 [[ -n $month ]] && pass "what the models cost is kept by ticket: \$$month so far this month" \
   || bad "what the models cost is kept by ticket" "no service_desk_ai_cost_month_usd metric"
+scored=$($R "grep -c '^service_desk_recommendations_total{' /var/lib/service-desk-metrics/service-desk.prom || true")
+[[ ${scored:-0} -gt 0 ]] && pass "the feedback loop publishes how each line's recommendations compared" \
+  || bad "the feedback loop publishes its results" "no service_desk_recommendations_total metric"
 targets=$($R "grep -c '^service_desk_kpi_target{' /var/lib/service-desk-metrics/service-desk.prom || true")
 pass "$targets of the desk's seven measures have a target set"
 

@@ -161,6 +161,7 @@
       DESK_IMPLEMENT_MODE={{ servicedesk_implement_mode }}
       DESK_PROBLEMS_MODE={{ servicedesk_problems_mode }}
       DESK_KPI_TARGETS='{{ servicedesk_kpi_targets | to_json }}'
+      DESK_FEEDBACK_MODE={{ servicedesk_feedback_mode }}
     dest: /etc/service-desk/service-desk.env
     owner: root
     group: root

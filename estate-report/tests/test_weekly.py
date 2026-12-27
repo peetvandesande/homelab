@@ -227,6 +227,15 @@ class ServiceDesk(unittest.TestCase):
             self.assertIn(part, text)
         self.assertNotIn("$7.25, target", text)               # no target was set for the month, so none is shown
 
+    def test_how_often_each_line_was_right(self):
+        prom = Answers(("kpi_target", [({"kpi": "match_rate"}, 0.7)]),
+                       ('result="match"', [({"line": "1"}, 8.0), ({"line": "plan"}, 1.0)]),
+                       ('result=~"match|partial|miss"', [({"line": "1"}, 10.0), ({"line": "2"}, 3.0), ({"line": "plan"}, 2.0)]),
+                       ('result="no-reference"', 4.0))
+        text = "\n".join(weekly.desk_section(prom, 7 * 86400))
+        self.assertIn("line 1 80% of 10, line 2 0% of 3, line plan 50% of 2, target 70%", text)
+        self.assertIn("with nothing to compare against", text)
+
     def test_a_week_with_nothing_divides_by_nothing(self):
         text = "\n".join(weekly.desk_section(Answers(), 7 * 86400))
         self.assertIn("–", text)

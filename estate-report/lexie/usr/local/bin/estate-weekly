@@ -398,6 +398,16 @@ def desk_section(prom, window):
         rows.append(["Time you took to approve", span(one(f"sum(increase(change_merge_approval_seconds_total[{W}]))") / approvals)])
     sure = prom.q(f"sum by (line) (increase(service_desk_confidence_sum[{W}]))"
                   f" / sum by (line) (increase(service_desk_confidence_count[{W}]) > 0)")
+    scored = 'result=~"match|partial|miss"'
+    right = {m.get("line", "?"): v for m, v in prom.q(f'sum by (line) (increase(service_desk_recommendations_total{{result="match"}}[{W}]))')}
+    compared = prom.q(f"sum by (line) (increase(service_desk_recommendations_total{{{scored}}}[{W}]) > 0)")
+    if compared:
+        rows.append(["How often each line was right",
+                     ", ".join(f"line {m.get('line', '?')} {100 * right.get(m.get('line', '?'), 0) / v:.0f}% of {n(round(v))}"
+                               for m, v in sorted(compared, key=lambda x: x[0].get("line", ""))) + against("match_rate", lambda t: f"{100 * t:.0f}%")])
+    bare = one(f'sum(increase(service_desk_recommendations_total{{result="no-reference"}}[{W}]))')
+    if bare >= 0.5:
+        rows.append(["  with nothing to compare against", n(round(bare))])
     if sure:
         rows.append(["How sure the models said they were",
                      ", ".join(f"line {m.get('line', '?')} {v:.0f}%" for m, v in sorted(sure, key=lambda x: x[0].get("line", "")))])

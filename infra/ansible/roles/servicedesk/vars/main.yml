@@ -27,6 +27,10 @@ servicedesk_implement_mode: live
 # journal what it would open. `live`: it opens the problem in GLPI, ties the tickets to it, and opens a
 # ticket that asks the agent for a lasting fix. Empty: recurrence is left alone.
 servicedesk_problems_mode: shadow
+# The feedback loop: once a ticket has stayed solved, what each line recommended is compared with how it
+# ended, from the records where they say and by line 1's model from the owner's own words where they do not.
+# It writes to the desk's own database and nowhere else. "on", or empty to leave it off.
+servicedesk_feedback_mode: "on"
 # What the desk is held to, agreed before it is measured against it. A measure whose target is still to be
 # found is null: it is measured all the same, and its target is not published. Setting one is a pull request
 # of the owner's.

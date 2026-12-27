@@ -237,7 +237,8 @@ class FakeGlpi(Server):
             return 200, [{"type": "Followup", "item": {"id": n, "itemtype": "Ticket", "items_id": t["id"], "content": f["content"],
                                                         "is_private": f["is_private"], "user": {"id": f["user_id"], "name": f["user"]}}}
                          for n, f in enumerate(t["followups"], 1)] \
-                + [{"type": "Solution", "item": {"id": n, "content": s.get("content"), "user": {"id": 9, "name": "service-desk"}}}
+                + [{"type": "Solution", "item": {"id": n, "content": s.get("content"),   # the owner's own carries "user"
+                                                 "user": {"id": 7 if s.get("user") else 9, "name": s.get("user") or "service-desk"}}}
                    for n, s in enumerate(t["solutions"], 1)]
         if tail == "/Timeline/Validation" and method == "GET":
             return 200, [{"type": "Validation", "item": dict(v)} for v in t.get("validations", [])]
