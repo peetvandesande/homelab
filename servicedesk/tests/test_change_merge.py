@@ -1223,7 +1223,7 @@ class Carrying(Wired):
         change = self.g.changes[41]
         self.assertEqual((self.branches(), self.f.pulls[131]["state"], list(self.f.pulls), change["status"]), ([], "closed", [131], {"id": 13}))
         self.assertIn("peet refused this change: “Only the OVH ones.”. Nothing was pushed or merged, and I have closed pull request peet/homelab#131.", self.g.said(41))
-        self.assertIn("The service desk passes these words to the agent", self.g.said(41))
+        self.assertIn("The service desk reads these words: the agent writes the change again while it has runs left for the ticket, unless they take the request back.", self.g.said(41))
         self.assertIn("Change 41 was refused by peet: “Only the OVH ones.”. Nothing was merged, and pull request peet/homelab#131 is closed.", self.g.heard())
         (comment,) = self.f.to("POST", f"/api/v1/repos/{REPO}/issues/131/comments")
         self.assertIn("Refused by peet on change 41: “Only the OVH ones.”", comment[2]["body"])
@@ -1236,7 +1236,7 @@ class Carrying(Wired):
         self.refuse(why="")
         self.assertEqual((self.f.pulls[131]["state"], self.g.changes[41]["status"]), ("closed", {"id": 13}))
         self.assertIn("peet refused this change, with no reason given.", self.g.said(41))
-        self.assertNotIn("passes these words to the agent", self.g.said(41))
+        self.assertNotIn("The service desk reads these words", self.g.said(41))
         self.assertIn("was refused by peet, with no reason given.", self.g.heard())
 
     def test_a_refusal_by_someone_else_or_of_a_spent_approval_closes_nothing(self):

@@ -360,6 +360,9 @@ def desk_section(prom, window):
     rows = [["Tickets opened", n(round(opened))],
             ["Tickets solved", n(round(solved))],
             ["  without the owner", f"{n(round(alone))} ({100 * alone / solved:.0f}%)" if solved >= 0.5 else "–"]]
+    withdrawn = one(f"sum(increase(service_desk_tickets_withdrawn_total[{W}]))")
+    if withdrawn >= 0.5:
+        rows.append(["Requests the owner withdrew", n(round(withdrawn))])
     took = prom.q(f"sum by (line) (increase(service_desk_solve_seconds_sum[{W}]))"
                   f" / sum by (line) (increase(service_desk_solve_seconds_count[{W}]) > 0)")
     for m, v in sorted(took, key=lambda x: x[0].get("line", "")):

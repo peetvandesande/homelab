@@ -1122,7 +1122,7 @@ class Merger:
         self.note(s, "refused", f"Change {number} was refused by {self.owner_name}{words}. Nothing was merged, and pull request {name} is closed.")
         self.count("turned_down")
         s.update(done=True, end=TURNED_DOWN, note=f"{self.owner_name} refused this change{words}. Nothing was pushed or merged, and I have closed "
-                 f"pull request {name}." + (" The service desk passes these words to the agent, which writes the change again while it has runs left for the ticket."
+                 f"pull request {name}." + (" The service desk reads these words: the agent writes the change again while it has runs left for the ticket, unless they take the request back."
                                             if why and s.get("tickets") else ""))
         return self.finish(number, s)
 

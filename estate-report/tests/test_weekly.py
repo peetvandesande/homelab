@@ -197,7 +197,7 @@ class ServiceDesk(unittest.TestCase):
         self.addCleanup(lambda: (weekly.summary.__setitem__(slice(None), self.summary), weekly.issues.__setitem__(slice(None), self.issues)))
 
     def test_the_week_in_figures(self):
-        prom = Answers(('solved_total{line!="3"}', 6.0), ("tickets_solved_total", 8.0), ("tickets_opened_total", 10.0),
+        prom = Answers(('solved_total{line!="3"}', 6.0), ("tickets_solved_total", 8.0), ("tickets_opened_total", 10.0), ("tickets_withdrawn_total", 1.0),
                        ("solve_seconds", [({"line": "0"}, 120.0), ({"line": "3"}, 90000.0)]),
                        ("change_merge_awaiting_approval", 1.0), ("approvals_waiting", 1.0),
                        ("oldest_awaiting", 7200.0), ("approvals_oldest", 300.0),
@@ -207,7 +207,7 @@ class ServiceDesk(unittest.TestCase):
         for part in ("Tickets opened", "10", "without the owner", "6 (75%)", "mean time to solve, line 0", "2.0 min",
                      "mean time to solve, line 3", "1.0 days", "2, the oldest for 2.0 h",
                      "12 opened, 9 merged on approval, 9 closed on evidence, 1 carried over from the agent's fork",
-                     "$1.50, $0.15 a ticket"):
+                     "$1.50, $0.15 a ticket", "Requests the owner withdrew"):
             self.assertIn(part, text)
         self.assertNotIn("refused", text)                    # nothing was, so it is not listed
         self.assertTrue(any(line.startswith("Service desk: ") and "without the owner: 6 (75%)" in line for line in weekly.summary))

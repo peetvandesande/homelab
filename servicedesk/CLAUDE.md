@@ -308,6 +308,16 @@ and stays the owner's, as does one refused after the desk's three runs for a tic
 to the agent by hand still amends. Only a change the agent wrote is taken up again; a pull request a
 person opened is theirs.
 
+**A refusal can take the request back.** "Changed my mind, it's good as it is. Cancel the change and the
+request" was ticket 44, on 27 December 2026: the desk read it as a reason, scored the agent a miss, ran it
+again and then line 2, and handed the ticket back with nothing to do. So before anything else the desk
+asks line 1's model one thing about the owner's words: `amend` or `withdrawn`. On `withdrawn` nothing
+more is run, the ticket is solved saying the owner withdrew it and that reopening it undoes that, and
+what the lines said on it is left out of the scores. It is counted in
+`service_desk_tickets_withdrawn_total` and not among the solved, since nobody solved anything. Unclear
+words are `amend`, as is an answer that is none; while the model is away the refusal waits for the
+next look, five minutes later, and nothing is said or run meanwhile.
+
 **Failed checks do not go back to the agent.** The pull request is closed and the change cancelled
 ("Carried over on approval"), and the owner has the ticket: the agent cannot run the checks or read
 the failed run's log, which Forgejo's API does not give out, so another run would be a guess.
@@ -860,7 +870,7 @@ ticket a person raised, because they may reopen it. It writes to the desk's own 
 |---|---|
 | 1 | From the records. A runbook it chose: `match` if the ticket was solved at line 1 by that run, else `miss`. Leaving it alone: `match` if the alert cleared. Handing it on: `match` if a later line or a person then had to act, and no reference if it cleared by itself. A runbook a rule ran is no recommendation, so there is nothing to score. |
 | 2 | `match` from the records when the runbook it named ended the ticket, or when it said nothing needed doing and the alert cleared with nobody writing a word. Otherwise against **what the owner wrote**, by line 1's model with a fixed set of answers: `match`, `partial`, `miss` or no reference, one sentence on what the owner knew that the finding lacked, and the kind of thing that was missing. |
-| The agent | From the records. A change that was approved, carried out and left solved: `match`. One the owner refused: `miss`, with their reason, at once. One on a ticket the owner reopened: `miss`. A question is counted as `asked`, beside the rate and not in it. |
+| The agent | From the records. A change that was approved, carried out and left solved: `match`. One the owner refused: `miss`, with their reason, at once, unless the refusal took the request back ("Refused with a reason"): that is left out. One on a ticket the owner reopened: `miss`. A question is counted as `asked`, beside the rate and not in it. |
 
 - **The reference is the owner's own words**: their solution, and on an alert's ticket their followups. On a
   ticket a person raised the followups are the request itself, and a sender's words are never a reference,
@@ -879,7 +889,7 @@ ticket a person raised, because they may reopen it. It writes to the desk's own 
 ## Metrics
 
 `/var/lib/service-desk-metrics/service-desk.prom`, linked into node-exporter's textfile
-directory: tickets opened, folded into their cause, open by line, solved by line and outcome, escalations by reason,
+directory: tickets opened, folded into their cause, open by line, solved by line and outcome, requests withdrawn by the owner, escalations by reason,
 AI cost by line (the planning agent's as `line="plan"`), `service_desk_plans_total{outcome}`
 (plan, questions, cannot, failed, unfiled, limit, off, and change, shadow, unproposed, unopened and line2
 where it carries requests out), `service_desk_l1_consecutive_failures`,
@@ -938,7 +948,8 @@ itself, an incident that does not, the change handed on or only shown, one that 
 handed on, questions answered and the three runs the desk starts, the owner's own assignment, what
 the agent cannot make a change of going to line 2 once and from there to an approval, a
 change refused with a reason going back to the agent, one refused with none or after three runs
-staying the owner's, and the ticket solved when the pull request's change is closed.
+staying the owner's, a refusal that takes the request back ending it with no further run, one the model
+cannot read yet or gives no answer on, and the ticket solved when the pull request's change is closed.
 `Problems`, `ProblemsInShadow` and `NoProblems` cover an alert that keeps coming back: the third solve
 opening a problem with its ties and the ticket for the agent, nothing before it, nothing written on a
 solved ticket, a later solve joining, another host or unit, the thirty days, what was solved before the

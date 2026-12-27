@@ -1911,6 +1911,56 @@ class Implementing(Base):
         self.w.run(300)
         self.assertEqual(len(self.asked()), 2)                              # once for a refusal
 
+    def means(self, meaning):
+        """What the triage model reads into the owner's words when it is asked about a refusal."""
+        self.w.anthropic.script[:] = [(200, self.w.anthropic.wrap({"meaning": meaning}))]
+
+    def test_a_refusal_that_takes_the_request_back_ends_it(self):
+        # Ticket 44 of 27 December 2026: the owner refused the agent's change with these words. The desk scored
+        # the agent a miss, ran it again and then line 2, and handed the ticket back with nothing to do.
+        number = self.mailed()
+        asked_before = len(self.w.anthropic.calls)
+        self.means("withdrawn")
+        self.refuse(number, why="<p>Changed my mind, it's good as it is. Cancel the change and the request.</p>")
+        self.assertEqual((len(self.asked()), self.w.responder.to("/investigate"), self.w.stage()), (1, [], "solved"))
+        (solution,) = self.g.tickets[number]["solutions"]
+        self.assertIn("You withdrew this request when you refused change 40 (https://itsm.example/front/change.form.php?id=40): "
+                      "“Changed my mind, it's good as it is. Cancel the change and the request.”", solution["content"])
+        self.assertIn("Nothing was changed, and the agent was not asked again.", solution["content"])
+        notes = self.w.notes(number)
+        self.assertNotIn("You refused change 40", notes)
+        self.assertNotIn("Nothing was changed for this ticket", notes)
+        (call,) = self.w.anthropic.calls[asked_before:]                     # one small call, with the words as data
+        self.assertIn("Cancel the change and the request.", call[3]["messages"][0]["content"])
+        self.assertEqual(call[3]["output_config"]["format"]["schema"]["properties"]["meaning"]["enum"], ["amend", "withdrawn"])
+        tid = self.d.one("select id from tickets where glpi_id = ?", number)["id"]
+        self.assertEqual((self.d.kv(f"ended:{tid}"), self.counter("tickets_withdrawn_total")), ("withdrawn", 1))
+        self.assertEqual([r["label"] for r in self.d.q("select label from counters where name in ('tickets_solved_total', 'solved_tickets_total')")], [])
+        self.assertEqual({r["result"] for r in self.d.q("select result from scores")}, {"left-out"})    # no measure of any line
+        self.assertEqual(self.d.unscored(self.d.ticket(tid)), [])
+        self.w.clock.advance(400)
+        self.w.run(300)
+        self.assertEqual((len(self.asked()), len(self.w.anthropic.calls) - asked_before, len(self.g.tickets[number]["solutions"])), (1, 1, 1))
+
+    def test_a_refusal_the_model_cannot_read_yet_waits_for_it(self):
+        number = self.mailed()
+        self.w.anthropic.script[:] = [(429, {"error": "rate"})]
+        self.refuse(number)
+        self.assertEqual((len(self.asked()), self.w.stage()), (1, "l3"))    # nothing is said or run on a guess
+        self.assertNotIn("You refused change 40", self.w.notes(number))
+        self.means("amend")
+        self.w.clock.advance(400)
+        self.w.run(300)
+        self.assertEqual(len(self.asked()), 2)
+        self.assertIn("You refused change 40", self.w.notes(number))
+
+    def test_a_refusal_the_model_gives_no_answer_on_is_one_to_amend(self):
+        number = self.mailed()
+        self.w.anthropic.script[:] = [(200, self.w.anthropic.wrap({}, stop="refusal", text="I cannot"))]
+        self.refuse(number)
+        self.assertEqual(len(self.asked()), 2)
+        self.assertEqual(self.counter("tickets_withdrawn_total"), 0)
+
     def unchecked(self, ticket, number=40, said="failed: Ansible lint; the service desk's tests pass"):
         """change-merge's part when the sandbox checks fail: the change ended as refused, nobody asked,
         and what failed in its description."""
@@ -2024,6 +2074,15 @@ class ImplementingInShadow(Implementing):
         pass
 
     def test_after_three_runs_a_refusal_is_the_owners_and_their_assignment_still_amends(self):
+        pass
+
+    def test_a_refusal_that_takes_the_request_back_ends_it(self):
+        pass                                             # no change of its own to refuse, so nothing to take back
+
+    def test_a_refusal_the_model_cannot_read_yet_waits_for_it(self):
+        pass
+
+    def test_a_refusal_the_model_gives_no_answer_on_is_one_to_amend(self):
         pass
 
 
@@ -2873,6 +2932,31 @@ class Feedback(Base):
         self.assertTrue(self.d.refused(self.w.ticket(), 500, "change 500"))
         self.assertEqual(self.scores(), [("plan", "miss", "Not the OVH ones. Only sally's.", "")])
         self.assertIn('service_desk_recommendations_total{line="plan",origin="alert",result="miss"} 1', self.prom())
+
+    def test_a_refusal_scored_before_withdrawals_were_told_apart_is_read_again_once(self):
+        self.to_the_owner()
+        t = self.w.ticket()
+        self.d.recommended(t, "plan", "change: The panels are yellow.", 72)
+        self.d.recommended(t, "plan", "change: The backup alerts are now warnings.", 80)
+        first, second = self.d.q("select * from said where line = 'plan' order by id")
+        self.d.score(first, t, "miss", "Changed my mind, it's good as it is. Cancel the change and the request.")
+        self.d.score(second, t, "miss", "Its checks failed before approval: failed: Ansible lint", "agent")
+        self.assertIn('service_desk_recommendations_total{line="plan",origin="alert",result="miss"} 2', self.prom())
+        self.w.anthropic.script[:] = [(429, {"error": "rate"})]
+        self.d.score_step()
+        self.assertIsNone(self.d.kv("refusals_reread"))                     # the model was away: later
+        self.judge_says(meaning="withdrawn")
+        self.w.clock.advance(1000)
+        calls = len(self.w.anthropic.calls)
+        self.d.score_step()
+        self.d.score_step()
+        self.assertEqual(len(self.w.anthropic.calls) - calls, 1)            # the owner's refusal, once; the failed checks are not asked about
+        self.assertEqual(self.scores(), [("plan", "left-out", "", ""), ("plan", "miss", "Its checks failed before approval: failed: Ansible lint", "agent")])
+        prom = self.prom()
+        self.assertIn('service_desk_recommendations_total{line="plan",origin="alert",result="miss"} 1', prom)
+        self.assertIn('service_desk_confidence_scored_sum{line="plan"} 80', prom)
+        self.assertIn('service_desk_confidence_scored_count{line="plan"} 1', prom)
+        self.assertIn("service_desk_tickets_withdrawn_total 0", prom)
 
     def raised(self):
         self.d.tick()

@@ -492,7 +492,7 @@
       "id": 7,
       "type": "bargauge",
       "title": "Tickets solved, by line and how",
-      "description": "Line 0 is an alert that cleared in its settle. cleared and runbook need nobody; finding is line 2 saying there is nothing to do; resolved is an alert that cleared while the owner had it; change is a request solved by its closed change.",
+      "description": "Line 0 is an alert that cleared in its settle. cleared and runbook need nobody; finding is line 2 saying there is nothing to do; resolved is an alert that cleared while the owner had it; change is a request solved by its closed change. A request the owner took back when refusing its change is counted by itself, as withdrawn, and is not among the solved.",
       "datasource": {
         "type": "datasource",
         "uid": "${prom}"
@@ -513,6 +513,18 @@
           "expr": "sum by (line, outcome) (increase(service_desk_tickets_solved_total[$__range]))",
           "legendFormat": "line {{line}}: {{outcome}}",
           "refId": "A",
+          "instant": true,
+          "range": false
+        },
+        {
+          "datasource": {
+            "type": "datasource",
+            "uid": "${prom}"
+          },
+          "editorMode": "code",
+          "expr": "sum(increase(service_desk_tickets_withdrawn_total[$__range]))",
+          "legendFormat": "withdrawn by the owner",
+          "refId": "B",
           "instant": true,
           "range": false
         }
