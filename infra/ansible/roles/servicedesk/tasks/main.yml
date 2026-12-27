@@ -160,6 +160,7 @@
       GRAFANA_SILENCE_TOKEN={{ servicedesk_grafana_token.content | default('') | b64decode | trim }}
       DESK_IMPLEMENT_MODE={{ servicedesk_implement_mode }}
       DESK_PROBLEMS_MODE={{ servicedesk_problems_mode }}
+      DESK_KPI_TARGETS='{{ servicedesk_kpi_targets | to_json }}'
     dest: /etc/service-desk/service-desk.env
     owner: root
     group: root

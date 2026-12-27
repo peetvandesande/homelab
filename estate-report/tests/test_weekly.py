@@ -214,6 +214,19 @@ class ServiceDesk(unittest.TestCase):
         self.assertEqual(len(weekly.issues), len(self.issues))   # the desk's faults have alert rules of their own
         self.assertTrue(all("[604800s]" in expr for expr, now in prom.asked if not now))
 
+    def test_the_measures_stand_beside_their_targets(self):
+        prom = Answers(("kpi_target", [({"kpi": "cost_per_ticket_usd"}, 0.5), ({"kpi": "first_time_approval"}, 0.8)]),
+                       ("solved_cost_usd_total", [({"origin": "alert"}, 0.02), ({"origin": "person"}, 0.91)]),
+                       ("ai_cost_month_usd", 7.25), ("promoted_total", 3.0), ("turned_down_total", 1.0),
+                       ("approval_seconds_total", 5400.0), ("approvals_total", 3.0),
+                       ("confidence_sum", [({"line": "1"}, 82.4), ({"line": "plan"}, 91.0)]))
+        text = "\n".join(weekly.desk_section(prom, 7 * 86400))
+        for part in ("for a solved ticket from an alert", "$0.02, target $0.50", "for a solved ticket from a person", "$0.91, target $0.50",
+                     "this month so far", "$7.25", "The agent's changes approved as written", "3 of 4, target 80%",
+                     "Time you took to approve", "30.0 min", "How sure the models said they were", "line 1 82%, line plan 91%"):
+            self.assertIn(part, text)
+        self.assertNotIn("$7.25, target", text)               # no target was set for the month, so none is shown
+
     def test_a_week_with_nothing_divides_by_nothing(self):
         text = "\n".join(weekly.desk_section(Answers(), 7 * 86400))
         self.assertIn("–", text)

@@ -7,7 +7,7 @@
     "servicedesk"
   ],
   "schemaVersion": 39,
-  "version": 1,
+  "version": 2,
   "editable": false,
   "refresh": "1m",
   "time": {
@@ -885,11 +885,455 @@
     },
     {
       "type": "row",
-      "title": "Changes",
+      "title": "Measures, against their targets",
       "collapsed": false,
       "gridPos": {
         "x": 0,
         "y": 19,
+        "w": 24,
+        "h": 1
+      },
+      "panels": []
+    },
+    {
+      "id": 19,
+      "type": "bargauge",
+      "title": "Model cost for each solved ticket",
+      "description": "What the models cost on the tickets solved in the period, for each ticket, by who raised it: a person, or an alert. Every model call is kept against its ticket, so this is the real figure and not a share of the total. The desk's own checks are left out. \"target\" shows once the owner has set one.",
+      "datasource": {
+        "type": "datasource",
+        "uid": "${prom}"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 20,
+        "w": 4,
+        "h": 6
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "datasource",
+            "uid": "${prom}"
+          },
+          "editorMode": "code",
+          "expr": "sum by (origin) (increase(service_desk_solved_cost_usd_total[$__range])) / sum by (origin) (increase(service_desk_solved_tickets_total[$__range]) > 0)",
+          "legendFormat": "{{origin}}",
+          "refId": "A",
+          "instant": true,
+          "range": false
+        },
+        {
+          "datasource": {
+            "type": "datasource",
+            "uid": "${prom}"
+          },
+          "editorMode": "code",
+          "expr": "max(service_desk_kpi_target{kpi=\"cost_per_ticket_usd\"})",
+          "legendFormat": "target",
+          "refId": "B",
+          "instant": true,
+          "range": false
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "currencyUSD",
+          "min": 0,
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "blue"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "blue",
+                "value": null
+              }
+            ]
+          },
+          "decimals": 2
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "orientation": "horizontal",
+        "displayMode": "basic",
+        "showUnfilled": false,
+        "valueMode": "color"
+      }
+    },
+    {
+      "id": 20,
+      "type": "stat",
+      "title": "Model cost this month",
+      "description": "What the models have cost since the first of the month (UTC), over every line. The workspace's own cap is set in the Console, not here. \"target\" shows once the owner has set one.",
+      "datasource": {
+        "type": "datasource",
+        "uid": "${prom}"
+      },
+      "gridPos": {
+        "x": 4,
+        "y": 20,
+        "w": 4,
+        "h": 6
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "datasource",
+            "uid": "${prom}"
+          },
+          "editorMode": "code",
+          "expr": "max(service_desk_ai_cost_month_usd)",
+          "legendFormat": "so far",
+          "refId": "A",
+          "instant": true,
+          "range": false
+        },
+        {
+          "datasource": {
+            "type": "datasource",
+            "uid": "${prom}"
+          },
+          "editorMode": "code",
+          "expr": "max(service_desk_kpi_target{kpi=\"cost_month_usd\"})",
+          "legendFormat": "target",
+          "refId": "B",
+          "instant": true,
+          "range": false
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "currencyUSD",
+          "min": 0,
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "blue"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "blue",
+                "value": null
+              }
+            ]
+          },
+          "decimals": 2
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "value",
+        "graphMode": "none",
+        "textMode": "value_and_name",
+        "orientation": "auto"
+      }
+    },
+    {
+      "id": 21,
+      "type": "bargauge",
+      "title": "Time to solve, by who raised it",
+      "description": "The mean time from a ticket's start to its solution, for tickets a person raised and for tickets from alerts. An alert that clears by itself pulls its figure down; a person's ticket waits for whoever has to act. \"target\" shows once the owner has set one.",
+      "datasource": {
+        "type": "datasource",
+        "uid": "${prom}"
+      },
+      "gridPos": {
+        "x": 8,
+        "y": 20,
+        "w": 4,
+        "h": 6
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "datasource",
+            "uid": "${prom}"
+          },
+          "editorMode": "code",
+          "expr": "sum by (origin) (increase(service_desk_solved_seconds_total[$__range])) / sum by (origin) (increase(service_desk_solved_tickets_total[$__range]) > 0)",
+          "legendFormat": "{{origin}}",
+          "refId": "A",
+          "instant": true,
+          "range": false
+        },
+        {
+          "datasource": {
+            "type": "datasource",
+            "uid": "${prom}"
+          },
+          "editorMode": "code",
+          "expr": "max(service_desk_kpi_target{kpi=\"resolve_hours\"}) * 3600",
+          "legendFormat": "target",
+          "refId": "B",
+          "instant": true,
+          "range": false
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "min": 0,
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "blue"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "blue",
+                "value": null
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "orientation": "horizontal",
+        "displayMode": "basic",
+        "showUnfilled": false,
+        "valueMode": "color"
+      }
+    },
+    {
+      "id": 22,
+      "type": "stat",
+      "title": "The agent's changes approved as written",
+      "description": "Of the changes the agent wrote that the owner answered in the period, the share approved and carried over, against those refused. A refusal with a reason gives the agent another round, which is a new change and is counted again. \"target\" shows once the owner has set one.",
+      "datasource": {
+        "type": "datasource",
+        "uid": "${prom}"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 20,
+        "w": 4,
+        "h": 6
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "datasource",
+            "uid": "${prom}"
+          },
+          "editorMode": "code",
+          "expr": "sum(increase(change_merge_promoted_total[$__range])) / (sum(increase(change_merge_promoted_total[$__range])) + sum(increase(change_merge_turned_down_total[$__range])) > 0)",
+          "legendFormat": "approved",
+          "refId": "A",
+          "instant": true,
+          "range": false
+        },
+        {
+          "datasource": {
+            "type": "datasource",
+            "uid": "${prom}"
+          },
+          "editorMode": "code",
+          "expr": "max(service_desk_kpi_target{kpi=\"first_time_approval\"})",
+          "legendFormat": "target",
+          "refId": "B",
+          "instant": true,
+          "range": false
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percentunit",
+          "min": 0,
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "blue"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "blue",
+                "value": null
+              }
+            ]
+          },
+          "decimals": 0,
+          "max": 1
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "value",
+        "graphMode": "none",
+        "textMode": "value_and_name",
+        "orientation": "auto"
+      }
+    },
+    {
+      "id": 23,
+      "type": "stat",
+      "title": "Time you took to approve",
+      "description": "The mean time from a change asking for the owner's approval to the approval, over the changes approved in the period. A very short time on a change that later failed is worth a look: it is how an approval without a reading shows.",
+      "datasource": {
+        "type": "datasource",
+        "uid": "${prom}"
+      },
+      "gridPos": {
+        "x": 16,
+        "y": 20,
+        "w": 4,
+        "h": 6
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "datasource",
+            "uid": "${prom}"
+          },
+          "editorMode": "code",
+          "expr": "sum(increase(change_merge_approval_seconds_total[$__range])) / (sum(increase(change_merge_approvals_total[$__range])) > 0)",
+          "legendFormat": "an approval",
+          "refId": "A",
+          "instant": true,
+          "range": false
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "min": 0,
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "blue"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "blue",
+                "value": null
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "value",
+        "graphMode": "none",
+        "textMode": "value_and_name",
+        "orientation": "auto"
+      }
+    },
+    {
+      "id": 24,
+      "type": "bargauge",
+      "title": "How sure the models said they were",
+      "description": "The mean confidence each line stated with what it recommended, from 0 to 100: line 1 is the triage model, line 2 the responder's investigation, plan the agent. By itself it says little; it is there to be set beside how often the recommendation turned out right.",
+      "datasource": {
+        "type": "datasource",
+        "uid": "${prom}"
+      },
+      "gridPos": {
+        "x": 20,
+        "y": 20,
+        "w": 4,
+        "h": 6
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "datasource",
+            "uid": "${prom}"
+          },
+          "editorMode": "code",
+          "expr": "sum by (line) (increase(service_desk_confidence_sum[$__range])) / sum by (line) (increase(service_desk_confidence_count[$__range]) > 0)",
+          "legendFormat": "line {{line}}",
+          "refId": "A",
+          "instant": true,
+          "range": false
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "min": 0,
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "blue"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "blue",
+                "value": null
+              }
+            ]
+          },
+          "decimals": 0,
+          "max": 100
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "orientation": "horizontal",
+        "displayMode": "basic",
+        "showUnfilled": false,
+        "valueMode": "color"
+      }
+    },
+    {
+      "type": "row",
+      "title": "Changes",
+      "collapsed": false,
+      "gridPos": {
+        "x": 0,
+        "y": 26,
         "w": 24,
         "h": 1
       },
@@ -906,7 +1350,7 @@
       },
       "gridPos": {
         "x": 0,
-        "y": 20,
+        "y": 27,
         "w": 12,
         "h": 7
       },
@@ -1042,7 +1486,7 @@
       },
       "gridPos": {
         "x": 12,
-        "y": 20,
+        "y": 27,
         "w": 12,
         "h": 7
       },
@@ -1113,7 +1557,7 @@
       "collapsed": false,
       "gridPos": {
         "x": 0,
-        "y": 27,
+        "y": 34,
         "w": 24,
         "h": 1
       },
@@ -1130,7 +1574,7 @@
       },
       "gridPos": {
         "x": 0,
-        "y": 28,
+        "y": 35,
         "w": 6,
         "h": 7
       },
@@ -1194,7 +1638,7 @@
       },
       "gridPos": {
         "x": 6,
-        "y": 28,
+        "y": 35,
         "w": 4,
         "h": 7
       },
@@ -1258,7 +1702,7 @@
       },
       "gridPos": {
         "x": 10,
-        "y": 28,
+        "y": 35,
         "w": 8,
         "h": 7
       },
@@ -1302,7 +1746,7 @@
       },
       "gridPos": {
         "x": 18,
-        "y": 28,
+        "y": 35,
         "w": 6,
         "h": 7
       },

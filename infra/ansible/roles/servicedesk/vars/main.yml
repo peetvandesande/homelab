@@ -27,6 +27,17 @@ servicedesk_implement_mode: live
 # journal what it would open. `live`: it opens the problem in GLPI, ties the tickets to it, and opens a
 # ticket that asks the agent for a lasting fix. Empty: recurrence is left alone.
 servicedesk_problems_mode: shadow
+# What the desk is held to, agreed before it is measured against it. A measure whose target is still to be
+# found is null: it is measured all the same, and its target is not published. Setting one is a pull request
+# of the owner's.
+servicedesk_kpi_targets:
+  match_rate: null             # share of recommendations that matched how the ticket really ended, 0 to 1
+  confidence_gap: null         # points by which the models' stated confidence may exceed that share
+  resolve_hours: null          # mean hours from a ticket's start to its solution
+  solved_without_owner: null   # share of tickets solved below line 3, 0 to 1
+  first_time_approval: null    # share of the agent's changes approved as first written, 0 to 1
+  cost_per_ticket_usd: null    # what the models may cost for one solved ticket
+  cost_month_usd: null         # what the models may cost in a calendar month
 # change-merge: change-bot's Forgejo token, which can write to the repository the estate is deployed from,
 # so it reaches lexie only through this playbook, run by a person. `shadow` makes it say what it would
 # merge and merge nothing.

@@ -30,7 +30,10 @@ The previous Monday-to-Monday week:
 - **Service desk** – from the desk's and `change-merge`'s own counters: tickets opened and
   solved, the share solved without the owner, the mean time to solve by line, what waits
   for the owner's approval and for how long, what became of the week's changes, and the AI
-  cost in all and for each ticket. It flags no issue: those faults have alert rules.
+  cost in all and for each ticket. Then the measures the desk is held to, each beside its target
+  once the owner has set one: the cost for a solved ticket by who raised it, the month so far, the
+  agent's changes approved as written, how long an approval took and how sure the models said they
+  were (`servicedesk/CLAUDE.md`, "What it is held to"). It flags no issue: those faults have alert rules.
 - **Backups** – sally per guest and its restore test, the off-site copy per
   host, its lock renewal, restore test and stored size.
 - **Hosts and services** – Prometheus: every host including ruby and jennie

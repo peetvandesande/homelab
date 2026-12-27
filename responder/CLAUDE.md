@@ -34,8 +34,10 @@ reads the token from there.
 ## `/investigate`, for the service desk
 
 `POST /investigate` with the same token takes `{"ticket","title","text","notes","runbooks"}`, `"related"` and `"asked"`
-and answers `{"verdict","report","runbook","cost","file","proposed"}` once the
-investigation is done. It queues behind alerts in the same single worker and waits in the
+and answers `{"verdict","report","runbook","cost","file","proposed","confidence"}` once the
+investigation is done. `confidence` is the whole number from 0 to 100 the run wrote on a `CONFIDENCE:`
+line beside its verdict, or null if it wrote none; `/plan` and `/implement` answer with it too, and the
+desk keeps it to compare with how the ticket ended (`servicedesk/CLAUDE.md`, "What it is held to"). It queues behind alerts in the same single worker and waits in the
 request, so the desk's line 2 calls it synchronously. It sends **no push of its own**: the
 desk decides what the owner hears. The ticket text is untrusted and fenced like an alert,
 and the prompt lists the runbooks offered (the engine's `GET /runbooks`). Claude may end

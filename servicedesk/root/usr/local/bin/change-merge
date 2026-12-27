@@ -720,6 +720,10 @@ class Merger:
             return
         if not s.get("approved"):
             s.update(approved=True, approved_at=self.clock(), counted=counted)
+            if s.get("asked_at"):   # how long the owner took, for the changes they were asked about
+                self.count("approved")
+                self.state["counters"]["approval_seconds"] = (self.state["counters"].get("approval_seconds", 0)
+                                                              + max(self.clock() - s["asked_at"], 0))
         if fork:
             return self.promote(number, s, p, repo, pr, name, fork)
         self.merge(number, s, p, repo, pr, name)
@@ -1203,6 +1207,9 @@ class Merger:
                 ("promoted_total", "counter", "Pull requests from a fork carried over to the repository on an approved change.", counters.get("promoted", 0)),
                 ("dropped_total", "counter", "Pull requests carried over from a fork and closed because their checks failed.", counters.get("dropped", 0)),
                 ("turned_down_total", "counter", "Pull requests from a fork closed because the owner refused their change.", counters.get("turned_down", 0)),
+                ("approvals_total", "counter", "Changes the owner approved after being asked.", counters.get("approved", 0)),
+                ("approval_seconds_total", "counter", "Seconds from asking the owner to their approval, added up over those changes.",
+                 counters.get("approval_seconds", 0)),
                 ("promotes", "gauge", "1 when an approved pull request from a fork is carried over, 0 in shadow mode or with no fork named.", int(self.promotes)),
                 ("approved_waiting", "gauge", "Approved changes whose pull request is not merged yet.", len(waiting)),
                 ("oldest_approved_seconds", "gauge", "How long the oldest of those has been approved.", max(waiting, default=0)),

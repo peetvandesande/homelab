@@ -82,6 +82,11 @@ pass "change-merge is $([[ $mode == 1 ]] && echo live || echo in shadow mode)"
 promotes=$($R "sed -n 's/^change_merge_promotes //p' /var/lib/change-merge-metrics/change-merge.prom")
 [[ -n $promotes ]] && pass "an approved pull request from the responder's fork is $([[ $promotes == 1 ]] && echo 'carried over and checked' || echo 'not carried over (shadow)')" \
   || bad "change-merge says whether it carries fork pull requests over" "no change_merge_promotes metric"
+month=$($R "sed -n 's/^service_desk_ai_cost_month_usd //p' /var/lib/service-desk-metrics/service-desk.prom")
+[[ -n $month ]] && pass "what the models cost is kept by ticket: \$$month so far this month" \
+  || bad "what the models cost is kept by ticket" "no service_desk_ai_cost_month_usd metric"
+targets=$($R "grep -c '^service_desk_kpi_target{' /var/lib/service-desk-metrics/service-desk.prom || true")
+pass "$targets of the desk's seven measures have a target set"
 
 echo "== endpoint"
 c=$(code "$URL/health" wrong); [[ $c == 401 ]] && pass "a wrong token is refused (401)" || bad "a wrong token is refused" "$c"

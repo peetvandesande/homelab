@@ -2572,6 +2572,102 @@ class Markup(unittest.TestCase):
         self.assertEqual(sd.assigned(None), set())
 
 
+class Measures(Base):
+    """What the desk is held to: cost by ticket, time and cost by who raised the ticket, and how sure
+    each line said it was."""
+
+    def prom(self):
+        self.d.write_metrics()
+        with open(self.d.cfg["prom"]) as f:
+            return f.read()
+
+    def test_what_the_models_cost_is_kept_against_the_ticket(self):
+        self.w.anthropic.say()
+        self.open_ticket(alert(name="x.service"))          # line 1 hands on, line 2 finds nothing, the owner has it
+        spend = {r["line"]: r["cost"] for r in self.d.q("select line, cost from spend where ticket = 1")}
+        self.assertEqual(sorted(spend), ["1", "2"])
+        self.assertAlmostEqual(spend["1"], 1000 * 0.10 / 1e6 + 100 * 0.50 / 1e6)
+        self.assertEqual(spend["2"], 0.05)
+        self.w.send(alert(name="x.service", status="resolved"))
+        self.w.run()
+        self.assertEqual(self.w.stage(), "solved")
+        self.assertIn("The models cost $0.05 on this ticket.", self.g.tickets[1]["solutions"][-1]["content"])
+        prom = self.prom()
+        self.assertIn('service_desk_solved_tickets_total{origin="alert",line="3"} 1', prom)
+        self.assertIn('service_desk_solved_cost_usd_total{origin="alert",line="3"} 0.05015', prom)
+        self.assertIn('service_desk_ai_cost_month_usd 0.05015', prom)
+        self.assertIn('service_desk_ai_cost_usd_total{line="2"} 0.05', prom)     # the total by line is as it was
+
+    def test_a_ticket_that_cost_under_a_cent_says_nothing_of_it(self):
+        self.w.anthropic.say(decision="run_runbook", runbook="restart-failed-unit", unit="nginx.service")
+        self.open_ticket()
+        self.w.send(alert(status="resolved"))
+        self.w.run()
+        self.assertEqual(self.w.stage(), "solved")
+        self.assertNotIn("The models cost", self.g.tickets[1]["solutions"][-1]["content"])
+        prom = self.prom()
+        self.assertIn('service_desk_solved_tickets_total{origin="alert",line="1"} 1', prom)
+        self.assertRegex(prom, r'service_desk_solved_seconds_total\{origin="alert",line="1"\} [1-9]')
+
+    def test_a_ticket_a_person_raised_is_counted_as_theirs(self):
+        self.d.tick()
+        self.w.anthropic.say(summary="The printer does not print.", kind="incident")
+        number = self.g.add("The printer is offline", "<p>It will not print.</p>", team=[REQUESTER])
+        self.w.clock.advance(70)
+        self.w.run(300)
+        self.g.tickets[number]["status"] = {"id": 5, "name": "Solved"}       # the owner solved it by hand
+        self.w.run(120)
+        self.assertEqual(self.w.stage(), "solved")
+        prom = self.prom()
+        self.assertIn('service_desk_solved_tickets_total{origin="person",line="3"} 1', prom)
+        self.assertNotIn('origin="alert",line="3"', prom)
+
+    def test_a_check_of_the_desk_itself_is_not_measured(self):
+        self.w.anthropic.say(decision="run_runbook", runbook="restart-failed-unit", unit="nginx.service")
+        self.open_ticket(alert(synthetic="true"))
+        self.w.send(alert(synthetic="true", status="resolved"))
+        self.w.run()
+        prom = self.prom()
+        self.assertIn('service_desk_tickets_solved_total{line="1",outcome="runbook"} 1', prom)
+        self.assertIn('service_desk_solved_tickets_total{origin="alert",line="0"} 0', prom)
+        self.assertNotIn('service_desk_solved_tickets_total{origin="alert",line="1"}', prom)
+
+    def test_what_a_line_said_is_kept_with_how_sure_it_was(self):
+        self.w.anthropic.say(confidence=80)
+        self.w.responder.reply["confidence"] = 55
+        self.open_ticket(alert(name="x.service"))
+        said = [(r["line"], r["words"], r["confidence"]) for r in self.d.q("select * from said where ticket = 1 order by id")]
+        self.assertEqual(said, [("1", "escalate none: A thing is wrong.", 80), ("2", "unsure: Nothing obvious.", 55)])
+        prom = self.prom()
+        self.assertIn('service_desk_confidence_sum{line="1"} 80', prom)
+        self.assertIn('service_desk_confidence_count{line="2"} 1', prom)
+        self.assertIn("confidence", self.w.anthropic.calls[0][3]["output_config"]["format"]["schema"]["required"])
+
+    def test_a_confidence_that_is_no_such_number_is_none(self):
+        self.w.anthropic.say()
+        self.open_ticket(alert(name="x.service"))
+        for given in (101, -1, "90", True, None, 7.5):
+            self.d.recommended(self.w.ticket(), "2", "said", given)
+        self.assertEqual(self.d.one("select count(*) as n from said where confidence is not null")["n"], 0)
+        self.assertEqual(self.d.one("select count(*) as n from said")["n"], 8)
+
+    def test_the_month_so_far_leaves_out_last_month(self):
+        self.d.q("insert into spend (ticket, line, cost, at) values (null, '2', 5, ?)", self.d.clock() - 40 * 86400)
+        self.d.spent(None, "2", 0.25)
+        self.assertIn("service_desk_ai_cost_month_usd 0.25\n", self.prom())
+
+    def test_a_target_is_published_once_the_owner_has_set_it(self):
+        self.assertNotIn("service_desk_kpi_target{", self.prom())
+        self.d.cfg["kpi_targets"] = {"cost_month_usd": 20.0}
+        self.assertIn('service_desk_kpi_target{kpi="cost_month_usd"} 20\n', self.prom())
+
+    def test_only_a_number_for_a_known_measure_is_a_target(self):
+        given = '{"match_rate": 0.7, "cost_per_ticket_usd": null, "nonsense": 3, "resolve_hours": "soon", "cost_month_usd": 20, "confidence_gap": true}'
+        self.assertEqual(sd.kpi_targets(given), {"match_rate": 0.7, "cost_month_usd": 20.0})
+        for bad in ("", "  ", "not json", "[1]", "7"):
+            self.assertEqual(sd.kpi_targets(bad), {})
+
+
 class Spool(Base):
     def test_bad_payloads_are_ignored(self):
         self.assertEqual(self.d.spool({"alerts": "nope"}), 0)

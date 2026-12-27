@@ -86,7 +86,7 @@ Six are provisioned:
 | `homelab-router` | Router and ONT | ONT optics, PLOAM and line errors; WAN, IPv6 prefix, tunnels; Wi-Fi clients, signal and disconnects; the router itself |
 | `homelab-actions` | Actions | the audit trail of automated actions |
 | `homelab-visits` | Visitors | visitors to the public sites by day, week and month, beside the year before (`web-visits/`) |
-| `homelab-servicedesk` | Service desk | what waits for the owner's approval, the share of tickets solved without them, time to solve by line, what became of the changes, the agent's runs and what the models cost (`servicedesk/CLAUDE.md`, "Metrics") |
+| `homelab-servicedesk` | Service desk | what waits for the owner's approval, the share of tickets solved without them, time to solve by line, what became of the changes, the agent's runs and what the models cost, and the measures the desk is held to beside their targets (`servicedesk/CLAUDE.md`, "Metrics" and "What it is held to") |
 
 `homelab-router` is the first to use `${loki}`: its Wi-Fi disconnect panels
 are LogQL over the router's syslog (`router/README.md`, "Logs"), split by the

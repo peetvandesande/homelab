@@ -768,6 +768,17 @@ class Recording(Wired):
         self.run_once()
         self.assertEqual((self.metric("awaiting_approval"), self.metric("oldest_awaiting_seconds")), (0, 0))
 
+    def test_how_long_the_owner_took_is_counted_once_when_they_approve(self):
+        self.f.add(body="")
+        self.run_once()
+        self.run_once()                           # asked
+        self.assertEqual((self.metric("approvals_total"), self.metric("approval_seconds_total")), (0, 0))
+        self.run_once(3600)
+        self.g.answer_all(41)
+        self.run_once()
+        self.run_once(600)                        # however often it is looked at afterwards
+        self.assertEqual((self.metric("approvals_total"), self.metric("approval_seconds_total")), (1, 3660))
+
     def test_it_is_given_one_change_and_asked_once_however_often_it_is_looked_at(self):
         self.f.add(body=None)
         for _ in range(3):

@@ -101,6 +101,10 @@ VERDICT: plan
 VERDICT: questions
 VERDICT: cannot
 
+On the line before it, write `CONFIDENCE:` and a whole number from 0 to 100: how sure you
+are that the verdict, and what you say should be done, are right. It is compared afterwards
+with how the ticket really ended, so say what you believe.
+
 `change` means the working copy now holds the whole change and the sections describe
 it. `plan` means the request is a change, but one the repository cannot make – a
 setting on the router, a step in a web console – so the sections are a plan for a

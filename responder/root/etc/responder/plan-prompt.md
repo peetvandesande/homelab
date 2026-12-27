@@ -80,6 +80,10 @@ VERDICT: plan
 VERDICT: questions
 VERDICT: cannot
 
+On the line before it, write `CONFIDENCE:` and a whole number from 0 to 100: how sure you
+are that the verdict, and what you say should be done, are right. It is compared afterwards
+with how the ticket really ended, so say what you believe.
+
 `plan` means the sections are a plan the owner can act on; open questions that
 do not stop it may still be listed. `questions` means you cannot plan until the
 open questions are answered: say under Summary what you found so far, and leave

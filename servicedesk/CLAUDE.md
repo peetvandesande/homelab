@@ -728,6 +728,38 @@ the description and then moves it in one write; if that fails the description st
 a change once in `change_merge_plans_unwritten_total`. Both say why in their journal. No alert: a
 refusal costs a tidy record, not a window or a merge.
 
+## What it is held to
+
+The measures are named before the desk is judged by them, and each has a target the owner sets
+(decided 27 December 2026). They are `servicedesk_kpi_targets` in the role's vars: a number is a target,
+published as `service_desk_kpi_target{kpi}`; `null` is a target still to be found, which is measured
+all the same and has no target shown. Setting one is a pull request of the owner's.
+
+| Measure | What it is | Where it comes from |
+|---|---|---|
+| `match_rate` | How often what a line recommended is how the ticket really ended | Not measured yet: what each line said is kept (below), and the comparison is the next step |
+| `confidence_gap` | How far the models' stated confidence runs ahead of that | `service_desk_confidence_sum` and `_count`, by line, for the stated half |
+| `resolve_hours` | Mean time from a ticket's start to its solution | `service_desk_solved_seconds_total` over `service_desk_solved_tickets_total` |
+| `solved_without_owner` | Share of tickets solved below line 3 | `service_desk_tickets_solved_total` |
+| `first_time_approval` | Share of the agent's changes approved as it wrote them | `change_merge_promoted_total` against `change_merge_turned_down_total` |
+| `cost_per_ticket_usd` | What the models cost on one solved ticket | `service_desk_solved_cost_usd_total` over `service_desk_solved_tickets_total` |
+| `cost_month_usd` | What the models cost in a calendar month | `service_desk_ai_cost_month_usd` |
+
+**Cost is kept by ticket.** Every model call the desk makes or asks for is a row in its `spend` table:
+the ticket, the line and what the call reported it cost (line 1 from the tokens used, the responder from
+what `claude` reported). A ticket's total goes into its solution when it is a cent or more ("The models
+cost $0.31 on this ticket."), and into the measures when it is solved. Claude Code sessions with the
+owner are not counted: the desk cannot see them.
+
+**Who raised the ticket is part of each measure**: `origin="person"` or `origin="alert"`. An alert that
+clears by itself in two minutes and a request that waits a day for an approval are different things,
+and one figure over both says nothing about either. A ticket from the desk's own checks
+(`synthetic="true"`) is left out.
+
+**What each line said is kept, with how sure it said it was.** Line 1's answer carries a `confidence`
+from 0 to 100, and the responder's reports a `CONFIDENCE:` line beside their verdict. The `said` table
+holds the ticket, the line, the words and the number, for comparing with how the ticket ended.
+
 ## Metrics
 
 `/var/lib/service-desk-metrics/service-desk.prom`, linked into node-exporter's textfile
@@ -742,7 +774,11 @@ changes recorded for runbooks, `service_desk_problems_total{outcome}` the recurr
 closed, or shadow), and `service_desk_approvals_total{outcome}` the runbooks proposed for approval
 (asked, and how each ended), with `service_desk_approvals_waiting` and `service_desk_approvals_oldest_seconds` for those not
 yet answered. `service_desk_solve_seconds_sum{line}` and `_count{line}` give the time from a ticket's start to its
-solution by the line that solved it, a ticket solved by hand in GLPI counting as line 3. The `homelab-servicedesk`
+solution by the line that solved it, a ticket solved by hand in GLPI counting as line 3.
+`service_desk_solved_tickets_total`, `service_desk_solved_seconds_total` and `service_desk_solved_cost_usd_total`,
+each by `origin` and `line`, are the same tickets with who raised them and what the models cost on them;
+`service_desk_ai_cost_month_usd` is the month so far, `service_desk_confidence_sum{line}` and `_count{line}` what
+the lines said of their own recommendations, and `service_desk_kpi_target{kpi}` the targets set ("What it is held to"). The `homelab-servicedesk`
 dashboard shows these beside `change-merge`'s, and the weekly report has them as a section of its own
 (`estate-report/CLAUDE.md`). `grafana/` alerts on the desk not working (critical)
 and the model failing (warning); neither goes through the desk.

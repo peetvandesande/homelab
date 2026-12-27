@@ -86,6 +86,26 @@ class Split(unittest.TestCase):
         self.assertIn("VERDICT: plan is what I would say", got["summary"])
 
 
+class Confidence(unittest.TestCase):
+    def test_the_number_beside_the_verdict_is_taken_out_of_the_report(self):
+        sure, shown = responder.split_confidence("It is the disk.\nCONFIDENCE: 85\nVERDICT: action-needed")
+        self.assertEqual((sure, shown), (85, "It is the disk.\n\nVERDICT: action-needed"))
+        self.assertEqual(responder.split_verdict(shown), ("action-needed", "It is the disk."))
+
+    def test_a_percent_sign_and_a_later_line_are_read(self):
+        self.assertEqual(responder.split_confidence("confidence: 40 %\ntext\n  Confidence: 70%\n")[0], 70)
+
+    def test_what_is_no_such_number_is_no_confidence(self):
+        for report in ("No line at all.", "CONFIDENCE: high", "CONFIDENCE: 130", "I have CONFIDENCE: 90 in this"):
+            sure, shown = responder.split_confidence(report)
+            self.assertIsNone(sure, report)
+        self.assertEqual(responder.split_confidence("No line at all.")[1], "No line at all.")
+
+    def test_every_prompt_asks_for_it(self):
+        for name in ("prompt.md", "plan-prompt.md", "implement-prompt.md"):
+            self.assertIn("`CONFIDENCE:` and a whole number from 0 to 100", (ROOT / "etc/responder" / name).read_text(), name)
+
+
 class Shape(unittest.TestCase):
     def test_parse_plan(self):
         self.assertEqual(responder.parse_plan(dict(ASK, extra=1)), dict(ASK, related=[]))
@@ -164,6 +184,13 @@ class Answer(unittest.TestCase):
         self.assertTrue(got["file"].endswith("-plan.md") and "Plan_17" in got["file"])
         self.assertTrue(os.path.exists(f"{self.dir.name}/{got['file']}"))
         self.assertEqual(self.recorded, [("plan", 0.31)])
+        self.assertIsNone(got["confidence"])                 # the run wrote none
+
+    def test_the_answer_says_how_sure_the_run_was(self):
+        self.report = PLAN.replace("VERDICT: plan", "CONFIDENCE: 72\nVERDICT: plan")
+        got = responder.answer_plan(ASK)
+        self.assertEqual((got["verdict"], got["confidence"]), ("plan", 72))
+        self.assertNotIn("CONFIDENCE", got["questions"])
 
     def test_it_runs_on_the_planning_prompt(self):
         responder.answer_plan(ASK)

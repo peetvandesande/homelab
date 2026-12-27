@@ -376,6 +376,31 @@ def desk_section(prom, window):
     rows.append(["Changes for pull requests", ", ".join(f"{n(v)} {label}" for label, v in changes if v) or "none"])
     cost = one(f"sum(increase(service_desk_ai_cost_usd_total[{W}]))")
     rows.append(["AI cost", f"${cost:.2f}" + (f", ${cost / opened:.2f} a ticket" if opened >= 0.5 else "")])
+    # The measures the desk is held to, each beside its target once the owner has set one.
+    targets = {m.get("kpi", ""): v for m, v in prom.q("service_desk_kpi_target", now=True)}
+
+    def against(kpi, shown):
+        return f", target {shown(targets[kpi])}" if kpi in targets else ""
+    each = prom.q(f"sum by (origin) (increase(service_desk_solved_cost_usd_total[{W}]))"
+                  f" / sum by (origin) (increase(service_desk_solved_tickets_total[{W}]) > 0)")
+    for m, v in sorted(each, key=lambda x: x[0].get("origin", "")):
+        whose = "a person" if m.get("origin") == "person" else "an alert"
+        rows.append([f"  for a solved ticket from {whose}", f"${v:.2f}" + against("cost_per_ticket_usd", lambda t: f"${t:.2f}")])
+    rows.append(["  this month so far", f"${one('max(service_desk_ai_cost_month_usd)', now=True):.2f}"
+                 + against("cost_month_usd", lambda t: f"${t:.2f}")])
+    carried = one(f"sum(increase(change_merge_promoted_total[{W}]))")
+    refused = one(f"sum(increase(change_merge_turned_down_total[{W}]))")
+    if carried + refused >= 0.5:
+        rows.append(["The agent's changes approved as written", f"{n(round(carried))} of {n(round(carried + refused))}"
+                     + against("first_time_approval", lambda t: f"{100 * t:.0f}%")])
+    approvals = one(f"sum(increase(change_merge_approvals_total[{W}]))")
+    if approvals >= 0.5:
+        rows.append(["Time you took to approve", span(one(f"sum(increase(change_merge_approval_seconds_total[{W}]))") / approvals)])
+    sure = prom.q(f"sum by (line) (increase(service_desk_confidence_sum[{W}]))"
+                  f" / sum by (line) (increase(service_desk_confidence_count[{W}]) > 0)")
+    if sure:
+        rows.append(["How sure the models said they were",
+                     ", ".join(f"line {m.get('line', '?')} {v:.0f}%" for m, v in sorted(sure, key=lambda x: x[0].get("line", "")))])
     note("Service desk: " + "; ".join(f"{r[0].strip()}: {r[1]}" for r in rows))
     return ["SERVICE DESK (its own counters)", ""] + table(rows, ["", "This week"])
 

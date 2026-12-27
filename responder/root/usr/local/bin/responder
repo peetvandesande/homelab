@@ -360,6 +360,19 @@ def describe(denial):
     return f"{tool}: {arg[:150]}"
 
 
+CONFIDENCE = re.compile(r"^[ \t]*CONFIDENCE:[ \t]*(\d{1,3})[ \t]*%?[ \t]*$", re.I | re.M)
+
+
+def split_confidence(report):
+    """(how sure the run said it was, a whole number from 0 to 100 or None; the report without
+    that line). The service desk keeps the number and compares it with how the ticket ended."""
+    found = list(CONFIDENCE.finditer(report))
+    if not found:
+        return None, report
+    m, sure = found[-1], int(found[-1].group(1))
+    return (sure if sure <= 100 else None), (report[:m.start()] + report[m.end():]).strip()
+
+
 def split_verdict(report):
     """(verdict, report without its VERDICT line); a missing verdict is `unsure`."""
     found = list(VERDICT.finditer(report))
@@ -417,14 +430,15 @@ def answer_ask(ask):
     try:
         refresh_checkout()
         report, denied, cost = investigate(None, ticket_task(ask))
-        verdict, text = split_verdict(report)
+        sure, shown = split_confidence(report)
+        verdict, text = split_verdict(shown)
         record(verdict, cost)
         counted = True
         runbook, text = split_runbook(text, ask["runbooks"])
         base = write_report(name, verdict, report, denied)
         proposed = verdict == "action-needed" and propose_safely(name, base, report, re.sub(r"[^0-9]", "", ask["ticket"])[:10])
         return {"verdict": verdict, "report": DIFF.sub("", text).strip(), "runbook": runbook,
-                "cost": cost, "file": base, "proposed": bool(proposed)}
+                "cost": cost, "file": base, "proposed": bool(proposed), "confidence": sure}
     except Exception as e:
         if not counted:
             record("failed", getattr(e, "cost", 0.0))
@@ -476,11 +490,12 @@ def answer_plan(ask):
         log(f"planning ticket {ask['ticket']!r} failed: {why}")
         record("failed", cost)
         return {"verdict": "failed", "error": why, "cost": cost}
-    verdict, sections = split_plan(report)
+    sure, shown = split_confidence(report)
+    verdict, sections = split_plan(shown)
     record(verdict, cost)
     base = write_report(name, verdict, report, denied)
     log(f"planned {name!r} ({verdict}) -> {REPORTS}/{base}")
-    return dict(sections, verdict=verdict, cost=cost, file=base)
+    return dict(sections, verdict=verdict, cost=cost, file=base, confidence=sure)
 
 
 def scratch(ticket):
@@ -604,7 +619,8 @@ def answer_implement(ask):
     finally:
         if path:
             shutil.rmtree(path, ignore_errors=True)
-    verdict, sections = split_plan(report, IMPLEMENT_VERDICT)
+    sure, shown = split_confidence(report)
+    verdict, sections = split_plan(shown, IMPLEMENT_VERDICT)
     said = IMPLEMENT_VERDICT.search(report)
     if patch.strip() and sections["rollout"] and (verdict == "change" or not said):
         verdict = "change"
@@ -631,7 +647,7 @@ def answer_implement(ask):
         except OSError as e:   # the desk is told, and says so
             log(f"could not hand {base} to responder-pr: {e}")
     return dict(sections, verdict=verdict, cost=cost, file=base, proposed=proposed, stat=patch_stat(patch),
-                diff="" if ask["propose"] else patch, refused=len(denied))
+                diff="" if ask["propose"] else patch, refused=len(denied), confidence=sure)
 
 
 def write_report(name, verdict, report, denied):
