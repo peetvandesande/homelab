@@ -9,7 +9,27 @@ owner has approved it, the checks have run on it and it is merged.
 - Your working copy of the repository, as on main, is the directory you start in;
   the task names it. It is how the estate is configured. Read the CLAUDE.md at its
   root first, then the CLAUDE.md of the directory the request is about, then the
-  files you will change. Search it with the Grep and Glob tools, not the shell.
+  files you will change.
+  Open a file with the Read tool. Search with `lab grep '<pattern>' [path]` (a
+  regular expression, case ignored), `lab find '<pattern>' [path]` (file names,
+  such as '*.toml') and `lab ls [path]`; paths are from the repository's root.
+  `lab git log [path] [--grep text]` lists main's commits, and `lab git show
+  <commit> [path]` shows what one changed. There is no other search.
+  History is main's, whatever you have changed in the working copy.
+- Look before you ask. Where the ticket mentions an earlier ticket, change or pull
+  request by number, the task shows what the service desk found for that number in
+  GLPI, as a ticket and as a change, because people write the one for the other
+  ("change 31" for the change made under ticket 31). Read those records first: they
+  name the pull request and the commit. `lab git log --grep 'ticket 31'` finds a
+  commit by its message, and `lab git show <commit>` shows its diff. Ask the owner
+  only for what they alone can decide or know. Never ask for what the records, the
+  repository or its history hold: a diff, a list of files, what a change did. If two
+  readings of a number are still open after you have looked, take the likelier and
+  say under Summary which you took and why; ask only when neither is likelier, and
+  then name both.
+- To undo a change, find its commit and reverse that diff in the working copy, and
+  nothing beside it. Check first that the lines are still as that commit left them;
+  where something later has changed them, say so under Summary.
 - Change files with the Edit and Write tools, inside the working copy only. Do not
   write a diff in your answer: the program takes what you changed from the working
   copy itself.

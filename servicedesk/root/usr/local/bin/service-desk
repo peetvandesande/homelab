@@ -142,6 +142,11 @@ INSTANCE = re.compile(r"([a-z0-9-]{1,63})\.home(?::[0-9]+)?")
 TAGS = re.compile(r"<[^>]*>")
 ITEM = re.compile(r"^\s*(?:[-*]|(\d{1,2})[.)])\s+(.*)$")
 NOTHING = re.compile(r"\W*(none|nothing|n/a)\W*", re.I)
+# A ticket or a change named in a person's words, and a pull request named there. "#31" alone is the first.
+RECORD_REF = re.compile(r"(?i)(?:\b(?:ticket|change)s?\s*(?:number\s*|no\.?\s*)?#?\s*|(?<![\w/#])#)(\d{1,7})\b")
+PULL_REF = re.compile(r"(?i)(?:\b(?:pull\s+request|pr)s?\s*(?:number\s*|no\.?\s*)?#?\s*|/pulls/|\bhomelab#)(\d{1,7})\b")
+RELATED_NUMBERS = 3       # the numbers looked up for one run of an agent, and as many pull requests
+RELATED_TEXT = 3500       # characters of one record
 
 SYSTEM = """You are first-line triage for a small Proxmox homelab's service desk.
 You are shown a ticket made from a monitoring alert, the runbooks that may be run on the ticket's own host,
@@ -206,6 +211,32 @@ def one_line(text, limit=300):
 def plain(content):
     """A GLPI ticket body as text for the models."""
     return one_line(html.unescape(TAGS.sub(" ", str(content or ""))), 4000)
+
+
+def references(words):
+    """(numbers, pull requests) named in some pieces of text, each in the order it first appears."""
+    numbers, pulls = [], []
+    for text in words:
+        taken = set()
+        for found in PULL_REF.finditer(text):
+            taken.add(found.start(1))
+            if int(found.group(1)) and int(found.group(1)) not in pulls:
+                pulls.append(int(found.group(1)))
+        for found in RECORD_REF.finditer(text):
+            if found.start(1) not in taken and int(found.group(1)) and int(found.group(1)) not in numbers:
+                numbers.append(int(found.group(1)))
+    return numbers[:RELATED_NUMBERS], pulls[:RELATED_NUMBERS]
+
+
+def stamp(value):
+    """GLPI's `2026-12-26T19:55:13+00:00` as `2026-12-26 19:55`."""
+    return str(value or "")[:16].replace("T", " ")
+
+
+def status_word(got):
+    status = got.get("status")
+    name = status.get("name") or (f"status {status['id']}" if status.get("id") else "") if isinstance(status, dict) else status
+    return str(name or "status unknown").lower()
 
 
 def assigned(team):
@@ -364,6 +395,12 @@ class Glpi:
 
     def solve(self, number, content, itemtype="Ticket"):
         self.call("POST", self.ticket_path(number, "/Timeline/Solution", itemtype), {"content": content})
+
+    def changes_naming(self, pull):
+        """The changes whose description names a pull request of that number. `like` also finds 1580
+        for 158, so the caller reads the description itself."""
+        query = urllib.parse.quote(f"content=like=*pulls/{int(pull)}*", safe=";=!:*")
+        return self.call("GET", f"/Assistance/Change?filter={query}&limit=20") or []
 
     def patch(self, number, fields, itemtype="Ticket"):
         self.call("PATCH", self.ticket_path(number, "", itemtype), fields)
@@ -1967,6 +2004,10 @@ class Desk:
         asked = t["kind"] == "other"
         body = {"ticket": str(t["glpi_id"]), "title": t["title"], "text": t["text"], "notes": "\n".join(json.loads(t["history"])),
                 "runbooks": [r for r in rules if r.get("mode") == "approval"] if asked else rules, "asked": asked}
+        if asked:   # what a person wrote may point at an earlier ticket or change: line 2 is shown those
+            found = self.related(self.quietly(f"ticket {t['glpi_id']}", self.glpi.get, t["glpi_id"]) or {}, t["glpi_id"])
+            if found:
+                body["related"] = found
         self.q("insert into investigations (at) values (?)", self.clock())
         try:
             answer = self.responder.call("POST", "/investigate", body) or {}
@@ -2274,6 +2315,81 @@ class Desk:
         self.say(t, NO_PULL_REQUEST)
         self.count("plans_total", "unopened")
 
+    def related(self, got, number):
+        """What GLPI holds for the tickets, changes and pull requests the owner named on a ticket, as text
+        for the agent, which cannot read GLPI. "Undo change #31" was ticket 32, on 26 December 2026: the
+        agent asked the owner what #31 had changed, twice, when the answer was on ticket 31. People write
+        one for another – that #31 was a ticket, and its change was 33 – so a number is looked up as a
+        ticket and as a change, and the agent weighs which is meant.
+
+        Only the owner's own words are followed: the text of a ticket they are the requester of, and what
+        they wrote on it. A sender by mail does not get another ticket read out to them. Nothing here holds
+        a run up: what GLPI will not give is left out."""
+        name, owner = next(iter(self.cfg["glpi"]["users"].items()))
+        out, shown = [], set()
+        try:
+            words = []
+            if any(isinstance(m, dict) and (m.get("type"), m.get("id"), m.get("role")) == ("User", owner, "requester") for m in got.get("team") or []):
+                words += [str(got.get("name") or ""), plain(got.get("content"))]
+            for entry in self.glpi.timeline(number):
+                item = entry.get("item") if isinstance(entry, dict) else None
+                if isinstance(item, dict) and entry.get("type") == "Followup" and (item.get("user") or {}).get("name") == name:
+                    words.append(plain(item.get("content")))
+            numbers, pulls = references(words)
+            for n in numbers:
+                found = [text for text in ((self.record_of(n, "Ticket") if n != int(number) else None), self.record_of(n, "Change")) if text]
+                shown.add(n)
+                out += found or [f"GLPI has no ticket {n} and no change {n}."]
+            for pull in pulls:
+                listing = sorted(int(c["id"]) for c in self.glpi.changes_naming(pull)
+                                 if isinstance(c, dict) and re.search(rf"/pulls/{pull}(?!\d)", plain(c.get("content"))))
+                if not listing:
+                    out.append(f"No change in GLPI lists pull request {pull}.")
+                elif listing[-1] in shown:
+                    out.append(f"Pull request {pull} is the one change {listing[-1]} lists, shown above.")
+                else:
+                    shown.add(listing[-1])
+                    out.append(f"Pull request {pull} is the one change {listing[-1]} lists.\n{self.record_of(listing[-1], 'Change') or ''}".strip())
+        except (Unreachable, HttpError) as error:
+            log(f"ticket {number}: what it refers to could not all be read: {one_line(error)}")
+        return out
+
+    def record_of(self, number, itemtype):
+        """One ticket or change as text: what it is, what was asked, what was written on it in public, how
+        it ended, and for a ticket the changes tied to it. None if GLPI has none of that number. It is
+        other people's and other programs' text, so the responder fences it like the ticket."""
+        try:
+            got = self.glpi.get(number, itemtype)
+        except HttpError:
+            return None
+        if not got.get("id") or got.get("is_deleted"):
+            return None
+        who = [str(m.get("name")) for m in got.get("team") or [] if isinstance(m, dict) and m.get("role") == "requester" and m.get("name")]
+        lines = [f"{itemtype} {number} – “{one_line(got.get('name'), 200)}”, {status_word(got)}"
+                 + (f", opened {stamp(got.get('date_creation'))}" if got.get("date_creation") else "")
+                 + (f" by {', '.join(who)}" if who else "") + "."]
+        if plain(got.get("content")):
+            lines.append(("It asked: " if itemtype == "Ticket" else "Its description: ") + plain(got.get("content"))[:1000])
+        written, solution = [], ""
+        for entry in self.quietly(f"{itemtype.lower()} {number}'s timeline", self.glpi.timeline, number, itemtype) or []:
+            item = entry.get("item") if isinstance(entry, dict) else None
+            if not isinstance(item, dict):
+                continue
+            if entry.get("type") == "Followup" and not item.get("is_private"):
+                written.append(" ".join(filter(None, ["-", stamp(item.get("date_creation")), ((item.get("user") or {}).get("name") or "someone") + ":",
+                                                      plain(item.get("content"))[:400]])))
+            elif entry.get("type") == "Solution":
+                solution = plain(item.get("content"))[:400]
+        if written:
+            lines += ["Written on it since, oldest first:"] + written[-12:]
+        if solution:
+            lines.append("Its solution: " + solution)
+        if itemtype == "Ticket" and self.classic.ready():
+            for change in (self.quietly(f"ticket {number}'s changes", self.classic.changes_of, number) or [])[-3:]:
+                tied = self.quietly(f"change {change}", self.glpi.get, change, "Change") or {}
+                lines.append(f"Change {change} is tied to it – “{one_line(tied.get('name'), 200)}”, {status_word(tied)}. {plain(tied.get('content'))[:300]}".strip())
+        return "\n".join(lines)[:RELATED_TEXT]
+
     def plan_notes(self, number):
         """What has been written on the ticket, oldest first: the owner's answers are among it."""
         out = []
@@ -2293,6 +2409,9 @@ class Desk:
         self.update(t["id"], title=title, text=text)   # as the ticket reads now, not as it did when first seen
         t = self.ticket(t["id"])
         ask = {"ticket": str(t["glpi_id"]), "title": title, "text": text, "notes": notes}
+        found = self.related(got, t["glpi_id"])
+        if found:
+            ask["related"] = found
         # Its last change was refused: the responder starts from that one, and is given the owner's reason
         # here as well, because the note on the ticket may not have reached GLPI when this run read it.
         refusal = self.kv(f"refused:{t['id']}")
@@ -2321,7 +2440,8 @@ class Desk:
         if verdict == "questions":
             if self.implement:   # counted before the questions are put, so that only an answer raises it
                 self.set_kv(f"asked:{t['id']}", self.others_wrote(t["glpi_id"]))
-            return self.plan_back(t, row, "questions", "The planning agent needs answers before it can write a plan.\n\nQuestions:\n"
+            return self.plan_back(t, row, "questions", ("The agent needs answers before it can write the change." if self.implement else
+                                                        "The planning agent needs answers before it can write a plan.") + "\n\nQuestions:\n"
                                   + (part("questions", 2000) or "It gave none.")
                                   + (f"\n\nWhat it found so far:\n{part('summary', 2000)}" if part("summary") else "")
                                   + ("\n\nAnswer in a followup, and the agent takes the ticket up again by itself."

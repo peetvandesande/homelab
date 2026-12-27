@@ -30,7 +30,7 @@ reads the token from there.
 
 ## `/investigate`, for the service desk
 
-`POST /investigate` with the same token takes `{"ticket","title","text","notes","runbooks"}`, and `"asked"`
+`POST /investigate` with the same token takes `{"ticket","title","text","notes","runbooks"}`, `"related"` and `"asked"`
 and answers `{"verdict","report","runbook","cost","file","proposed"}` once the
 investigation is done. It queues behind alerts in the same single worker and waits in the
 request, so the desk's line 2 calls it synchronously. It sends **no push of its own**: the
@@ -45,7 +45,7 @@ A failed run is a 502 with the reason. `servicedesk/CLAUDE.md`.
 
 ## `/plan`, for the planning agent
 
-`POST /plan` with the same token takes `{"ticket","title","text","notes"}` – a request
+`POST /plan` with the same token takes `{"ticket","title","text","notes"}` and `"related"` – a request
 assigned to `homelab-agent` in GLPI, and what has been written on it – and answers once
 Claude has written an implementation plan for it: `{"verdict","summary","impact","rollout",
 "backout","checklist","files","questions","cost","file"}`. The verdict is `plan`,
@@ -91,7 +91,7 @@ the owner has approved it. `servicedesk/CLAUDE.md`, "Carrying a request out".
    don't change anything; what actually stops it is that `responder` on every
    host has no sudo, no password and only the `systemd-journal` and `adm`
    groups. Claude's tool allowlist (`Write`/`Edit` denied, `Bash` limited to
-   `lab`, the repo searched with `Grep` and `Glob`) is a second layer. Widening remediation means adding a
+   `lab`, which is also how the repo is searched) is a second layer. Widening remediation means adding a
    narrow, named sudo rule per action on the target host – never a broader key.
 
    **An `/implement` run may write in its scratch copy, and that is all.** The permission mode
@@ -180,8 +180,9 @@ the owner has approved it. `servicedesk/CLAUDE.md`, "Carrying a request out".
    owner's approval of the pull request's change in GLPI, and then merge it once
    it passes (`servicedesk/CLAUDE.md`, "Carried over on approval"), so the push
    by hand is only for when that is switched off. Until task 22's
-   required review exists, merging stays by hand. Claude reads the repo from a shallow copy of the
-   public GitHub mirror in `/var/lib/responder/repo`, refreshed before each run.
+   required review exists, merging stays by hand. Claude reads the repo from a copy of the
+   public GitHub mirror in `/var/lib/responder/repo`, refreshed before each run, with main's whole
+   history (a few megabytes): `lab git` is how a run sees what an earlier change did.
 
 10. **Claude runs on an API key, and the shell is `lab`, so the key cannot
     leak through it.** `claude -p --bare` authenticates with `ANTHROPIC_API_KEY`
@@ -190,7 +191,7 @@ the owner has approved it. `servicedesk/CLAUDE.md`, "Carrying a request out".
     file. The key belongs to a Console workspace with its own spend cap, so the
     worst a stolen one does is spend that. The shell allowlist is `Bash(lab *)`
     alone. `lab` (`usr/local/bin/lab`, stdlib Python) is `ssh`, Prometheus, Loki
-    and `dig` with the program, host and options fixed and only the query
+    and `dig`, and a search of the repository and its history, with the program, host and options fixed and only the query
     varying: hosts are bare names from `/etc/responder/hosts` (the fleet without
     lexie), URLs are fixed, and a name never starts with `-` or `@`. A raw
     `ssh -o ProxyCommand=`, `curl -d @file` or `curl file://...` is what it
@@ -229,5 +230,31 @@ That list found the cause of 23 November 2026, when every report said the
 shell was refused: the account's default model had moved to Opus 5.5, which
 opened by searching the repo with `cd … && grep`. That one command was refused,
 and it took the refusal as the whole shell and gave up without trying `ssh`.
-Hence `Grep` and `Glob` on the allowlist, and the prompt saying what the shell
-runs and that one refusal is not the shell being off.
+Hence the prompt saying what the shell runs and that one refusal is not the shell
+being off, and `Grep` and `Glob` on the allowlist – until 27 December 2026.
+
+**It found the next one too.** Ticket 32, "Undo change #31", was answered twice with
+questions: what did #31 change, and which paths. Its one refused call was
+`ls -a; grep -rIl "31" …`, and its report said it had no Grep or Glob tool. It was
+right: Claude Code 2.1.332 has neither, in any mode, so every run had been able to open
+a file only by a path it already knew, while all three prompts told it to search with
+tools that were gone. What changed:
+
+- **The repository is searched through `lab`**: `lab grep <pattern> [path]`,
+  `lab find <pattern> [path]` and `lab ls [path]`, in main as published, or in the
+  working copy of a request when started there. A path that leaves the repository, by
+  `..`, an absolute path or a link, is refused, so it cannot be pointed at `/proc` or
+  the account's own files.
+- **History is readable**: `lab git log [path] [--grep text] [--limit n]` and
+  `lab git show <commit> [path]`, on the mirror's own `.git`, with the subcommand and
+  its options fixed, the commit hex digits only, and no pager, external diff, text
+  conversion or configuration from outside the repository.
+- **The desk looks up what a ticket refers to** and sends it with the task, as
+  `related`, on all three routes: the tickets, changes and pull requests the owner
+  named, as GLPI holds them (`servicedesk/CLAUDE.md`, "What a ticket refers to"). It is
+  fenced as data like the ticket. Claude still cannot read GLPI or Forgejo.
+- **The prompts say "look before you ask"**: never ask for what the records, the
+  repository or its history hold, and to undo a change, reverse its commit's diff.
+
+`scripts/verify.sh` now checks that lab searches the mirror and reads its history, and
+that the tools a run is allowed exist in the Claude Code that is installed.

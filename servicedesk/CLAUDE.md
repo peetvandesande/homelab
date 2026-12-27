@@ -264,6 +264,30 @@ request, ticket 31 on 26 December 2026, was told twice that a pull request was c
 change asks the owner to approve the diff, and the approval is what has it pushed to origin, checked
 on talos and merged ("Carried over on approval" below), as for any fix the responder proposes.
 
+### What a ticket refers to
+
+"Undo change #31" was ticket 32, on 26 December 2026. The agent cannot read GLPI, so it asked the
+owner what #31 had changed, and after "it was pr #158" asked again for the diff. The answer was on
+ticket 31 all along. So **the desk looks up what the owner names and sends it with the task**:
+
+- A number after "ticket" or "change", or a bare `#31`, is looked up **as a ticket and as a change**:
+  people write one for the other, and that #31 was a ticket whose change was 33. The agent is shown
+  both and weighs which is meant. A number GLPI has neither for is said.
+- A pull request (`pr #158`, `pull request 158`, its address) is looked up as the change that lists it.
+- A ticket is shown with what it asked, the public followups (the last twelve), its solution and the
+  changes tied to it; a change with its description and followups. `change-merge` writes the pull
+  request and the merged commit on both, so the agent can go from there to `lab git show <commit>`
+  (`responder/CLAUDE.md`).
+- Three numbers and three pull requests at most for a run, each record cut at 3,500 characters.
+
+**Only the owner's own words are followed**: the title and text of a ticket they are the requester
+of, and what they wrote on it. A sender by mail does not get another ticket read out to them, and
+the desk's own followups, which name changes all day, start nothing. Private notes are not shown.
+What GLPI will not give is left out and holds no run up.
+
+It goes to the planning agent, the agent that carries requests out, and line 2 for a ticket a
+person raised. An alert ticket names nothing: its text is the alert's.
+
 ### Refused with a reason
 
 A refusal is the owner's answer to the agent, so it goes back to it (decided 25 December 2026):
@@ -764,6 +788,9 @@ solved ticket, a later solve joining, another host or unit, the thirty days, wha
 desk counted, a synthetic alert, GLPI refusing the problem or a tie, GLPI away, no agent, a problem the
 owner closed, escaping, the problem solved after thirty quiet days and not before, the metric, what
 shadow writes and how often, and nothing at all unless the mode says so.
+`WhatATicketRefersTo` covers the records the agent is shown: a number as a ticket and as a change, a
+pull request by the change that lists it, the owner's answer followed and nobody else's words, a number
+GLPI does not have, GLPI refusing, the cut, line 2 and the planning agent, and an alert naming nothing.
 `PullRequestThatNeverCame` covers the ticket being told, once, when no change names it a quarter of an
 hour after the agent's was handed on, and not when one came, when GLPI could not say, or when nothing
 was handed on.

@@ -41,6 +41,19 @@ $R 'runuser -u responder -- lab ssh -oProxyCommand=id prometheus uptime' >/dev/n
   && bad "lab refuses an option as a host" "it ran" || pass "lab refuses an option as a host"
 $R 'runuser -u responder -- lab prom up' 2>&1 | grep -q '^up{' \
   && pass "lab reaches Prometheus over verified TLS" || bad "lab reaches Prometheus" "no result"
+# The repository is searched through lab: Claude Code has no search tool of its own any more.
+$R 'runuser -u responder -- lab grep "^# Homelab" CLAUDE.md' 2>&1 | grep -q '^CLAUDE.md:1:' \
+  && pass "lab searches the repository" || bad "lab searches the repository" "no match in the mirror's CLAUDE.md"
+$R 'runuser -u responder -- lab grep root /etc/passwd' >/dev/null 2>&1 \
+  && bad "lab searches the repository and nothing else" "it read /etc/passwd" || pass "lab searches the repository and nothing else"
+[[ $($R 'runuser -u responder -- lab git log --limit 2' 2>/dev/null | grep -c -E '^[0-9a-f]{7,} ') == 2 ]] \
+  && pass "lab reads main's history" || bad "lab reads main's history" "under two commits: the mirror gets its history on the responder's next run"
+# What a run is allowed has to exist: Grep and Glob stayed on the list long after Claude Code dropped them.
+# The first line of a run names its tools before anything is asked of the API, so this needs no key.
+TOOLS=$($R 'd=$(mktemp -d) && cd "$d" && env -i HOME="$d" PATH=/usr/bin:/bin timeout 60 claude -p x --bare --output-format stream-json --verbose 2>/dev/null | grep -o "\"tools\":\[[^]]*\]" | head -1; rm -rf "$d"')
+for t in Bash Read Edit; do
+  [[ $TOOLS == *"\"$t\""* ]] && pass "Claude Code has the $t tool" || bad "Claude Code has the $t tool" "not among: $TOOLS"
+done
 # Every host on lab's list: an account there that takes lexie's key, and a pinned host key here.
 for h in $($R 'cat /etc/responder/hosts' </dev/null); do
   [[ $h == hermes ]] && continue   # off unless a lab is running

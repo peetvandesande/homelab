@@ -184,6 +184,9 @@ class FakeGlpi(Server):
                                     "status": {"id": body.get("status", 1)}, "team": [], "followups": [], "solutions": [],
                                     "sla_ttr": None, "category": body.get("category"), "fields": body}
             return 201, {"id": number}
+        if path == "/Assistance/Change" and method == "GET":   # filter=content=like=*text*, as the desk asks for a pull request's change
+            wanted = re.fullmatch(r"content=like=\*(.*)\*", query.get("filter", ""))
+            return 200, [self.view(c) for c in self.changes.values() if wanted and wanted.group(1) in str(c.get("content"))]
         found_change = re.fullmatch(r"/Assistance/Change/(\d+)(/.*)?", path)
         if found_change:
             t = self.changes.get(int(found_change.group(1)))
@@ -233,7 +236,9 @@ class FakeGlpi(Server):
             # GLPI 11.0.13: each entry is {"type", "item": {..., "user": {"id", "name"}}}, in time order
             return 200, [{"type": "Followup", "item": {"id": n, "itemtype": "Ticket", "items_id": t["id"], "content": f["content"],
                                                         "is_private": f["is_private"], "user": {"id": f["user_id"], "name": f["user"]}}}
-                         for n, f in enumerate(t["followups"], 1)]
+                         for n, f in enumerate(t["followups"], 1)] \
+                + [{"type": "Solution", "item": {"id": n, "content": s.get("content"), "user": {"id": 9, "name": "service-desk"}}}
+                   for n, s in enumerate(t["solutions"], 1)]
         if tail == "/Timeline/Validation" and method == "GET":
             return 200, [{"type": "Validation", "item": dict(v)} for v in t.get("validations", [])]
         if tail == "/Timeline/Validation" and method == "POST":   # an approval is asked: GLPI's own verdict becomes "waiting"

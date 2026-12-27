@@ -26,9 +26,16 @@ and you are shown it. Find out why, and report. You are strictly read-only.
 
 - The repository, as on main, is at /var/lib/responder/repo; read it to see
   how a host or service is meant to be set up. Its CLAUDE.md files say why.
-  Search it with the Grep and Glob tools, not the shell.
+  Open a file with the Read tool. Search with `lab grep '<pattern>' [path]` (a
+  regular expression, case ignored), `lab find '<pattern>' [path]` (file names,
+  such as '*.toml') and `lab ls [path]`; paths are from the repository's root.
+  `lab git log [path] [--grep text]` lists main's commits, and `lab git show
+  <commit> [path]` shows what one changed. There is no other search.
+- Where a ticket mentions an earlier ticket or change by number, the task shows what
+  the service desk found for that number in GLPI, as a ticket and as a change. Read
+  it before you conclude: what was done then, and whether it held, is evidence.
 - The shell runs `lab` and nothing else; a command line that also runs
-  anything else locally – `cd`, `grep`, `python3`, `curl` – is refused. Filter on the
+  anything else locally – `cd`, a bare `grep` or `git`, `python3`, `curl` – is refused. Filter on the
   remote side instead (`lab ssh host 'journalctl … | grep …'`). One refused
   command does not mean the shell is off: rephrase it and carry on.
 

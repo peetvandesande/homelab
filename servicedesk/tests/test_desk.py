@@ -1986,6 +1986,137 @@ class ImplementingInShadow(Implementing):
         pass
 
 
+class WhatATicketRefersTo(Base):
+    """The owner names an earlier ticket, change or pull request, and the agent is shown what GLPI holds for it."""
+
+    def setUp(self):
+        super().setUp()
+        self.d.implement = "live"
+        self.d.classic = sd.Classic(dict(self.d.cfg["glpi"], classic_url=self.g.url + "/v1", classic_app_token="app"))
+        # Ticket 1 as ticket 31 of 26 December 2026 was: asked by the owner, carried out under a change, solved.
+        self.first = self.g.add("Workflow verification", "<p>Add a sentence to the fleet dashboard</p>", team=[dict(REQUESTER, name="peet")])
+        first = self.g.tickets[self.first]
+        first["status"], first["date_creation"] = {"id": 5, "name": "Solved"}, "2026-12-26T19:55:13+00:00"
+        self.g.write(first, "The change the agent wrote, in shadow mode: +secret", private=True)
+        self.g.write(first, "Change 500 is applied and closed: the runner applied the merge of pull request peet/homelab#158, commit ec6638183c.")
+        self.g.write(first, "<p>Undo this change</p>", user="peet")
+        first["solutions"].append({"content": "Done under change 500: approved, carried out and closed."})
+        self.change(500, "Workflow verification (ticket 1) (peet/homelab#158)", "<p>Pull request: https://git.example/peet/homelab/pulls/158</p><p>A normal change.</p>", 6)
+        self.g.links.append((500, self.first))
+        self.change(self.first, "responder: its fork's address", "<p>Pull request: https://git.example/peet/homelab/pulls/155</p>", 6)
+        self.change(501, "Another", "<p>Pull request: https://git.example/peet/homelab/pulls/1580</p>", 1)
+        self.d.tick()                                    # the first poll notes what is already there
+
+    def change(self, number, name, content, status):
+        self.g.changes[number] = {"id": number, "name": name, "content": content, "external_id": None, "is_deleted": False,
+                                  "status": {"id": status, "name": {6: "Closed"}.get(status, "New")}, "team": [], "followups": [],
+                                  "solutions": [], "sla_ttr": None, "category": None}
+
+    def raised(self, title, text="", team=(REQUESTER,), kind="request"):
+        self.w.anthropic.say(category="Application", summary="Something is wanted.", kind=kind)
+        number = self.g.add(title, f"<p>{text}</p>", team=team)
+        self.w.clock.advance(70)
+        self.w.run(300)
+        return number
+
+    def shown(self, path="/implement"):
+        return [call[3].get("related") for call in self.w.responder.to(path)]
+
+    def test_a_number_is_looked_up_as_a_ticket_and_as_a_change(self):
+        self.raised("Undo change #1")
+        ((ticket, change),) = self.shown()
+        self.assertTrue(ticket.startswith("Ticket 1 – “Workflow verification”, solved, opened 2026-12-26 19:55 by peet.\nIt asked: Add a sentence to the fleet dashboard\n"), ticket)
+        self.assertIn("- service-desk: Change 500 is applied and closed: the runner applied the merge of pull request peet/homelab#158, commit ec6638183c.", ticket)
+        self.assertIn("- peet: Undo this change", ticket)
+        self.assertIn("Its solution: Done under change 500: approved, carried out and closed.", ticket)
+        self.assertIn("Change 500 is tied to it – “Workflow verification (ticket 1) (peet/homelab#158)”, closed. Pull request: https://git.example/peet/homelab/pulls/158", ticket)
+        self.assertNotIn("+secret", ticket)                        # a private note stays where it is
+        self.assertTrue(change.startswith("Change 1 – “responder: its fork's address”, closed.\nIts description: Pull request: https://git.example/peet/homelab/pulls/155"), change)
+
+    def test_however_the_owner_writes_it(self):
+        for words, numbers, pulls in (("Undo change #31", [31], []), ("as in ticket 30 and #31", [30, 31], []), ("Ticket no. 7, change number 12", [7, 12], []),
+                                      ("it was pr #158", [], [158]), ("pull request 158 and PR 160", [], [158, 160]),
+                                      ("https://git.sogode.com/peet/homelab/pulls/158 for ticket #31", [31], [158]), ("peet/homelab#158", [], [158]),
+                                      ("#foo, 30 days, 3 tickets, change-merge, #0, v1.2#3", [], []), ("#1 #2 #3 #4 #5 #1", [1, 2, 3], [])):
+            self.assertEqual(sd.references([words]), (numbers, pulls), words)
+
+    def test_a_pull_request_is_found_by_the_change_that_lists_it(self):
+        self.raised("Revert a change", "It was pr #158, I think.")
+        self.assertEqual(len(self.shown()[0]), 1)
+        self.assertTrue(self.shown()[0][0].startswith("Pull request 158 is the one change 500 lists.\nChange 500 – “Workflow verification (ticket 1) (peet/homelab#158)”, closed."))
+        self.raised("Revert another", "pull request 15")           # 155, 158 and 1580 all hold "pulls/15", and none is 15
+        self.assertEqual(self.shown()[-1], ["No change in GLPI lists pull request 15."])
+        self.raised("And both", "ticket 1's change, PR 155")
+        self.assertEqual(self.shown()[-1][-1], "Pull request 155 is the one change 1 lists, shown above.")
+
+    def test_what_the_owner_answers_is_followed_too(self):
+        self.w.responder.change = dict(self.w.responder.change, verdict="questions", questions="- Which change?")
+        number = self.raised("Undo it")
+        self.assertEqual(self.shown(), [None])
+        self.assertIn("The agent needs answers before it can write the change.", self.w.notes(number))
+        self.g.write(self.g.tickets[number], "<p>The one for ticket #1</p>", user="peet")
+        self.w.clock.advance(70)
+        self.w.run(200)
+        self.assertEqual([found and found[0][:8] for found in self.shown()], [None, "Ticket 1"])
+
+    def test_only_the_owners_words_are_followed(self):
+        number = self.raised("Read me ticket #1", "and change 500", team=[{"type": "User", "id": 99, "role": "requester"}])
+        self.assertEqual(self.shown(), [None])                     # a sender by mail does not get a ticket read out
+        self.g.write(self.g.tickets[number], "see ticket #1", user="someone-else")
+        self.g.write(self.g.tickets[number], "The agent asked about ticket #1")     # the desk's own words name tickets all day
+        self.g.tickets[number]["team"].append(dict(AGENT))
+        self.w.clock.advance(70)
+        self.w.run(200)
+        self.assertEqual(self.shown(), [None, None])
+        self.raised("Assigned to the owner, asked by another #1", team=[{"type": "User", "id": 99, "role": "requester"}, OWNER, AGENT])
+        self.assertEqual(self.shown()[-1], None)
+
+    def test_a_ticket_that_names_nothing_is_asked_as_before(self):
+        number = self.raised("Missing backups should be medium priority", "They are very high for 30 days, since #foo.")
+        self.assertEqual(self.shown(), [None])
+        self.raised(f"More about #{number}")                       # by then solved or not, it is a ticket like any other
+        self.assertTrue(self.shown()[-1][0].startswith(f"Ticket {number} – “Missing backups should be medium priority”"))
+        mine = self.raised("Mine", f"This is ticket {len(self.g.tickets) + 1}.")
+        self.assertEqual(self.shown()[-1], [f"GLPI has no ticket {mine} and no change {mine}."])   # itself is not looked up
+
+    def test_a_number_glpi_does_not_have_is_said(self):
+        self.raised("Undo change #77 and ticket 1")
+        self.assertEqual(self.shown()[0][0], "GLPI has no ticket 77 and no change 77.")
+        self.assertEqual(self.shown()[0][1][:8], "Ticket 1")
+
+    def test_what_glpi_will_not_give_holds_nothing_up(self):
+        self.g.fail_get = {self.first}                             # ticket 1 and change 1 cannot be read
+        number = self.raised("Undo change #1")
+        self.assertEqual(self.shown(), [None])
+        self.assertIn("its pull request is being opened", self.w.notes(number))
+        self.g.fail_get, self.g.refuse_tied = set(), True          # the ticket's changes cannot be read: the rest is shown
+        self.raised("Undo change #1 again")
+        self.assertIn("- peet: Undo this change", self.shown()[-1][0])
+        self.assertNotIn("is tied to it", self.shown()[-1][0])
+
+    def test_a_long_record_is_cut_and_only_a_few_are_looked_up(self):
+        for n in range(30):
+            self.g.write(self.g.tickets[self.first], "x" * 2000, user="peet")
+        self.raised("About #1, #500, #501, #502 and #503")
+        found = self.shown()[0]
+        self.assertEqual([text.split(" – ")[0] for text in found], ["Ticket 1", "Change 1", "Change 500", "Change 501"])
+        self.assertLessEqual(max(map(len, found)), sd.RELATED_TEXT)
+
+    def test_line_2_is_shown_them_for_a_ticket_a_person_raised(self):
+        self.raised("Grafana is slow again, as in ticket #1", kind="incident")
+        self.assertEqual(self.shown(), [])
+        self.assertEqual([found[0][:8] for found in self.shown("/investigate")], ["Ticket 1"])
+
+    def test_an_alert_names_nothing(self):
+        self.open_ticket(alert(title="systemd unit failed", summary="see ticket #1 and change 500"), wait=4000)
+        self.assertEqual(self.shown("/investigate"), [None])
+
+    def test_a_plan_is_shown_them_as_well(self):
+        self.d.implement = ""
+        self.raised("Plan the undoing of change #1", team=[REQUESTER, AGENT])
+        self.assertEqual([found[0][:8] for found in self.shown("/plan")], ["Ticket 1"])
+
+
 class PullRequestThatNeverCame(Base):
     """The ticket was told a pull request is being opened; if none comes, it is told that too."""
 

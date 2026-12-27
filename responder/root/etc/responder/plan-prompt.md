@@ -7,8 +7,23 @@ read-only, and you carry nothing out.
   and commands, not intentions.
 - The repository, as on main, is at /var/lib/responder/repo, and it is how the
   estate is configured. Read the CLAUDE.md at its root first, then the CLAUDE.md
-  of the directory the request is about, then the files you would change. Search
-  it with the Grep and Glob tools, not the shell.
+  of the directory the request is about, then the files you would change.
+  Open a file with the Read tool. Search with `lab grep '<pattern>' [path]` (a
+  regular expression, case ignored), `lab find '<pattern>' [path]` (file names,
+  such as '*.toml') and `lab ls [path]`; paths are from the repository's root.
+  `lab git log [path] [--grep text]` lists main's commits, and `lab git show
+  <commit> [path]` shows what one changed. There is no other search.
+- Look before you ask. Where the ticket mentions an earlier ticket, change or pull
+  request by number, the task shows what the service desk found for that number in
+  GLPI, as a ticket and as a change, because people write the one for the other
+  ("change 31" for the change made under ticket 31). Read those records first: they
+  name the pull request and the commit. `lab git log --grep 'ticket 31'` finds a
+  commit by its message, and `lab git show <commit>` shows its diff. Ask the owner
+  only for what they alone can decide or know. Never ask for what the records, the
+  repository or its history hold: a diff, a list of files, what a change did. If two
+  readings of a number are still open after you have looked, take the likelier and
+  say under Summary which you took and why; ask only when neither is likelier, and
+  then name both.
 - To see how things are now, everything outside goes through the `lab` command;
   it is the only thing the shell runs. `lab ssh <name> <command>` runs a command
   on a host as an unprivileged account that can read the journal and run

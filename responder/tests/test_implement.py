@@ -52,6 +52,52 @@ VERDICT: change
 """
 
 
+class Mirror(unittest.TestCase):
+    """The copy of main a run reads has main's history, which is how `lab git` shows what a change did."""
+
+    def setUp(self):
+        d = tempfile.TemporaryDirectory()
+        self.addCleanup(d.cleanup)
+        self.origin, self.copy = f"{d.name}/origin", f"{d.name}/repo"
+        os.makedirs(self.origin)
+        self.git(self.origin, "init", "-q", "-b", "main")
+        for n in (1, 2, 3):
+            self.commit(n)
+        self.saved = (responder.MIRROR, responder.CHECKOUT)
+        responder.MIRROR, responder.CHECKOUT = "file://" + self.origin, self.copy
+        self.addCleanup(lambda: setattr(responder, "MIRROR", self.saved[0]) or setattr(responder, "CHECKOUT", self.saved[1]))
+
+    def git(self, where, *args):
+        return subprocess.run(["git", "-C", where, "-c", "user.name=t", "-c", "user.email=t@example.invalid", *args],
+                              check=True, capture_output=True, text=True).stdout
+
+    def commit(self, n):
+        with open(f"{self.origin}/file", "w") as f:
+            f.write(f"{n}\n")
+        self.git(self.origin, "add", "-A")
+        self.git(self.origin, "commit", "-q", "-m", f"commit {n}")
+
+    def subjects(self):
+        return self.git(self.copy, "log", "--format=%s").split("\n")[:-1]
+
+    def test_a_first_copy_has_the_whole_history(self):
+        responder.refresh_checkout()
+        self.assertEqual(self.subjects(), ["commit 3", "commit 2", "commit 1"])
+
+    def test_a_copy_of_one_commit_gets_the_rest_once(self):
+        subprocess.run(["git", "clone", "-q", "--depth", "1", responder.MIRROR, self.copy], check=True, capture_output=True)
+        self.assertEqual(self.subjects(), ["commit 3"])            # as every copy was until 27 December 2026
+        self.commit(4)
+        responder.refresh_checkout()
+        self.assertEqual(self.subjects(), ["commit 4", "commit 3", "commit 2", "commit 1"])
+        self.assertFalse(os.path.exists(f"{self.copy}/.git/shallow"))
+        self.commit(5)
+        responder.refresh_checkout()                               # and a whole one is refreshed as ever
+        self.assertEqual(self.subjects()[0], "commit 5")
+        with open(f"{self.copy}/file") as f:
+            self.assertEqual(f.read(), "5\n")
+
+
 class Command(unittest.TestCase):
     def cmd(self, **kw):
         cmd = responder.claude_command("task", "system", **kw)
@@ -60,14 +106,14 @@ class Command(unittest.TestCase):
 
     def test_a_run_that_reads_can_write_nothing(self):
         cmd, allowed, denied = self.cmd()
-        self.assertEqual(allowed, ["Bash(lab *)", "Read", "Grep", "Glob"])
+        self.assertEqual(allowed, ["Bash(lab *)", "Read"])
         self.assertTrue({"Write", "Edit", "NotebookEdit"} <= set(denied))
         self.assertEqual((cmd[cmd.index("--max-turns") + 1], cmd[cmd.index("--max-budget-usd") + 1]), ("25", "0.50"))
         self.assertEqual(cmd[cmd.index("--permission-mode") + 1], "dontAsk")
 
     def test_a_run_that_implements_may_write_in_its_scratch_copy_alone(self):
         cmd, allowed, denied = self.cmd(edits="/var/lib/responder/implement/17", turns="60", budget="2.00")
-        self.assertEqual(allowed, ["Bash(lab *)", "Read", "Grep", "Glob", "Edit(//var/lib/responder/implement/17/**)"])
+        self.assertEqual(allowed, ["Bash(lab *)", "Read", "Edit(//var/lib/responder/implement/17/**)"])
         self.assertNotIn("Write", denied)          # a bare deny would beat the one rule that allows
         self.assertNotIn("Edit", denied)
         self.assertIn("NotebookEdit", denied)
