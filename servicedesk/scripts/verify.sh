@@ -82,6 +82,13 @@ pass "change-merge is $([[ $mode == 1 ]] && echo live || echo in shadow mode)"
 promotes=$($R "sed -n 's/^change_merge_promotes //p' /var/lib/change-merge-metrics/change-merge.prom")
 [[ -n $promotes ]] && pass "an approved pull request from the responder's fork is $([[ $promotes == 1 ]] && echo 'carried over and checked' || echo 'not carried over (shadow)')" \
   || bad "change-merge says whether it carries fork pull requests over" "no change_merge_promotes metric"
+boxed=$($R "sed -n 's/^change_merge_sandbox //p' /var/lib/change-merge-metrics/change-merge.prom")
+case $boxed in
+  2) pass "a commit from the agent's fork is checked in the sandbox before you are asked" ;;
+  1) pass "a commit from the agent's fork is checked in the sandbox, and the result only said (shadow)" ;;
+  0) pass "no sandbox: a commit from the agent's fork is checked after your approval" ;;
+  *) bad "change-merge says whether it uses the sandbox" "no change_merge_sandbox metric" ;;
+esac
 month=$($R "sed -n 's/^service_desk_ai_cost_month_usd //p' /var/lib/service-desk-metrics/service-desk.prom")
 [[ -n $month ]] && pass "what the models cost is kept by ticket: \$$month so far this month" \
   || bad "what the models cost is kept by ticket" "no service_desk_ai_cost_month_usd metric"

@@ -209,6 +209,7 @@ class Forgejo(Web):
         self.later = set()         # commits whose history has every merge: a checkout as main is now
         self.branches, self.branch_reply = {}, None   # branches made here by name; a (status, body) to refuse one with
         self.comment_reply = None                      # a (status, body) to refuse a comment with
+        self.sandbox, self.dispatch_reply = {}, None   # what the sandbox left on a commit; a (status, body) to refuse a dispatch with
 
     def add(self, number=131, body="Change: https://itsm.example/front/change.form.php?id=4", head="h1", checks="success", head_ref="branch", **more):
         self.pulls[number] = dict({"number": number, "title": "glpi-agent: 1.22", "body": body, "state": "open", "merged": False,
@@ -249,9 +250,20 @@ class Forgejo(Web):
                      user={"login": "change-bot"}, head_ref=body["head"])
             self.diffs[number] = self.diffs[source]
             return 201, self.pulls[number]
+        if path == f"/repos/{REPO}/actions/workflows/sandbox.yml/dispatches" and method == "POST":
+            return self.dispatch_reply or (204, None)
         status = re.fullmatch(rf"/repos/{REPO}/commits/(\w+)/status", path)
         if status:
-            return 200, {"state": self.checks.get(status.group(1), "pending")}
+            sha = status.group(1)
+            if sha not in self.sandbox:
+                return 200, {"state": self.checks.get(sha, "pending")}
+            # As Forgejo answers once a commit has more than one status: the worst of them, and each by its context.
+            each = [dict(self.sandbox[sha], context="sandbox / checks")]
+            if self.checks.get(sha, "pending") != "pending":
+                each.append({"context": "checks / checks (push)", "status": self.checks[sha]})
+            states = [x["status"] for x in each]
+            worst = "failure" if "failure" in states or "error" in states else "pending" if "pending" in states else "success"
+            return 200, {"state": worst, "statuses": each}
         comment = re.fullmatch(rf"/repos/{REPO}/issues/(\d+)/comments", path)
         if comment:
             return self.comment_reply or (201, {"id": 1})
@@ -339,13 +351,14 @@ class Base(unittest.TestCase):
 
     classic = False   # whether glpi.json names GLPI's classic API
     forks, promote = (), "live"   # the forks whose pull requests are carried over on approval, and whether they are
+    sandbox = ""                  # whether a fork's commit is checked in the sandbox before the owner is asked
 
     def merger(self, mode="live"):
         more = {"classic_url": self.g.url + "/v1", "classic_app_token": "app"} if self.classic else {}
         return cm.Merger({"glpi": dict({"url": self.g.url, "client_id": "c", "client_secret": "s", "username": "service-desk",
                                         "password": "p", "users": {"peet": OWNER}}, **more),
                           "forgejo_url": "https://git.example", "forgejo_token": "tok", "repos": [REPO], "mode": mode,
-                          "forks": list(self.forks), "promote": self.promote,
+                          "forks": list(self.forks), "promote": self.promote, "sandbox": self.sandbox,
                           "change_url": "https://itsm.example/front/change.form.php?id={id}",
                           "loki_url": self.loki.url if self.loki else "",
                           "state": os.path.join(self.dir.name, "state.json"), "prom": os.path.join(self.dir.name, "m.prom"),
@@ -1356,6 +1369,154 @@ class Carrying(Wired):
         self.action_log_works(False)
         self.run_once()
         self.assertEqual((self.branches(), list(self.f.pulls)), ([], [131]))
+
+
+
+class Sandboxed(Wired):
+    """A commit from the agent's fork is checked in the sandbox on talos before the owner is asked."""
+
+    forks, sandbox = (FORK,), "live"
+    run_url = f"https://git.example/{REPO}/actions/runs/7"
+    fork_pull, recorded_and_asked = Carrying.fork_pull, Carrying.recorded_and_asked
+    asked, branches, merges = Carrying.asked, Carrying.branches, Carrying.merges
+
+    def dispatches(self):
+        return [c[2] for c in self.f.to("POST", f"/api/v1/repos/{REPO}/actions/workflows/sandbox.yml/dispatches")]
+
+    def result(self, state, said, sha="h1"):
+        self.f.sandbox[sha] = {"status": state, "description": said, "target_url": self.run_url}
+
+    def test_the_owner_is_asked_once_the_checks_have_passed(self):
+        self.recorded_and_asked()
+        self.assertEqual(self.dispatches(), [{"ref": "main", "inputs": {"pull": "131", "sha": "h1"}}])
+        self.assertEqual(self.asked(), [])                         # nothing has come of it yet
+        self.assertIn("Its checks run in a sandbox first, with no network and no credentials, and I ask once they have passed", self.g.said(41))
+        self.assertNotIn("Read the diff before approving, because nothing else has", self.g.said(41))
+        self.run_once()
+        self.assertEqual((self.asked(), len(self.dispatches())), ([], 1))
+        self.result("success", "every check passed, with no network and no credentials")
+        self.run_once()
+        (ask,) = self.asked()
+        self.assertIn("its checks have passed in a sandbox with no network and no credentials", ask[2]["submission_comment"])
+        self.assertIn("What is left for you is whether it is the right change.", ask[2]["submission_comment"])
+        self.assertIn(f"The checks passed on commit h1 in a sandbox on talos, with no network and no credentials: {self.run_url}", self.g.said(41))
+        self.assertEqual((self.metric("sandbox"), self.metric("sandbox_passed_total")), (2, 1))
+        self.run_once()
+        self.assertEqual((len(self.asked()), len(self.dispatches())), (1, 1))
+
+    def test_failed_checks_end_it_before_anyone_is_asked(self):
+        self.recorded_and_asked()
+        self.result("failure", "failed: Ansible lint; the service desk's tests pass")
+        self.run_once()
+        self.run_once()
+        change = self.g.changes[41]
+        self.assertEqual((self.asked(), self.f.pulls[131]["state"], change["status"]), ([], "closed", {"id": 13}))
+        self.assertIn("Checks failed before approval: failed: Ansible lint; the service desk's tests pass", change["content"])
+        self.assertIn("Pull request: https://git.example/peet/homelab/pulls/131", change["content"])     # what it listed is still there
+        self.assertIn("The checks failed on commit h1 in the sandbox on talos: failed: Ansible lint", self.g.said(41))
+        self.assertIn("nobody was asked: I have closed it and ended this change", self.g.said(41))
+        self.assertIn("The service desk passes the failed checks to the agent", self.g.said(41))
+        self.assertIn("the checks failed on pull request peet/homelab#131 before you were asked", self.g.heard())
+        self.assertEqual((self.metric("sandbox_failed_total"), self.metric("sandbox_dropped_total"), self.branches()), (1, 1, []))
+
+    def test_a_sandbox_that_says_nothing_does_not_hold_the_asking_for_ever(self):
+        self.recorded_and_asked()
+        self.run_once(1500)
+        self.assertEqual(self.asked(), [])
+        self.run_once(400)
+        (ask,) = self.asked()
+        self.assertIn("nothing has checked it yet: read its diff first", ask[2]["submission_comment"])
+        self.assertIn("The sandbox checks gave no result for commit h1 in 30 minutes, so nothing has checked it.", self.g.said(41))
+        self.assertEqual(self.metric("sandbox_unanswered_total"), 1)
+
+    def test_a_sandbox_that_could_not_run_is_no_verdict_on_the_commit(self):
+        self.recorded_and_asked()
+        self.result("error", "could not run: pull request 131 could not be fetched")
+        self.run_once()
+        (ask,) = self.asked()
+        self.assertIn("nothing has checked it yet", ask[2]["submission_comment"])
+        self.assertIn("The sandbox on talos could not check commit h1: could not run: pull request 131 could not be fetched", self.g.said(41))
+        self.assertEqual(self.f.pulls[131]["state"], "open")
+
+    def test_a_dispatch_forgejo_refuses_is_said_and_the_owner_is_asked_as_before(self):
+        self.f.dispatch_reply = (404, {"message": "workflow not found"})
+        self.recorded_and_asked()
+        (ask,) = self.asked()
+        self.assertIn("nothing has checked it yet", ask[2]["submission_comment"])
+        self.assertIn("I could not start the sandbox checks for commit h1 of pull request peet/homelab#131 (HTTP 404)", self.g.said(41))
+
+    def test_a_new_commit_is_checked_anew(self):
+        self.recorded_and_asked()
+        self.f.push(head="h2", text=diff(blob="7777777", at=9), checks="pending")
+        self.run_once()
+        self.assertEqual([d["inputs"]["sha"] for d in self.dispatches()], ["h1", "h2"])
+
+    def test_the_sandbox_status_is_not_one_of_the_checks_that_merge_it(self):
+        self.recorded_and_asked()
+        self.result("success", "every check passed")
+        self.run_once()
+        self.g.answer_all(41)
+        self.run_once()
+        self.run_once()                           # carried over: the commit has the sandbox's status and no other yet
+        self.assertEqual(self.merges(), [])
+        self.f.checks["h1"] = "success"
+        self.run_once()
+        self.assertEqual(self.merges()[0][2]["head_commit_id"], "h1")
+
+    def test_a_pull_request_a_person_opened_is_not_sent_to_the_sandbox(self):
+        self.f.add(body="")
+        self.run_once()
+        self.run_once()
+        self.assertEqual((self.dispatches(), len(self.asked())), ([], 1))
+
+
+class SandboxedInShadow(Sandboxed):
+    """In shadow the result is said on the change and nothing follows from it."""
+
+    sandbox = "shadow"
+
+    def test_the_owner_is_asked_once_the_checks_have_passed(self):
+        self.recorded_and_asked()
+        self.assertEqual((len(self.dispatches()), len(self.asked())), (1, 1))      # asked at once, as before
+        self.assertIn("nothing has checked it yet", self.asked()[0][2]["submission_comment"])
+        self.assertIn("Read the diff before approving, because nothing else has", self.g.said(41))
+        self.result("success", "every check passed")
+        self.run_once()
+        self.assertIn("The checks passed on commit h1 in a sandbox on talos", self.g.said(41))
+        self.assertEqual((self.metric("sandbox"), len(self.asked())), (1, 1))
+
+    def test_failed_checks_end_it_before_anyone_is_asked(self):
+        self.recorded_and_asked()
+        self.result("failure", "failed: Ansible lint")
+        self.run_once()
+        self.assertIn("The checks failed on commit h1 in the sandbox on talos: failed: Ansible lint", self.g.said(41))
+        self.assertIn("Shadow mode: this is said and nothing else follows from it.", self.g.said(41))
+        self.assertEqual((self.f.pulls[131]["state"], self.g.changes[41]["status"], self.metric("sandbox_dropped_total")), ("open", {"id": 1}, 0))
+        self.g.answer_all(41)                     # and an approval still carries it over and merges it on its real checks
+        self.run_once()
+        self.f.checks["h1"] = "success"
+        self.run_once()
+        self.run_once()
+        self.assertEqual(self.merges()[0][2]["head_commit_id"], "h1")
+
+    def test_a_sandbox_that_says_nothing_does_not_hold_the_asking_for_ever(self):
+        self.recorded_and_asked()
+        self.assertEqual(len(self.asked()), 1)
+
+    def test_a_sandbox_that_could_not_run_is_no_verdict_on_the_commit(self):
+        self.recorded_and_asked()
+        self.result("error", "could not run: no bwrap")
+        self.run_once()
+        self.assertIn("The sandbox on talos could not check commit h1: could not run: no bwrap", self.g.said(41))
+
+    def test_a_dispatch_forgejo_refuses_is_said_and_the_owner_is_asked_as_before(self):
+        self.f.dispatch_reply = (404, {"message": "workflow not found"})
+        self.recorded_and_asked()
+        self.assertEqual(len(self.asked()), 1)
+        self.assertIn("I could not start the sandbox checks", self.g.said(41))
+
+    def test_the_sandbox_status_is_not_one_of_the_checks_that_merge_it(self):
+        pass   # the failing case above covers it: a failed sandbox status did not stop the merge
 
 
 class CarryingInShadow(Carrying):

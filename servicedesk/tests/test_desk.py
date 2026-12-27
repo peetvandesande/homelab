@@ -1911,6 +1911,38 @@ class Implementing(Base):
         self.w.run(300)
         self.assertEqual(len(self.asked()), 2)                              # once for a refusal
 
+    def unchecked(self, ticket, number=40, said="failed: Ansible lint; the service desk's tests pass"):
+        """change-merge's part when the sandbox checks fail: the change ended as refused, nobody asked,
+        and what failed in its description."""
+        self.g.changes[number] = {"id": number, "name": "A change", "external_id": None, "status": {"id": 13},
+                                  "content": f"<p>Pull request: https://git.example/peet/homelab/pulls/9</p><p>Checks failed before approval: {said}</p>",
+                                  "team": [], "followups": [], "solutions": [], "sla_ttr": None, "category": None, "validations": []}
+        self.g.links.append((number, ticket))
+        self.w.clock.advance(400)
+        self.w.run(300)
+
+    def test_checks_that_failed_before_approval_go_back_to_the_agent(self):
+        self.d.feedback = True
+        number = self.mailed()
+        self.unchecked(number)
+        first, second = self.asked()
+        self.assertEqual((first[3]["amend"], second[3]["amend"]), (False, True))
+        self.assertIn("The checks, run on change 40 before the owner was asked: failed: Ansible lint; the service desk's tests pass", second[3]["notes"])
+        self.assertNotIn("The owner, refusing", second[3]["notes"])
+        notes = self.w.notes(number)
+        self.assertIn("The checks failed on change 40 (https://itsm.example/front/change.form.php?id=40) before you were asked: “failed: Ansible lint", notes)
+        self.assertIn("what it writes is checked again before you are asked", notes)
+        self.assertNotIn("You refused", notes)
+        scored = [(r["line"], r["result"], r["gap"]) for r in self.d.q("select * from scores")]
+        self.assertEqual(scored, [("plan", "miss", "agent")])               # its own checks: nothing was missing but the agent's care
+
+    def test_a_refusal_in_the_owners_words_comes_before_what_the_description_says(self):
+        number = self.mailed()
+        self.refuse(number)
+        self.g.changes[40]["content"] = "<p>Checks failed before approval: failed: nothing</p>"
+        self.assertEqual(self.d.refusal(40), "Only the OVH ones, please.")
+        self.assertIn("You refused change 40", self.w.notes(number))
+
     def test_a_refusal_with_no_reason_stays_with_the_owner(self):
         number = self.mailed()
         self.refuse(number, why="")
@@ -1981,6 +2013,15 @@ class ImplementingInShadow(Implementing):
         self.refuse(number)
         self.assertEqual(len(self.asked()), 1)
         self.assertIn("Nothing was changed for this ticket", self.w.notes(number))
+
+    def test_checks_that_failed_before_approval_go_back_to_the_agent(self):
+        number = self.mailed()                           # nor one whose checks could fail
+        self.unchecked(number)
+        self.assertEqual(len(self.asked()), 1)
+        self.assertIn("Nothing was changed for this ticket", self.w.notes(number))
+
+    def test_a_refusal_in_the_owners_words_comes_before_what_the_description_says(self):
+        pass
 
     def test_after_three_runs_a_refusal_is_the_owners_and_their_assignment_still_amends(self):
         pass

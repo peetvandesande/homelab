@@ -1,0 +1,81 @@
+#!/usr/bin/env bash
+# Run the repository's checks on a commit nobody has reviewed, where it can reach nothing.
+#
+#   TOKEN=<the job's token> homelab-sandbox-checks <pull request> <commit>
+#
+# The commit is fetched from the repository's own copy of the pull request (refs/pull/N/head),
+# never from the fork, into a clone with no hooks. The checks then run under bubblewrap: no
+# network, no credentials, a read-only system and nothing of the runner's account. OpenTofu
+# gets its providers from a copy made beforehand from main, since it cannot download them there.
+#
+# It prints the checks' own output, then one last line that begins "sandbox:" and says what came
+# of it. Exit 0 if every check passed, 1 if one failed or they ran out of time, 2 if they could
+# not be run at all.
+set -euo pipefail
+
+pull=${1:-} sha=${2:-}
+[[ $pull =~ ^[0-9]{1,6}$ && $sha =~ ^[0-9a-f]{40}$ ]] || { echo "usage: homelab-sandbox-checks <pull request> <commit>" >&2; exit 2; }
+: "${TOKEN:?the token to read the repository with}"
+repo_url=${SANDBOX_REPO_URL:-https://git.sogode.com/peet/homelab.git}
+home=${SANDBOX_HOME:-/var/lib/forgejo-runner/sandbox}
+limit=${SANDBOX_SECONDS:-1500}
+
+could_not() { echo "sandbox: could not run: $1"; exit 2; }
+
+mkdir -p "$home/providers"
+work=$(mktemp -d "$home/run.XXXXXX")
+trap 'rm -rf "$work"' EXIT
+
+# The token is in git's environment and nowhere else: not in an argument, not in the clone's config.
+quiet_git() {
+  GIT_CONFIG_COUNT=2 GIT_CONFIG_KEY_0=http.extraHeader GIT_CONFIG_VALUE_0="Authorization: token $TOKEN" \
+    GIT_CONFIG_KEY_1=core.hooksPath GIT_CONFIG_VALUE_1=/dev/null GIT_TERMINAL_PROMPT=0 git "$@"
+}
+git init -q "$work/tree"
+quiet_git -C "$work/tree" fetch -q --no-tags --no-recurse-submodules "$repo_url" \
+  "+refs/pull/$pull/head:refs/sandbox/head" "+refs/heads/main:refs/sandbox/main" || could_not "pull request $pull could not be fetched"
+got=$(git -C "$work/tree" rev-parse refs/sandbox/head)
+[[ $got == "$sha" ]] || could_not "pull request $pull is at ${got:0:10} now, not at ${sha:0:10}"
+git -C "$work/tree" -c core.hooksPath=/dev/null -c advice.detachedHead=false checkout -q --detach "$sha"
+
+# The providers main asks for, fetched here where there is a network, from main's own files.
+mkdir "$work/main"
+git -C "$work/tree" archive refs/sandbox/main infra/tofu | tar -x -C "$work/main"
+env -u TOKEN tofu -chdir="$work/main/infra/tofu" providers mirror "$home/providers" >/dev/null 2>&1 \
+  || echo "note: the copy of OpenTofu's providers could not be refreshed"
+printf 'provider_installation {\n  filesystem_mirror {\n    path = "/providers"\n  }\n}\n' > "$work/tofu.rc"
+
+set +e
+env -i bwrap --unshare-all --die-with-parent --new-session --cap-drop ALL --hostname sandbox \
+  --ro-bind /usr /usr --symlink usr/bin /bin --symlink usr/sbin /sbin --symlink usr/lib /lib --symlink usr/lib64 /lib64 \
+  --ro-bind /opt/ci /opt/ci \
+  --ro-bind /etc/alternatives /etc/alternatives --ro-bind /etc/passwd /etc/passwd --ro-bind /etc/group /etc/group \
+  --ro-bind-try /etc/ld.so.cache /etc/ld.so.cache --ro-bind-try /etc/localtime /etc/localtime \
+  --proc /proc --dev /dev --tmpfs /tmp --tmpfs /run --dir /home/sandbox \
+  --bind "$work/tree" /work --ro-bind "$home/providers" /providers --ro-bind "$work/tofu.rc" /etc/tofu.rc \
+  --chdir /work \
+  --setenv PATH /usr/local/bin:/usr/bin:/bin --setenv HOME /home/sandbox --setenv LANG C.UTF-8 \
+  --setenv TF_CLI_CONFIG_FILE /etc/tofu.rc --setenv GIT_CONFIG_NOSYSTEM 1 \
+  /usr/bin/timeout --kill-after=30 "$limit" /bin/bash infra/scripts/ci-checks.sh > "$work/out.log" 2>&1
+code=$?
+set -e
+cat "$work/out.log"
+
+# The names of the checks that failed, as the checks printed them. They come from a file of the
+# commit under review, so they are cut down to plain words before anything repeats them.
+failed=$(awk '/^== /{label=substr($0, 4)} /^   FAIL$/{print label}' "$work/out.log" \
+  | tr -cd "A-Za-z0-9 ,.'\n-" | cut -c1-60 | paste -sd ';' | sed 's/;/; /g' | cut -c1-180)
+if (( code == 0 )); then
+  echo "sandbox: every check passed, with no network and no credentials"
+  exit 0
+fi
+if (( code == 124 || code == 137 )); then
+  echo "sandbox: failed: the checks did not finish in $limit seconds"
+  exit 1
+fi
+if [[ -z $failed ]]; then
+  echo "sandbox: could not run: the checks did not start (exit $code)"
+  exit 2
+fi
+echo "sandbox: failed: $failed"
+exit 1

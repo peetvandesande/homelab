@@ -72,6 +72,11 @@ APPROVAL_WAIT = 7 * 86400         # a proposed runbook nobody answers is dropped
 REBOOT_PAUSE = 600                # a guest's alerts are paused this long at most for a reboot the owner approved
 CHANGES_EVERY = 300       # a ticket with the owner is asked for the changes tied to it this often
 # A change the agent wrote and the owner refused with a reason is the agent's again.
+# What change-merge writes into the description of a change it ended because the checks failed in the
+# sandbox, before the owner was asked. The desk reads it back, as change-merge reads a description's first line.
+SANDBOX_LINE = re.compile(r"Checks failed before approval:[ \t]*([^\n<]{1,300})")
+AGENT_UNCHECKED = ("So the agent takes this ticket up again, with what failed: it amends the change it wrote, "
+                   "and what it writes is checked again before you are asked.")
 AGENT_REFUSED = ("So the agent takes this ticket up again, with what you said: it amends the change it wrote, "
                  "and what it writes waits for your approval as the first did.")
 PLAN_PICKED_UP = "The planning agent has picked this ticket up. It reads and writes a plan; it changes nothing."
@@ -1660,6 +1665,12 @@ class Desk:
                 words = one_line(plain(v.get("approval_comment")), 1500) or words
         return words
 
+    def unchecked(self, number):
+        """Which checks failed on a change's commit in the sandbox, before the owner was asked, as
+        change-merge wrote it into the change's description. '' if it wrote none."""
+        found = SANDBOX_LINE.search(plain((self.glpi.get(number, "Change") or {}).get("content")))
+        return one_line(found.group(1), 300) if found else ""
+
     def refused(self, t, number, named):
         """The change the agent wrote for this ticket was refused. With the owner's reason the agent has
         the ticket again, and that run amends what it wrote; with none there is nothing to go on, and
@@ -1669,8 +1680,16 @@ class Desk:
         if not self.implement or not last or last["outcome"] != "change":
             return False
         why = self.refusal(number)
-        if not why:
+        failed = "" if why else self.unchecked(number)
+        if not why and not failed:
             return False
+        if failed:   # nobody refused it: its checks did, before anyone was asked
+            self.set_kv(f"refused:{t['id']}", {"change": number, "why": failed, "checks": True})
+            wrote = self.one("select * from said where ticket = ? and line = 'plan' and words like 'change:%' and id not in "
+                             "(select said from scores) order by id desc limit 1", t["id"])
+            if wrote and self.feedback:
+                self.score(wrote, t, "miss", one_line(f"Its checks failed before approval: {failed}", 300), "agent")
+            return self.to_agent(t, f"The checks failed on {named} before you were asked: “{failed}”\n\n{AGENT_UNCHECKED}")
         self.set_kv(f"refused:{t['id']}", {"change": number, "why": why})   # the next run amends, whoever starts it
         wrote = self.one("select * from said where ticket = ? and line = 'plan' and words like 'change:%' and id not in "
                          "(select said from scores) order by id desc limit 1", t["id"])
@@ -2633,7 +2652,9 @@ class Desk:
         refusal = self.kv(f"refused:{t['id']}")
         amend = isinstance(refusal, dict)
         if amend and refusal["why"] not in notes:
-            ask["notes"] = f"{notes}\nThe owner, refusing change {refusal['change']}: {refusal['why']}".strip()
+            who = (f"The checks, run on change {refusal['change']} before the owner was asked" if refusal.get("checks")
+                   else f"The owner, refusing change {refusal['change']}")
+            ask["notes"] = f"{notes}\n{who}: {refusal['why']}".strip()
         try:
             if self.implement:
                 answer = self.implementer.call("POST", "/implement", dict(ask, propose=self.implement == "live", amend=amend))

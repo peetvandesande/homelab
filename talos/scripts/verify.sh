@@ -29,4 +29,15 @@ groups=$(on id -Gn forgejo-runner)
 on 'test ! -e /etc/sudoers.d/forgejo-runner && ! command -v bws >/dev/null' \
   && pass "no sudo rule, no Bitwarden client" || bad "no sudo rule, no Bitwarden client" "found"
 
+echo "== the sandbox a commit under review is checked in"
+box() { on "runuser -u forgejo-runner -- env -i bwrap --unshare-all --die-with-parent --ro-bind /usr /usr --symlink usr/bin /bin --symlink usr/lib /lib --symlink usr/lib64 /lib64 --proc /proc --dev /dev --tmpfs /tmp /bin/sh -c '$1'" 2>/dev/null; }
+on 'test -x /usr/local/bin/homelab-sandbox-checks && command -v bwrap >/dev/null' \
+  && pass "bubblewrap and the sandbox checks are installed" || bad "bubblewrap and the sandbox checks are installed" "missing: ci.yml --limit talos"
+[[ $(box 'echo in') == in ]] && pass "the runner's account can start a sandbox" || bad "the runner's account can start a sandbox" "bwrap would not start"
+[[ $(box 'grep -c -v -E "^ *lo:|Inter-|face" /proc/net/dev') == 0 ]] \
+  && pass "it has no network but its own loopback" || bad "it has no network but its own loopback" "$(box 'cat /proc/net/dev' | tail -n +3 | cut -d: -f1 | tr -d ' ' | tr '\n' ' ')"
+[[ $(box 'ls /var/lib/forgejo-runner /etc/forgejo-runner 2>/dev/null | wc -l') == 0 ]] \
+  && pass "it sees none of the runner's keys or secrets" || bad "it sees none of the runner's keys or secrets" "something is visible"
+[[ -z $(box 'env | grep -i -E "token|secret|key" || true') ]] && pass "its environment holds no token" || bad "its environment holds no token" "found one"
+
 echo; (( fail )) && echo "$fail check(s) failed" || echo "all checks passed"; exit $fail

@@ -59,3 +59,8 @@ servicedesk_change_merge_loki: https://loki.home:3100
 servicedesk_change_merge_forks:
   - responder-bot/homelab
 servicedesk_change_merge_promote: live
+# Checks before review: a commit from one of those forks is checked in a sandbox on talos, with no network
+# and no credentials, before the owner is asked. `shadow`: the result is said on the change and nothing
+# follows from it. `live`: the owner is asked once the checks have passed, and a failure ends the change
+# and gives the agent a round. Empty: no sandbox.
+servicedesk_change_merge_sandbox: shadow

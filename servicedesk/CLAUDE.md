@@ -557,8 +557,9 @@ the forks in `servicedesk_change_merge_forks`, which is responder-bot's alone, a
 `change-merge` opened itself:
 
 1. The change says where the pull request comes from and that nothing has checked it, and the
-   owner is asked in those words. The approval is what lets talos run that code, so the diff is
-   read first.
+   owner is asked in those words. The approval is what lets talos run that code with its reach, so
+   the diff is read first. With the sandbox live ("Checked before you are asked" below) the checks
+   have passed there before the owner is asked, and the words say so.
 2. On the approval, `promote:pull-request` goes in the action log, the approved commit becomes the
    branch `agent/<number>-<its branch>` of this repository, and a pull request is opened for it
    with the same description. That is done through Forgejo's API: nothing is cloned, and none of
@@ -585,6 +586,46 @@ and carried over, nobody is asked, and a person pushes the branch as they did be
 that way and is `live` now. The calls were tried on 26 December 2026 against a throwaway repository
 with a real fork: a branch made from the commit of a fork's pull request, a pull request for it
 with the same diff, the fork's closed, and the branch deleted again.
+
+### Checked before you are asked
+
+Approve, then check left the owner reading a diff nothing had run (decided 25 December 2026). Since
+27 December 2026 a commit from a fork on the list is checked first, where it can reach nothing
+(`servicedesk_change_merge_sandbox`, `CHANGE_MERGE_SANDBOX`):
+
+1. `change-merge` starts the workflow `sandbox.yml` on `main` for the pull request and its commit
+   (a dispatch through Forgejo's API). The workflow is always main's own; the commit is data.
+2. On talos, `homelab-sandbox-checks` fetches the commit from this repository's own copy of the pull
+   request, never from the fork, and runs `infra/scripts/ci-checks.sh` on it under bubblewrap: no
+   network, no credentials, a read-only system and nothing of the runner's account (`talos/CLAUDE.md`).
+3. The job leaves the status `sandbox / checks` on the commit, with the checks that failed by name,
+   and `change-merge` says on the change what came of it, once for each commit.
+
+What follows depends on the mode:
+
+- **`shadow`**, which is how it ships: the result is said on the change and nothing else follows.
+  The owner is asked at once, in the old words.
+- **`live`**: the owner is asked only once the checks have passed, and the request says so – what is
+  left for them is whether it is the right change. **If they fail**, nobody is asked: the pull request
+  is closed, the change ends as refused with `Checks failed before approval: …` in its description,
+  and the desk gives the agent its next round with those words ("Refused with a reason" above: the same
+  round, the same limit, and the feedback loop scores it a miss of the agent's own). A sandbox that
+  could not run, could not be started or says nothing for thirty minutes is no verdict: the owner is
+  asked in the old words, and the change says nothing has checked the commit.
+- Empty: no sandbox, as before.
+
+After the approval nothing changes: the commit is carried over, checked on talos with its reach, and
+merged. The sandbox's status is on the same commit, so `change-merge` leaves it out when it reads
+whether the checks passed: a failed sandbox run in shadow does not stop an approved merge.
+
+What the agent learns from a failure is the names of the checks that failed, not their output: it
+cannot run them itself. A change of the agent's that needs a new OpenTofu provider fails there too,
+since the sandbox has only the providers main asks for.
+
+**Tried on 27 December 2026 against a throwaway repository with a real fork**: a dispatch starts the
+job from main for a commit of a fork's pull request, the job fetches that commit from the base
+repository, and its own token may leave a status on it. **Not yet tried**: the sandbox itself on
+talos, which needs `ci.yml --limit talos` first – that is what shadow is for.
 
 ### Closing on evidence
 
@@ -650,8 +691,8 @@ its change may be the fix, but only its resolve proves it (invariant 2).
    too: that closes the minute between a push and the next look. For a pull request from a fork
    it holds from the first look, so only an approval given after the change said what it covers counts.
 4. **One repository, and no fork is merged as it is.** `servicedesk_change_merge_repos` lists
-   `peet/homelab`. A pull request from a fork is never merged: the checks never ran on it
-   (`responder/CLAUDE.md` invariant 9). One from a fork on the list is carried over on approval
+   `peet/homelab`. A pull request from a fork is never merged: the checks never ran on it with
+   talos's reach (`responder/CLAUDE.md` invariant 9), and a pass in the sandbox is no substitute. One from a fork on the list is carried over on approval
    (above), and what is merged is the pull request made here, once its checks have passed.
    A draft, a closed one and one not into `main` are refused too.
 5. **The action log first.** `merge:pull-request`, with the change as the trigger and the commit, is
@@ -663,6 +704,8 @@ its change may be the fix, but only its resolve proves it (invariant 2).
    in GLPI, or root on glpi, can merge a pull request that names a change and has passed its checks.
    Where carrying over is live, the token does push a branch, on purpose: the commit the owner
    approved. So an approval in GLPI then also decides **what talos runs**, before anything is merged.
+   The sandbox does not change that: there the token starts a workflow that is main's own, and the
+   unapproved commit runs only where it can reach nothing.
 7. **One change for a pull request, and its text is untrusted.** The change it opened is saved before
    anything else is tried, so a description Forgejo will not take is retried with the same change
    and never answered with a second. The title, author and branch are escaped, and cannot add a

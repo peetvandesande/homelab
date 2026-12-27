@@ -48,6 +48,7 @@
       LOKI_URL={{ servicedesk_change_merge_loki }}
       CHANGE_MERGE_FORKS={{ servicedesk_change_merge_forks | join(' ') }}
       CHANGE_MERGE_PROMOTE={{ servicedesk_change_merge_promote }}
+      CHANGE_MERGE_SANDBOX={{ servicedesk_change_merge_sandbox }}
     dest: /etc/change-merge/change-merge.env
     owner: root
     group: root

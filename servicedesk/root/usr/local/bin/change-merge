@@ -80,6 +80,12 @@ EVERY = 60                 # seconds between looks at GLPI
 ACCEPTED, REFUSED = 3, 4   # a validation's status, and a change's global one
 CLOSED, REVIEW, TESTING, CANCELLED = 6, 8, 11, 14
 TURNED_DOWN = 13           # the status of a change the owner refused
+# Checks before review: a commit from the agent's fork is checked in a sandbox on talos before the owner
+# is asked. The workflow is started on main and leaves this status on the commit.
+SANDBOX_WORKFLOW, SANDBOX_CONTEXT = "sandbox.yml", "sandbox / checks"
+SANDBOX_WAIT = 1800        # with no result after this, the owner is asked as if there were no sandbox
+SANDBOX_LINE = "Checks failed before approval:"   # in a change's description: the service desk reads it back
+SANDBOX_MODES = ("shadow", "live")
 OVER = {5, 6, 8, 13, 14}   # applied, closed, in review, refused, cancelled: nothing is merged for these
 ENDED = {6, 13, 14}        # closed, refused, cancelled: a merged change a person ended is followed no further
 APPLY_WAIT = 2 * 3600      # a merge the action log has not shown applied by then is left in review
@@ -291,6 +297,8 @@ class Merger:
         self.live = config.get("mode", "live") == "live"
         self.forks = set(config.get("forks") or [])   # the forks whose pull requests are carried over on approval
         self.promotes = self.live and bool(self.forks) and config.get("promote") == "live"
+        mode = str(config.get("sandbox") or "").lower()
+        self.sandbox = mode if mode in SANDBOX_MODES and self.live else ""
         self.listed = re.compile(r"Pull request:\s*" + re.escape(config["forgejo_url"]) + rf"/({REPO})/pulls/([0-9]{{1,9}})(?![0-9A-Za-z/])")
         self.names = re.compile(r"Change:\s*" + re.escape(config["change_url"].format(id="")) + r"([0-9]{1,9})(?![0-9])")
         self.ticket_url = config.get("ticket_url") or config["change_url"].replace("change.form", "ticket.form")
@@ -584,8 +592,12 @@ class Merger:
             first = [f"Whoever opened pull request {name} merges it by rebase, once its checks have passed on the head commit. "
                      "Nobody is asked: the owner approved this kind of change beforehand."]
         elif self.fork(p) in self.forks and self.promotes:
-            first = [f"{self.owner_name} approves this change, having read the diff: it comes from a fork and nothing has checked it. The approval covers the diff as it is then.",
-                     f"change-merge pushes the approved commit to {name.rsplit('#', 1)[0]} as a branch and opens a pull request for it there, where the checks run on talos for the first time.",
+            boxed = self.sandbox == "live"
+            first = ([f"The checks run on the commit in a sandbox on talos, with no network and no credentials. If they fail, nobody is asked and the pull request is closed.",
+                      f"{self.owner_name} approves this change. The approval covers the diff as it is then."] if boxed else
+                     [f"{self.owner_name} approves this change, having read the diff: it comes from a fork and nothing has checked it. The approval covers the diff as it is then."]) + [
+                     f"change-merge pushes the approved commit to {name.rsplit('#', 1)[0]} as a branch and opens a pull request for it there, where the checks run on talos "
+                     + ("again, this time with its reach." if boxed else "for the first time."),
                      "change-merge merges that pull request by rebase, once its checks have passed. If they fail it closes it, and this change is cancelled."]
         else:
             first = [f"{self.owner_name} approves this change. The approval covers the diff as it is then: if the diff changes afterwards, it needs approving again.",
@@ -636,7 +648,12 @@ class Merger:
     def ask(self, number, s, p, name):
         """Ask the owner to approve a change this program opened. GLPI lets only them answer."""
         fork, title = self.fork(p), one_line(p.get("title"), 120)
-        words = (f"Approve to have pull request {name}, “{title}”, pushed to {name.rsplit('#', 1)[0]}, checked on talos and merged once its checks "
+        passed = self.sandbox == "live" and (s.get("sandbox") or {}).get("state") == "passed"
+        words = (f"Approve to have pull request {name}, “{title}”, pushed to {name.rsplit('#', 1)[0]}, checked on talos again and merged once its "
+                 f"checks have passed. It comes from {quiet(fork, 80)}, and its checks have passed in a sandbox with no network and no credentials. "
+                 "What is left for you is whether it is the right change."
+                 if fork and passed else
+                 f"Approve to have pull request {name}, “{title}”, pushed to {name.rsplit('#', 1)[0]}, checked on talos and merged once its checks "
                  f"have passed. It comes from {quiet(fork, 80)} and nothing has checked it yet: read its diff first."
                  if fork else f"Approve to merge pull request {name}, “{title}”, once its checks have passed.")
         try:
@@ -699,7 +716,9 @@ class Merger:
             self.tell(number, s, f"plan:{plan}", (
                 (f"Pull request {name} comes from {quiet(fork, 80)}, a fork, where no checks have run. When {self.owner_name} approves this change I will "
                  f"push its commit to {repo} as a branch, where the checks run on talos for the first time, open a pull request for it there and merge "
-                 f"that once they have passed. Read the diff before approving, because nothing else has: {what}" if fork and self.promotes else
+                 f"that once they have passed. " + ("Its checks run in a sandbox first, with no network and no credentials, and I ask once they have passed: "
+                                                     if self.sandbox == "live" and fork in self.forks else
+                                                     "Read the diff before approving, because nothing else has: ") + what if fork and self.promotes else
                  f"Pull request {name} comes from {quiet(fork, 80)}, a fork, where no checks have run: {what}Shadow mode: I would ask {self.owner_name} "
                  f"now, and on their approval push its commit to {repo}, have it checked on talos and merge it. As it is, a person pushes it to {repo} first. "
                  if fork else f"When {self.owner_name} approves this change I will merge pull request {name}, {what}")
@@ -709,6 +728,13 @@ class Merger:
                 + ((" An approval given before I had said here what it covers does not count" if first else
                     " The diff has changed since it was approved, so that approval no longer counts")
                    + (", and I am asking again." if asking else ". Ask for approval again.") if late else "")))
+        if fork in self.forks and self.sandbox and s.get("mine") and not s.get("approved"):
+            came = self.sandboxed(number, s, repo, pr, name, head)
+            if self.sandbox == "live" and self.promotes and not s.get("asked"):
+                if came == "waiting":
+                    return
+                if came == "failed":
+                    return self.unchecked(item, number, s, repo, pr, name, head)
         if self.live and s.get("mine") and not s.get("asked") and not self.standard(p) and (self.promotes or not fork):
             return self.ask(number, s, p, name)
         if fork and self.live and self.promotes and s.get("mine") and item.get("global_validation") == REFUSED:
@@ -727,6 +753,86 @@ class Merger:
         if fork:
             return self.promote(number, s, p, repo, pr, name, fork)
         self.merge(number, s, p, repo, pr, name)
+
+    def sandboxed(self, number, s, repo, pr, name, head):
+        """Have a commit from the agent's fork checked in the sandbox on talos, once for each commit, and
+        say on the change what came of it. passed, failed, waiting, or none when it gave no result:
+        could not be started, could not run the checks, or did not answer in time."""
+        box = s.get("sandbox") or {}
+        if box.get("head") != head:
+            box = s["sandbox"] = {"head": head, "at": self.clock(), "state": "waiting"}
+            try:
+                self.forgejo("POST", f"/repos/{repo}/actions/workflows/{SANDBOX_WORKFLOW}/dispatches",
+                             {"ref": "main", "inputs": {"pull": str(pr), "sha": head}})
+            except HttpError as error:
+                box["state"] = "none"
+                self.count("sandbox_none")
+                self.tell(number, s, f"sandbox:unstarted:{head}", f"I could not start the sandbox checks for commit {head[:10]} of pull request {name} "
+                          f"(HTTP {error.status}), so nothing has checked it.")
+                return "none"
+            log(f"change {number}: sandbox checks started for {name} at {head}")
+        if box["state"] != "waiting":
+            return box["state"]
+        found = next((x for x in (self.forgejo("GET", f"/repos/{repo}/commits/{head}/status") or {}).get("statuses") or []
+                      if isinstance(x, dict) and x.get("context") == SANDBOX_CONTEXT), None)
+        state = str((found or {}).get("status") or (found or {}).get("state") or "pending")
+        if state == "pending":
+            if self.clock() - box["at"] < SANDBOX_WAIT:
+                return "waiting"
+            box["state"] = "none"
+            self.count("sandbox_none")
+            self.tell(number, s, f"sandbox:silent:{head}", f"The sandbox checks gave no result for commit {head[:10]} in {SANDBOX_WAIT // 60} minutes, "
+                      "so nothing has checked it.")
+            return "none"
+        said, url = one_line(found.get("description"), 200), str(found.get("target_url") or "")
+        url = url if url.startswith(self.cfg["forgejo_url"] + "/") else ""
+        box.update(state={"success": "passed", "failure": "failed"}.get(state, "none"), said=said, url=url)
+        self.count(f"sandbox_{box['state']}")
+        if box["state"] == "passed":
+            self.tell(number, s, f"sandbox:{head}", f"The checks passed on commit {head[:10]} in a sandbox on talos, with no network and no credentials: "
+                      f"{url} They run again on talos, with its reach, once the change is approved.")
+        elif box["state"] == "failed":
+            self.tell(number, s, f"sandbox:{head}", f"The checks failed on commit {head[:10]} in the sandbox on talos: {said} {url}".strip()
+                      + ("" if self.sandbox == "live" and self.promotes else " Shadow mode: this is said and nothing else follows from it."))
+        else:
+            self.tell(number, s, f"sandbox:{head}", f"The sandbox on talos could not check commit {head[:10]}: {said} {url} So nothing has checked it.")
+        return box["state"]
+
+    def unchecked(self, item, number, s, repo, pr, name, head):
+        """The sandbox checks failed on a commit from the agent's fork, so the owner is not asked. The
+        pull request is closed and the change ends as refused, with the reason in its description,
+        where the service desk reads it and gives the agent its next round."""
+        why = (s.get("sandbox") or {}).get("said") or "failed: its checks did not pass"
+        if "sandbox:described" not in s["said"]:
+            self.glpi("PATCH", f"/Assistance/Change/{number}", {"content": str(item.get("content") or "") + f"<p>{SANDBOX_LINE} {esc(why)}</p>"})
+            s["said"] = (s["said"] + ["sandbox:described"])[-40:]
+        if "sandbox:comment" not in s["said"]:
+            try:   # the comment says why it is closed; it is closed without it
+                self.forgejo("POST", f"/repos/{repo}/issues/{pr}/comments",
+                             {"body": f"Its checks failed in the sandbox before anyone was asked ({why}). Closed unmerged: {self.cfg['change_url'].format(id=number)}"})
+            except HttpError as error:
+                log(f"change {number}: could not comment on {name}: {one_line(error)}")
+            s["said"] = (s["said"] + ["sandbox:comment"])[-40:]
+        self.forgejo("PATCH", f"/repos/{repo}/pulls/{pr}", {"state": "closed"})
+        self.note(s, "unchecked", f"Change {number}: the checks failed on pull request {name} before you were asked ({why}). Nothing was merged, and it is closed.")
+        self.count("sandbox_dropped")
+        s.update(done=True, end=TURNED_DOWN, note=f"The checks failed on commit {head[:10]} of pull request {name} before {self.owner_name} was asked, so "
+                 "nobody was asked: I have closed it and ended this change."
+                 + (" The service desk passes the failed checks to the agent, which writes the change again while it has runs left for the ticket."
+                    if s.get("tickets") else ""))
+        return self.finish(number, s)
+
+    def checks(self, repo, sha):
+        """The state of a commit's checks: every status but the sandbox's own, which says only how the
+        commit fared before it was approved and must not be taken for a check that ran with reach."""
+        got = self.forgejo("GET", f"/repos/{repo}/commits/{sha}/status") or {}
+        states = [str(x.get("status") or x.get("state") or "pending") for x in got.get("statuses") or []
+                  if isinstance(x, dict) and x.get("context") != SANDBOX_CONTEXT]
+        if len(states) == len(got.get("statuses") or []):
+            return got.get("state") or "pending"   # no sandbox status: Forgejo's own reading
+        if any(x in ("failure", "error") for x in states):
+            return "failure"
+        return "success" if states and all(x == "success" for x in states) else "pending"
 
     def names_this(self, p, number):
         return str(number) in self.names.findall(str(p.get("body") or ""))
@@ -845,7 +951,7 @@ class Merger:
         head, base = p["head"]["sha"], p["base"]["ref"]
         if self.clock() < s.get("retry_at", 0):
             return
-        checks = (self.forgejo("GET", f"/repos/{repo}/commits/{head}/status") or {}).get("state") or "pending"
+        checks = self.checks(repo, head)
         if checks in ("failure", "error"):
             if self.live and (s.get("promoted") or {}).get("to") == pr:
                 return self.drop(number, s, repo, pr, name, head)
@@ -1101,7 +1207,7 @@ class Merger:
             return late and self.unapplied(number, at, "two hours on, the action log shows no apply of it by the runner")
         if whole.get("outcome") != "succeeded":
             return self.unapplied(number, at, f"the runner did not apply it ({quiet(whole.get('outcome'), 20)})")
-        checks = (self.forgejo("GET", f"/repos/{at['repo']}/commits/{at['sha']}/status") or {}).get("state") or "pending"
+        checks = self.checks(at["repo"], at["sha"])
         if checks in ("failure", "error"):
             return self.unapplied(number, at, "its run on main failed after the playbooks" + (f": {quiet(whole['url'], 200)}" if whole.get("url") else ""))
         if checks != "success":
@@ -1211,6 +1317,12 @@ class Merger:
                 ("approval_seconds_total", "counter", "Seconds from asking the owner to their approval, added up over those changes.",
                  counters.get("approval_seconds", 0)),
                 ("promotes", "gauge", "1 when an approved pull request from a fork is carried over, 0 in shadow mode or with no fork named.", int(self.promotes)),
+                ("sandbox", "gauge", "Checks before review: 0 off, 1 the result is only said (shadow), 2 the owner is asked once they have passed.",
+                 {"": 0, "shadow": 1, "live": 2}[self.sandbox]),
+                ("sandbox_passed_total", "counter", "Commits from the agent's fork whose checks passed in the sandbox.", counters.get("sandbox_passed", 0)),
+                ("sandbox_failed_total", "counter", "Commits from the agent's fork whose checks failed in the sandbox.", counters.get("sandbox_failed", 0)),
+                ("sandbox_unanswered_total", "counter", "Commits the sandbox gave no result for.", counters.get("sandbox_none", 0)),
+                ("sandbox_dropped_total", "counter", "Pull requests closed because their checks failed before anyone was asked.", counters.get("sandbox_dropped", 0)),
                 ("approved_waiting", "gauge", "Approved changes whose pull request is not merged yet.", len(waiting)),
                 ("oldest_approved_seconds", "gauge", "How long the oldest of those has been approved.", max(waiting, default=0)),
                 ("awaiting_approval", "gauge", "Changes whose approval the owner was asked for and has not answered.", len(asking)),
@@ -1237,6 +1349,7 @@ def load_config(env=os.environ):
             "forgejo_token": env["FORGEJO_TOKEN"], "repos": env.get("CHANGE_MERGE_REPOS", "peet/homelab").split(),
             "mode": env.get("CHANGE_MERGE_MODE", "live"),
             "forks": env.get("CHANGE_MERGE_FORKS", "").split(), "promote": env.get("CHANGE_MERGE_PROMOTE", "shadow"),
+            "sandbox": env.get("CHANGE_MERGE_SANDBOX", ""),
             "change_url": "https://itsm.sogode.com/front/change.form.php?id={id}",
             "ticket_url": "https://itsm.sogode.com/front/ticket.form.php?id={id}",
             "loki_url": env.get("LOKI_URL", ""), "runner_host": env.get("RUNNER_HOST", "talos"),
