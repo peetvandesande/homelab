@@ -603,20 +603,21 @@ Approve, then check left the owner reading a diff nothing had run (decided 25 De
 
 What follows depends on the mode:
 
-- **`shadow`**, which is how it ships: the result is said on the change and nothing else follows.
-  The owner is asked at once, in the old words.
-- **`live`**: the owner is asked only once the checks have passed, and the request says so – what is
+- **`live`**, which is how it runs, from the start: the owner saw no value in a shadow period here
+  (27 December 2026). The owner is asked only once the checks have passed, and the request says so – what is
   left for them is whether it is the right change. **If they fail**, nobody is asked: the pull request
   is closed, the change ends as refused with `Checks failed before approval: …` in its description,
   and the desk gives the agent its next round with those words ("Refused with a reason" above: the same
   round, the same limit, and the feedback loop scores it a miss of the agent's own). A sandbox that
   could not run, could not be started or says nothing for thirty minutes is no verdict: the owner is
   asked in the old words, and the change says nothing has checked the commit.
+- **`shadow`**: the result is said on the change and nothing else follows. The owner is asked at
+  once, in the old words. It is there for finding out why the sandbox fails a commit that is sound.
 - Empty: no sandbox, as before.
 
 After the approval nothing changes: the commit is carried over, checked on talos with its reach, and
 merged. The sandbox's status is on the same commit, so `change-merge` leaves it out when it reads
-whether the checks passed: a failed sandbox run in shadow does not stop an approved merge.
+whether the checks passed: the sandbox's verdict never stops an approved merge.
 
 What the agent learns from a failure is the names of the checks that failed, not their output: it
 cannot run them itself. A change of the agent's that needs a new OpenTofu provider fails there too,
@@ -625,7 +626,10 @@ since the sandbox has only the providers main asks for.
 **Tried on 27 December 2026 against a throwaway repository with a real fork**: a dispatch starts the
 job from main for a commit of a fork's pull request, the job fetches that commit from the base
 repository, and its own token may leave a status on it. **Not yet tried**: the sandbox itself on
-talos, which needs `ci.yml --limit talos` first – that is what shadow is for.
+talos, which needs `ci.yml --limit talos` first. Since it is live from the start, the first thing after
+that playbook is a run for a commit known to pass (start `sandbox.yml` on main by hand, with a merged
+pull request and its commit): a sandbox that fails a sound commit would close the agent's next change
+and cost it a round.
 
 ### Closing on evidence
 
