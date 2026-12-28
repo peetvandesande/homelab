@@ -706,7 +706,9 @@ stops its author merging it all the same, as before; the change then ends in rev
 
 A kind is the agent's only with `agent = true` and only if every path is a data file (`.json`),
 which the checks read and never run: after the sandbox, the commit runs the checks on talos with its
-reach and nobody has read it. One kind today, `dashboard`: one dashboard file, ten lines.
+reach and nobody has read it. One kind today, `dashboard`: one dashboard file, a hundred
+lines. It was ten until 28 December 2026, and never applied: the two requests there had been changed 28 lines
+(ticket 44) and 56 (ticket 67), because moving a row is two lines for each panel it moves.
 
 Then the change says which kind it is and why, and goes the way an approved one does: carried over,
 checked on talos, merged, followed until it is shown applied, closed; the ticket is told at each

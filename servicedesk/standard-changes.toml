@@ -54,8 +54,10 @@ never = [
 
 [[kind]]
 name = "dashboard"
-says = "A Grafana dashboard's text or one of its panels."
+says = "A Grafana dashboard's text, its panels or their layout."
 paths = ["grafana/root/var/lib/grafana/dashboards/*.json"]
 max_files = 1
-max_lines = 10
+# Ten lines until 28 December 2026. The two requests there had been by then changed 28 and 56, so the
+# kind had never applied: moving a row is two lines for each panel it moves.
+max_lines = 100
 agent = true
