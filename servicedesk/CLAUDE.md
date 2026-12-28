@@ -419,6 +419,34 @@ What it can cost: one run of the agent for a problem, inside `DESK_PLANS_PER_DAY
 for a target at a time. The titles and solutions in the problem and the ticket come from alerts: they are
 escaped for GLPI, and reach the agent fenced as any ticket's text does.
 
+### A gap is a problem too
+
+A line that falls short on one ticket is a miss. Three tickets on one application that fell short **for want of the
+same kind of thing** are something to close, and no single ticket says so (decided 27 December 2026). The feedback
+loop names what was missing each time it scores a recommendation `partial` or `miss` against the owner's words
+("The feedback loop"): documentation, method, architecture, data, ownership, access or the agent itself. The desk
+looks the scores over after each such score, and once when it starts:
+
+- **Three tickets, one application, one kind of gap, thirty days.** The application is the ticket's service in
+  `glpi/services.json`; a ticket that names none, as one a person raised does, counts under `general`. A ticket counts
+  once for a gap, however many of its lines fell into it.
+- **`live`**: a problem named `Gap: <application> – <gap>`, at low urgency, listing each ticket with which line fell
+  short and what the owner knew that it lacked, with the owner as requester, `Line 3 – Owner` assigned and the
+  tickets tied to it. **No ticket asks for a fix and the agent is given nothing**: what to do about a gap, and
+  when, is the owner's to decide. A later ticket with the same gap is tied to the open problem with a word there
+  ("Again. …").
+- **`shadow`**: one line in the journal, `problems (shadow): 3 tickets on <application> fell short for want of the
+  same kind of thing, <gap>, …`, and it says so again only after three more. What shadow noted counts again once
+  the mode is `live`.
+- **Only the owner ends it.** The desk never solves a gap's problem: nothing in its records proves a gap closed.
+  Once the owner has solved or closed it the count starts again after the tickets that were on it.
+
+It is the same switch as recurrence, `DESK_PROBLEMS_MODE`, and it needs the feedback loop on. Only a score a model
+judged names a gap, so a refusal, a reopened ticket and line 1's own misses never count here. GLPI being away
+delays it a quarter of an hour; a problem GLPI refuses is tried again with the next gap that is scored or when the
+desk restarts, and the scores stand either way. `service_desk_problems_total` counts them as `gap-opened`,
+`gap-joined` and `gap-shadow`. What a model wrote about a ticket reaches GLPI escaped.
+
 **Not yet tried against the real GLPI**: making a problem, tying a ticket to it and solving it as the
 `service-desk` account, whose profile the `glpi` role gives the right (see all, create, update). Try them
 before `live`.
@@ -879,7 +907,8 @@ ticket a person raised, because they may reopen it. It writes to the desk's own 
   note said too little ("done"). A high count is a finding about the closing notes, not about the line.
   So the hand-over to line 3 now ends by asking the owner to write what they did and why.
 - **What was missing is one of** documentation, method, architecture, data, ownership, access or the agent
-  itself, in `service_desk_gaps_total{gap}`.
+  itself, in `service_desk_gaps_total{gap}`. Three tickets on one application with the same one are a problem
+  ("A gap is a problem too").
 - **Bounded**: a comparison that needs the model is one small call, counted as `line="feedback"`, at most
   twenty a day (`DESK_FEEDBACK_PER_DAY`); the rest wait. GLPI or the model being away delays a ticket by
   fifteen minutes; an answer that is none leaves the line without a reference.
@@ -897,7 +926,7 @@ the spool size, the last GLPI success and the file's own timestamp. Patch window
 (succeeded, failed, unverified, expired, cancelled), `service_desk_change_windows_open` and
 `service_desk_change_plans_unwritten_total`; `service_desk_runbook_changes_total{outcome}` counts the
 changes recorded for runbooks, `service_desk_problems_total{outcome}` the recurring alerts (opened, joined,
-closed, or shadow), and `service_desk_approvals_total{outcome}` the runbooks proposed for approval
+closed, or shadow) and the gaps made a problem (gap-opened, gap-joined, gap-shadow), and `service_desk_approvals_total{outcome}` the runbooks proposed for approval
 (asked, and how each ended), with `service_desk_approvals_waiting` and `service_desk_approvals_oldest_seconds` for those not
 yet answered. `service_desk_solve_seconds_sum{line}` and `_count{line}` give the time from a ticket's start to its
 solution by the line that solved it, a ticket solved by hand in GLPI counting as line 3.
@@ -956,6 +985,11 @@ solved ticket, a later solve joining, another host or unit, the thirty days, wha
 desk counted, a synthetic alert, GLPI refusing the problem or a tie, GLPI away, no agent, a problem the
 owner closed, escaping, the problem solved after thirty quiet days and not before, the metric, what
 shadow writes and how often, and nothing at all unless the mode says so.
+`Gaps`, `GapsInShadow` and `NoGaps` cover a gap the lines keep falling into: the third ticket opening a problem
+with its ties and no ticket for the agent, another gap or application, a ticket counted once, a match or a miss
+with no gap named, a later ticket joining, a problem the owner closed, the thirty days, escaping, GLPI refusing
+or away, a ticket that names no application, what shadow writes and how often, shadow's count once the mode is
+live, and nothing unless the mode says so.
 `WhatATicketRefersTo` covers the records the agent is shown: a number as a ticket and as a change, a
 pull request by the change that lists it, the owner's answer followed and nobody else's words, a number
 GLPI does not have, GLPI refusing, the cut, line 2 and the planning agent, and an alert naming nothing.

@@ -135,6 +135,17 @@ PROBLEM_AFTER = 3             # tickets solved for one alert on one target ...
 PROBLEM_WITHIN = 30 * DAY     # ... in this long; and this long with none after the fix closes the problem
 PROBLEM_OVER = {5, 6}         # a GLPI problem that is solved or closed
 PROBLEMS_EVERY = 3600         # how often open problems are looked at for closing
+# A gap is a problem too: this many tickets on one application whose lines fell short for want of the same kind
+# of thing, as the feedback loop scored them, within PROBLEM_WITHIN. The words say what each kind means.
+GAP_AFTER = 3
+GAP_MEANS = {"documentation": "it was written nowhere a line could read",
+             "method": "there was no agreed way of doing it",
+             "architecture": "the environment differs from what one would expect",
+             "data": "the records were wrong or absent",
+             "ownership": "nobody was named for it",
+             "access": "a line could not reach what a person can",
+             "agent": "everything was there and the line still got it wrong"}
+SAID_BY = {"1": "line 1", "2": "line 2", "plan": "the agent"}
 PROBLEM_FIX = ("Each of those tickets was solved, and the alert came back. Find what keeps causing it and make the "
                "change that stops it for good. If the cause is the alert itself, a threshold or a window that is too "
                "tight, change the rule. If nothing in the repository can stop it, say what would.")
@@ -666,6 +677,7 @@ class Desk:
         mode = str(config.get("problems") or "").lower()
         self.problems = mode if mode in PROBLEM_MODES else ""
         self.problems_due = 0
+        self.gaps_due = bool(self.problems)   # the scores are looked over for gaps once at start, then after each new one
         self.feedback = str(config.get("feedback") or "").lower() == "on"
         limit = config.get("feedback_per_day")
         self.feedback_cap = FEEDBACK_LIMIT if limit in (None, "") else int(limit)
@@ -1510,6 +1522,77 @@ class Desk:
                 self.count("problems_total", "closed")
             self.set_kv(row["key"], dict(state, ended=True))
 
+    # ---- problems: a gap the lines keep falling into
+
+    def gap_problems(self):
+        """Three tickets on one application whose lines fell short for want of the same kind of thing, in
+        thirty days, are a problem: the gap is what to close, and no single ticket says so. Live, a problem
+        lists them with what the owner knew each time; in shadow the journal says what would be opened.
+        No ticket asks for a fix: the owner sets the pace. Raises Unreachable or HttpError where GLPI
+        would not make or read the problem."""
+        now = self.clock()
+        floor = max(self.kv("problems_since") or 0, now - PROBLEM_WITHIN)
+        rows = self.q("select sc.id, sc.line, sc.result, sc.known, sc.gap, t.glpi_id, t.title, t.service from scores sc "
+                      "join tickets t on t.id = sc.ticket where sc.result in ('partial', 'miss') and sc.gap != '' and sc.gap != 'none' "
+                      "and sc.at > ? and t.glpi_id is not null order by sc.id", floor)
+        groups = {}
+        for r in rows:   # a ticket counts once for a gap, by the last line that fell into it
+            groups.setdefault((r["service"] or "general", r["gap"]), {})[r["glpi_id"]] = r
+        for (app, gap), found in groups.items():
+            if gap not in GAP_MEANS:
+                continue
+            key = f"gap:{app}|{gap}"
+            state = self.kv(key) or {}
+            if state.get("shadow") and self.problems == "live":
+                state = {}   # what shadow only noted counts again once problems are opened
+            counted = set(state.get("tickets") or []) & set(found)
+            fresh = [r for n, r in found.items() if n not in counted]
+            if not fresh:
+                continue
+            number = state.get("problem")
+            if number and self.problem_open(number):
+                for r in fresh:
+                    self.glpi.followup(number, esc(f"Again. {self.gap_words(r)}"), False, "Problem")
+                    self.problem_tie(number, r["glpi_id"])
+                    counted.add(r["glpi_id"])
+                    self.set_kv(key, dict(state, tickets=sorted(counted)))
+                    self.count("problems_total", "gap-joined")
+                continue
+            if number:   # the owner solved or closed it: the count starts again after the tickets that were on it
+                state = {"tickets": sorted(counted)}
+                self.set_kv(key, state)
+            if len(fresh) < GAP_AFTER:
+                continue
+            tickets = [r["glpi_id"] for r in fresh]
+            if self.problems != "live":
+                log(f"problems (shadow): {len(fresh)} tickets on {app} fell short for want of the same kind of thing, {gap}, in "
+                    f"{PROBLEM_WITHIN // DAY} days (tickets {', '.join(map(str, tickets))}); live, that would be a problem")
+                self.set_kv(key, {"tickets": sorted(counted | set(tickets)), "shadow": True})
+                self.count("problems_total", "gap-shadow")
+                continue
+            number = self.glpi.create(self.gap_fields(app, gap, fresh), "Problem")
+            self.set_kv(key, {"problem": number, "at": now, "tickets": sorted(counted | set(tickets))})   # made once
+            self.count("problems_total", "gap-opened")
+            cred = self.cfg["glpi"]
+            owner = next(iter(cred["users"].values()))
+            self.quietly(f"problem {number}: the owner is not its requester", self.glpi.add_member, number, "User", owner, "Problem", "requester")
+            self.quietly(f"problem {number}: line 3 is not on it", self.glpi.add_member, number, "Group", cred["groups"]["line3"], "Problem")
+            for n in tickets:
+                self.problem_tie(number, n)
+
+    def gap_words(self, r):
+        return (f"Ticket {r['glpi_id']}, “{one_line(r['title'], 120)}”: what {SAID_BY.get(r['line'], 'a line')} said was scored "
+                f"{'a miss' if r['result'] == 'miss' else 'partly right'}. {one_line(r['known'], 300) or 'What was missing was not noted.'} "
+                f"{self.cfg['ticket_url'].format(id=r['glpi_id'])}")
+
+    def gap_fields(self, app, gap, rows):
+        where = "tickets that name no application" if app == "general" else f"tickets for {app}"
+        head = (f"On {len(rows)} {where} in {PROBLEM_WITHIN // DAY} days, what the lines recommended fell short for want of the "
+                f"same kind of thing: {gap} – {GAP_MEANS[gap]}. Each ticket was dealt with, and the gap is still there, so it is "
+                "a problem of its own. No ticket asks for a fix: what to do about it, and when, is the owner's to decide.")
+        return {"name": one_line(f"Gap: {app} – {gap}", 200), "urgency": LEVELS["Low"], "impact": LEVELS["Low"], "entity": 0,
+                "content": f"<p>{esc(head)}</p><ul>" + "".join(f"<li>{esc(self.gap_words(r))}</li>" for r in rows) + "</ul>"}
+
     def try_push(self, row, t):
         arg = json.loads(row["arg"])
         url = self.cfg["ha_url"]
@@ -1775,6 +1858,7 @@ class Desk:
             self.count("confidence_scored_count", row["line"])
         if gap in GAPS and gap != "none" and result in ("partial", "miss"):
             self.count("gaps_total", gap)
+            self.gaps_due = True
 
     def unscored(self, t):
         return self.q("select * from said where ticket = ? and id not in (select said from scores) order by id", t["id"])
@@ -1792,6 +1876,16 @@ class Desk:
             except Unreachable as error:
                 self.score_wait["reread"] = now + 900
                 log(f"the refusals scored so far are not read again yet: {one_line(error)}")
+        if self.gaps_due and self.problems and self.score_wait.get("gaps", 0) <= now:
+            try:
+                self.gap_problems()
+                self.gaps_due = False
+            except Unreachable as error:
+                self.score_wait["gaps"] = now + 900
+                log(f"the scores are not looked over for gaps yet: {one_line(error)}")
+            except HttpError as error:   # tried again with the next gap that is scored, or at a restart
+                self.gaps_due = False
+                log(f"a gap was not made a problem: {one_line(error)}")
         due = self.q("select t.* from tickets t where t.stage = 'solved' and t.glpi_id is not null and t.solved_at <= ? - "
                      "case when t.kind = 'other' then ? else ? end and exists (select 1 from said s where s.ticket = t.id "
                      "and s.id not in (select said from scores)) order by t.solved_at limit 20",
@@ -3235,7 +3329,8 @@ class Desk:
             metric(name, "counter", help_, by(name, "line") or [('{line="0"}', 0)])
         metric("runbook_changes_total", "counter", "Standard changes recorded for a runbook that acted, by its outcome.",
                by("runbook_changes_total", "outcome") or [('{outcome="none"}', 0)])
-        metric("problems_total", "counter", "Recurring alerts made a problem: opened, joined by a later ticket, closed, or only noted in shadow.",
+        metric("problems_total", "counter", "Problems: a recurring alert (opened, joined by a later ticket, closed, or only noted in shadow) "
+               "and a gap the lines keep falling into (gap-opened, gap-joined, gap-shadow).",
                by("problems_total", "outcome") or [('{outcome="none"}', 0)])
         metric("change_plans_unwritten_total", "counter", "Changes whose plan stayed in the description, as GLPI's classic API would not take it.",
                [("", counters.get(("change_plans_unwritten_total", ""), 0))])

@@ -3016,6 +3016,223 @@ class Feedback(Base):
         self.assertNotIn("write what you did", self.w.notes())
 
 
+class Gaps(Base):
+    """Three tickets on one application whose lines fell short for want of the same kind of thing are a problem."""
+
+    mode = "live"
+
+    def setUp(self):
+        Base.setUp(self)                                  # by name: the classes below borrow this
+        self.d.tick()
+        self.d.feedback = True
+        self.d.problems = self.mode
+        self.d.set_kv("problems_since", self.w.clock() - 1)
+        self.d.classic = sd.Classic(dict(self.d.cfg["glpi"], classic_url=self.g.url + "/v1", classic_app_token="app"))
+        self.said, log = [], sd.log
+        sd.log = lambda *words: self.said.append(" ".join(map(str, words)))
+        self.addCleanup(setattr, sd, "log", log)
+
+    later = Feedback.later
+    counter = Problems.counter
+
+    def falls_short(self, number, gap="documentation", result="miss", known="The unit file had the wrong path.", host="moby"):
+        """An alert's ticket the owner ends by hand; what line 2 found is then scored as falling short. Each is
+        for a unit of its own, so the alert itself never recurs."""
+        self.w.anthropic.script[:] = []
+        self.w.anthropic.say(confidence=70)
+        self.w.responder.reply.update(verdict="action-needed", report="Restart nginx on moby.", confidence=85)
+        self.open_ticket(alert(fp=f"g{number}", host=host, name=f"x{number}.service"))
+        self.g.write(self.g.tickets[number], "The unit file had the wrong path. I corrected it and restarted the unit.", user="peet")
+        self.g.tickets[number]["status"] = {"id": 5, "name": "Solved"}
+        self.w.run(120)
+        self.w.anthropic.script[:] = [(200, self.w.anthropic.wrap({"result": result, "known": known, "gap": gap}))]
+        self.later(1.1)
+
+    def would(self):
+        return [line for line in self.said if line.startswith("problems (shadow)")]
+
+    def test_the_third_ticket_with_the_same_gap_opens_a_problem_and_asks_nothing_of_the_agent(self):
+        self.falls_short(1)
+        self.falls_short(2, result="partial", known="It named the unit and not the path.")
+        self.assertEqual(self.g.problems, {})
+        self.falls_short(3)
+        (problem,) = self.g.problems.values()
+        self.assertEqual(problem["name"], "Gap: web – documentation")
+        self.assertIn("On 3 tickets for web in 30 days", problem["content"])
+        self.assertIn("documentation – it was written nowhere a line could read", problem["content"])
+        self.assertIn("Ticket 1, “systemd unit failed – moby (x1.service)”: what line 2 said was scored a miss. "
+                      "The unit file had the wrong path. https://itsm.example/front/ticket.form.php?id=1", problem["content"])
+        self.assertIn("what line 2 said was scored partly right. It named the unit and not the path.", problem["content"])
+        self.assertEqual(problem["fields"]["urgency"], 2)
+        self.assertIn({"type": "User", "id": 7, "role": "requester"}, problem["team"])
+        self.assertIn({"type": "Group", "id": 3, "role": "assigned"}, problem["team"])
+        self.assertEqual(self.g.problem_links, [(900, 1), (900, 2), (900, 3)])
+        self.assertEqual((len(self.g.tickets), self.w.responder.to("/plan")), (3, []))      # the owner sets the pace
+        self.assertEqual((self.counter("gap-opened"), self.counter("opened")), (1, 0))
+        self.assertFalse(self.d.gaps_due)
+
+    def test_another_gap_or_another_application_is_another_count(self):
+        self.falls_short(1)
+        self.falls_short(2)
+        self.falls_short(3, gap="access")
+        self.falls_short(4, host="lexie")
+        self.assertEqual(self.g.problems, {})
+        self.falls_short(5)
+        self.assertEqual([p["name"] for p in self.g.problems.values()], ["Gap: web – documentation"])
+        self.assertEqual(self.g.problem_links, [(900, 1), (900, 2), (900, 5)])
+
+    def test_a_ticket_counts_once_however_many_of_its_lines_fell_short(self):
+        self.falls_short(1)
+        self.falls_short(2)
+        self.d.q("insert into scores (said, ticket, line, result, known, gap, at) values (999, 1, 'plan', 'miss', 'Again.', 'documentation', ?)", self.d.clock())
+        self.d.gaps_due = True
+        self.d.score_step()
+        self.assertEqual((self.g.problems, self.d.gaps_due), ({}, False))
+
+    def test_a_match_and_a_miss_with_no_gap_named_count_for_nothing(self):
+        self.falls_short(1)
+        self.falls_short(2)
+        self.falls_short(3, result="match")
+        self.falls_short(4, gap="none")
+        self.assertEqual(self.g.problems, {})
+
+    def test_a_later_ticket_joins_while_the_problem_is_open(self):
+        for number in (1, 2, 3, 4):
+            self.falls_short(number, known=f"Known {number}.")
+        (problem,) = self.g.problems.values()
+        (again,) = problem["followups"]
+        self.assertIn("Again. Ticket 4, ", again["content"])
+        self.assertIn("Known 4.", again["content"])
+        self.assertEqual(self.g.problem_links[-1], (900, 4))
+        self.assertEqual((self.counter("gap-opened"), self.counter("gap-joined")), (1, 1))
+        self.d.gaps_due = True
+        self.d.score_step()
+        self.assertEqual(len(problem["followups"]), 1)                                    # once
+
+    def test_a_problem_the_owner_closed_starts_the_count_again(self):
+        for number in (1, 2, 3):
+            self.falls_short(number)
+        self.g.problems[900]["status"] = {"id": 6}
+        self.falls_short(4)
+        self.falls_short(5)
+        self.assertEqual(list(self.g.problems), [900])
+        self.falls_short(6)
+        self.assertEqual(list(self.g.problems), [900, 901])
+        for number in (4, 5, 6):
+            self.assertIn(f"Ticket {number}, ", self.g.problems[901]["content"])
+        self.assertNotIn("Ticket 3, ", self.g.problems[901]["content"])
+
+    def test_what_fell_short_more_than_thirty_days_ago_no_longer_counts(self):
+        self.falls_short(1)
+        self.falls_short(2)
+        self.w.clock.advance(31 * 86400)
+        self.falls_short(3)
+        self.assertEqual(self.g.problems, {})
+
+    def test_what_a_model_wrote_reaches_glpi_escaped(self):
+        for number in (1, 2, 3):
+            self.falls_short(number, known="<script>alert(1)</script>")
+        (problem,) = self.g.problems.values()
+        self.assertNotIn("<script>", problem["content"])
+        self.assertIn("&lt;script&gt;", problem["content"])
+
+    def test_a_problem_glpi_refuses_is_tried_again_with_the_next_gap(self):
+        self.g.refuse_problem = True
+        for number in (1, 2, 3):
+            self.falls_short(number)
+        self.assertEqual((self.g.problems, self.d.gaps_due), ({}, False))
+        self.assertTrue(any(line.startswith("a gap was not made a problem") for line in self.said))
+        self.assertEqual([r["result"] for r in self.d.q("select result from scores where line = '2'")], ["miss"] * 3)   # the scores stand
+        self.g.refuse_problem = False
+        self.falls_short(4)
+        (problem,) = self.g.problems.values()
+        self.assertIn("On 4 tickets for web", problem["content"])
+
+    def test_glpi_away_delays_it(self):
+        self.falls_short(1)
+        self.falls_short(2)
+        self.falls_short(3)
+        self.g.problems.clear()
+        self.d.q("delete from kv where key like 'gap:%'")
+        self.d.gaps_due = True
+        self.d.glpi.create = lambda *a, **k: (_ for _ in ()).throw(sd.Unreachable("GLPI is away"))
+        self.d.score_step()
+        self.assertTrue(self.d.gaps_due)
+        self.assertTrue(any(line.startswith("the scores are not looked over for gaps yet") for line in self.said))
+        del self.d.glpi.create
+        self.d.score_step()
+        self.assertEqual(self.g.problems, {})                                             # not before a quarter of an hour
+        self.w.clock.advance(1000)
+        self.d.score_step()
+        self.assertEqual(len(self.g.problems), 1)
+
+    def test_a_ticket_that_names_no_application_counts_under_general(self):
+        for number in (1, 2, 3):
+            self.falls_short(number)
+        self.g.problems.clear()
+        self.d.q("delete from kv where key like 'gap:%'")
+        self.d.q("update tickets set service = ''")
+        self.d.gaps_due = True
+        self.d.score_step()
+        (problem,) = self.g.problems.values()
+        self.assertEqual(problem["name"], "Gap: general – documentation")
+        self.assertIn("On 3 tickets that name no application in 30 days", problem["content"])
+
+
+class GapsInShadow(Base):
+    """In shadow the desk only writes to its journal which gap it would have made a problem."""
+
+    mode = "shadow"
+    setUp, later, counter, falls_short, would = Gaps.setUp, Gaps.later, Gaps.counter, Gaps.falls_short, Gaps.would
+
+    def test_it_says_what_it_would_open_and_opens_nothing(self):
+        self.falls_short(1)
+        self.falls_short(2)
+        self.assertEqual(self.would(), [])
+        self.falls_short(3)
+        (line,) = self.would()
+        self.assertIn("3 tickets on web fell short for want of the same kind of thing, documentation, in 30 days (tickets 1, 2, 3)", line)
+        self.assertEqual((self.g.problems, self.g.problem_links, self.counter("gap-shadow")), ({}, [], 1))
+
+    def test_it_says_so_again_only_after_three_more(self):
+        for number in (1, 2, 3, 4, 5):
+            self.falls_short(number)
+        self.assertEqual(len(self.would()), 1)
+        self.falls_short(6)
+        self.assertEqual(len(self.would()), 2)
+        self.assertIn("(tickets 4, 5, 6)", self.would()[1])
+
+    def test_what_shadow_noted_counts_once_problems_are_opened(self):
+        for number in (1, 2, 3):
+            self.falls_short(number)
+        self.d.problems = "live"
+        self.d.gaps_due = True
+        self.d.score_step()
+        (problem,) = self.g.problems.values()
+        self.assertIn("On 3 tickets for web", problem["content"])
+
+
+class NoGaps(Base):
+    """Unless DESK_PROBLEMS_MODE says so, a gap is only a count."""
+
+    mode = ""
+    setUp, later, counter, falls_short = Gaps.setUp, Gaps.later, Gaps.counter, Gaps.falls_short
+
+    def test_nothing_is_opened_or_noted(self):
+        for number in (1, 2, 3):
+            self.falls_short(number)
+        self.assertEqual((self.g.problems, self.d.q("select 1 from kv where key like 'gap:%'")), ({}, []))
+        self.assertEqual(self.counter("documentation", "gaps_total"), 3)
+
+    def test_a_desk_that_starts_with_problems_on_looks_the_scores_over_once(self):
+        for value, due in (("live", True), ("shadow", True), ("", False)):
+            w = World()
+            self.addCleanup(w.close)
+            w.desk.db.close()
+            w.desk = sd.Desk(dict(w.config(), problems=value), w.clock)
+            self.assertEqual(w.desk.gaps_due, due)
+
+
 class Spool(Base):
     def test_bad_payloads_are_ignored(self):
         self.assertEqual(self.d.spool({"alerts": "nope"}), 0)

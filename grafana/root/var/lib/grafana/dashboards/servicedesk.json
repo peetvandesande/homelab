@@ -834,8 +834,8 @@
     {
       "id": 12,
       "type": "bargauge",
-      "title": "Recurring alerts",
-      "description": "An alert solved three times in thirty days for one target. shadow: the desk only noted it. opened, joined, closed: a problem in GLPI.",
+      "title": "Problems",
+      "description": "An alert solved three times in thirty days for one target. shadow: the desk only noted it. opened, joined, closed: a problem in GLPI. The gap- ones are three tickets on one application whose lines fell short for want of the same kind of thing.",
       "datasource": {
         "type": "datasource",
         "uid": "${prom}"
