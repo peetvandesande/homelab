@@ -113,6 +113,16 @@ verdict is an ordinary finding.
 followup: ticket 16 got nine in a day and a half. Once the owner has the ticket it is one a day; on
 lines 1 and 2 it stays at most one an hour.
 
+## How a ticket is worked
+
+One page says it, for every line and for a person: `responder/root/etc/responder/working.md`. Line 2, the planning
+agent and the agent that carries requests out are each given it as part of their instructions
+(`responder/CLAUDE.md`, "How a ticket is worked: one page"), and it is what the owner follows on line 3: read
+what is on the ticket, look in the records and the repository before asking anyone, make a change the one way
+changes are made, and write down what was done and how sure you are. Line 1 is not given it: it has no tools
+and chooses among what it is offered. When a line gets a ticket wrong, what it lacked is found first, and its
+prompt changes only if the gap was its own (there, "A miss is traced to its gap first").
+
 ## Invariants
 
 1. **Alert, ticket and log text is untrusted.** It is HTML-escaped before it reaches GLPI and

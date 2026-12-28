@@ -48,6 +48,10 @@ $R 'runuser -u responder -- lab grep root /etc/passwd' >/dev/null 2>&1 \
   && bad "lab searches the repository and nothing else" "it read /etc/passwd" || pass "lab searches the repository and nothing else"
 [[ $($R 'runuser -u responder -- lab git log --limit 2' 2>/dev/null | grep -c -E '^[0-9a-f]{7,} ') == 2 ]] \
   && pass "lab reads main's history" || bad "lab reads main's history" "under two commits: the mirror gets its history on the responder's next run"
+# How a ticket is worked is one page, put into each prompt where it has its mark.
+[[ $($R 'test -s /etc/responder/working.md && grep -lF "{{working}}" /etc/responder/prompt.md /etc/responder/plan-prompt.md /etc/responder/implement-prompt.md | wc -l') == 3 ]] \
+  && pass "the page on how a ticket is worked is there, and each prompt has a place for it" \
+  || bad "the page on how a ticket is worked reaches each prompt" "working.md is missing or a prompt has no {{working}} mark"
 # What a run is allowed has to exist: Grep and Glob stayed on the list long after Claude Code dropped them.
 # The first line of a run names its tools before anything is asked of the API, so this needs no key.
 TOOLS=$($R 'd=$(mktemp -d) && cd "$d" && env -i HOME="$d" PATH=/usr/bin:/bin timeout 60 claude -p x --bare --output-format stream-json --verbose 2>/dev/null | grep -o "\"tools\":\[[^]]*\]" | head -1; rm -rf "$d"')
