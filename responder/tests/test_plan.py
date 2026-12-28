@@ -103,7 +103,9 @@ class Confidence(unittest.TestCase):
 
     def test_every_prompt_asks_for_it(self):
         for name in ("prompt.md", "plan-prompt.md", "implement-prompt.md"):
-            self.assertIn("`CONFIDENCE:` and a whole number from 0 to 100", (ROOT / "etc/responder" / name).read_text(), name)
+            prompt = responder.system_prompt(str(ROOT / "etc/responder" / name))
+            self.assertIn("`CONFIDENCE:` and a whole number from 0 to 100", prompt, name)
+            self.assertIn("End with the CONFIDENCE line and then one final line", prompt, name)
 
 
 class Shape(unittest.TestCase):
@@ -140,12 +142,40 @@ class Shape(unittest.TestCase):
         """Claude Code dropped its Grep and Glob tools while all three prompts still told the model
         to search with them, and ticket 32 was answered with questions the repository could answer."""
         for name in ("prompt.md", "plan-prompt.md", "implement-prompt.md"):
-            prompt = (ROOT / "etc/responder" / name).read_text()
+            prompt = responder.system_prompt(str(ROOT / "etc/responder" / name))
             for command in ("lab grep", "lab find", "lab ls", "lab git log", "lab git show"):
                 self.assertIn(command, prompt, name)
             self.assertNotIn("Glob", prompt, name)
-        for name in ("plan-prompt.md", "implement-prompt.md"):
-            self.assertIn("Look before you ask", (ROOT / "etc/responder" / name).read_text(), name)
+            self.assertIn("Look before you ask", prompt, name)
+
+    def test_how_a_ticket_is_worked_is_one_page_in_all_three(self):
+        """Each prompt said it in its own words, so a rule added to one was missing from the others:
+        "look before you ask" reached the investigator only as one sentence."""
+        page = (ROOT / "etc/responder/working.md").read_text().strip()
+        for name in ("prompt.md", "plan-prompt.md", "implement-prompt.md"):
+            own = (ROOT / "etc/responder" / name).read_text()
+            self.assertEqual(own.count(responder.WORKING_MARK), 1, name)
+            prompt = responder.system_prompt(str(ROOT / "etc/responder" / name))
+            self.assertIn(page, prompt, name)
+            self.assertNotIn(responder.WORKING_MARK, prompt, name)
+            self.assertLess(prompt.index("You are the "), prompt.index(page), name)       # who it is, then the page,
+            self.assertLess(prompt.index(page), prompt.index("VERDICT: "), name)          # then the form of its answer
+            for said_once in ("Look before you ask", "lab grep '<pattern>'", "British English", "One refused command does not mean", "whole number from 0 to 100"):
+                self.assertNotIn(said_once, own, name)                                     # the page says it, the prompt does not
+                self.assertEqual(prompt.count(said_once), 1, name)
+
+    def test_the_page_names_no_place_only_one_of_them_has(self):
+        page = (ROOT / "etc/responder/working.md").read_text()
+        for only in ("/var/lib/responder", "working copy", "Edit and Write", "## Summary", "RUNBOOK:"):
+            self.assertNotIn(only, page)
+
+    def test_a_prompt_with_no_mark_gets_the_page_at_its_end(self):
+        with tempfile.TemporaryDirectory() as d:
+            pathlib.Path(d, "working.md").write_text("The page.\n")
+            pathlib.Path(d, "p.md").write_text("You are someone.\n")
+            pathlib.Path(d, "q.md").write_text("You are someone.\n\n{{working}}\n\nAnswer briefly.\n")
+            self.assertEqual(responder.system_prompt(os.path.join(d, "p.md")), "You are someone.\n\nThe page.\n")
+            self.assertEqual(responder.system_prompt(os.path.join(d, "q.md")), "You are someone.\n\nThe page.\n\nAnswer briefly.\n")
 
     def test_the_prompt_asks_for_the_sections_that_are_read(self):
         prompt = (ROOT / "etc/responder/plan-prompt.md").read_text()
@@ -232,7 +262,10 @@ class Budget(unittest.TestCase):
         result = responder.investigate(None, "task", str(ROOT / "etc/responder/plan-prompt.md"))
         cmd = seen["cmd"]
         self.assertEqual(cmd[cmd.index("--max-budget-usd") + 1], "0.50")
-        self.assertIn("planning agent", cmd[cmd.index("--append-system-prompt") + 1])
+        system = cmd[cmd.index("--append-system-prompt") + 1]
+        self.assertIn("planning agent", system)
+        self.assertIn("How a ticket is worked in this lab.", system)   # the page is part of what the run is told
+        self.assertNotIn(responder.WORKING_MARK, system)
         allowed = cmd[cmd.index("--allowedTools") + 1:cmd.index("--disallowedTools")]
         self.assertEqual(allowed, ["Bash(lab *)", "Read"])   # the repository is searched through lab
         self.assertTrue({"Write", "Edit"} <= set(cmd[cmd.index("--disallowedTools") + 1:]))

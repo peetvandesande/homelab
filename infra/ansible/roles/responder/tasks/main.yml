@@ -81,6 +81,7 @@
     - { path: etc/responder/prompt.md, mode: "0644" }
     - { path: etc/responder/plan-prompt.md, mode: "0644" }
     - { path: etc/responder/implement-prompt.md, mode: "0644" }
+    - { path: etc/responder/working.md, mode: "0644" }
   notify: Restart the responder
 
 - name: Install its token and webhook

@@ -110,3 +110,13 @@ secrets go only through person-run playbooks. Never print a value.
   self-contained.
 - Check it against the intent in `infra/README.md`; one task, one checkpoint.
 - British English, en-dashes, short replies.
+
+## When the agent gets a ticket wrong
+
+Trace the miss to its gap first: what did the line lack – documentation, method,
+architecture, data, ownership, access – or was everything there and it still got it
+wrong? Fix the gap where it lies: the repository's documents, the records, `lab` or
+what the desk sends with the task. A rule about how a ticket is worked goes in the
+one page all three agents are given, `responder/root/etc/responder/working.md`, never
+in one prompt. A prompt changes only when the gap is the agent's own
+(`responder/CLAUDE.md`, "How a ticket is worked: one page").
