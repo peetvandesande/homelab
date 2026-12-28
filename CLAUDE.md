@@ -253,7 +253,8 @@ the same kind of thing; both are noted in shadow for now – "Problems".
 **Lexie also runs `change-merge`**, as its own `change-merge` account: it opens a GLPI change for every
   pull request, merges the pull request once the owner has approved its change, closes the change once the
   action log shows the merge applied, and holds the one Forgejo token on lexie that can write to this
-  repository. `servicedesk/CLAUDE.md`, "Merging on approval".
+  repository. For a pull request the agent did not write it asks the responder to read the diff, and puts
+  what it says on the change as advice, which approves nothing. `servicedesk/CLAUDE.md`, "Merging on approval".
 
 **Lexie also runs the runbook engine**, as a `runbook` account that matches
   alerts against exact rules and, in shadow mode, only records what it would do.

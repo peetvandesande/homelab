@@ -391,8 +391,9 @@ def desk_section(prom, window):
     for m, v in sorted(each, key=lambda x: x[0].get("origin", "")):
         whose = "a person" if m.get("origin") == "person" else "an alert"
         rows.append([f"  for a solved ticket from {whose}", f"${v:.2f}" + against("cost_per_ticket_usd", lambda t: f"${t:.2f}")])
-    rows.append(["  this month so far", f"${one('max(service_desk_ai_cost_month_usd)', now=True):.2f}"
-                 + against("cost_month_usd", lambda t: f"${t:.2f}")])
+    # change-merge pays for the agent's advice on the owner's own pull requests: the month is both together.
+    month = one("max(service_desk_ai_cost_month_usd)", now=True) + one("max(change_merge_advice_cost_month_usd)", now=True)
+    rows.append(["  this month so far", f"${month:.2f}" + against("cost_month_usd", lambda t: f"${t:.2f}")])
     carried = one(f"sum(increase(change_merge_promoted_total[{W}]))")
     refused = one(f"sum(increase(change_merge_turned_down_total[{W}]))")
     if carried + refused >= 0.5:
@@ -413,6 +414,17 @@ def desk_section(prom, window):
     bare = one(f'sum(increase(service_desk_recommendations_total{{result="no-reference"}}[{W}]))')
     if bare >= 0.5:
         rows.append(["  with nothing to compare against", n(round(bare))])
+    # The agent's advice on pull requests it did not write: what it said, and how that compared with
+    # the way each diff ended (change-merge's own counters).
+    advice = {m.get("verdict", "?"): round(v) for m, v in prom.q(f"sum by (verdict) (increase(change_merge_advice_total[{W}]))")}
+    if sum(advice.values()):
+        held = {m.get("result", "?"): round(v) for m, v in prom.q(f"sum by (result) (increase(change_merge_advice_scored_total[{W}]))")}
+        compared_advice = held.get("match", 0) + held.get("miss", 0)
+        rows.append(["The agent's advice on your pull requests",
+                     ", ".join(f"{n(advice[k])} {label}" for k, label in (("sound", "sound"), ("concerns", "with concerns"), ("cannot", "could not judge"),
+                                                                          ("none", "that did not come")) if advice.get(k))
+                     + (f"; right {n(held.get('match', 0))} of {n(compared_advice)} compared" if compared_advice else "")
+                     + f"; ${one(f'sum(increase(change_merge_advice_cost_usd_total[{W}]))'):.2f}"])
     if sure:
         rows.append(["How sure the models said they were",
                      ", ".join(f"line {m.get('line', '?')} {v:.0f}%" for m, v in sorted(sure, key=lambda x: x[0].get("line", "")))])

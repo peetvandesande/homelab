@@ -236,6 +236,16 @@ class ServiceDesk(unittest.TestCase):
         self.assertIn("line 1 80% of 10, line 2 0% of 3, line plan 50% of 2, target 70%", text)
         self.assertIn("with nothing to compare against", text)
 
+    def test_the_agents_advice_on_the_owners_pull_requests(self):
+        prom = Answers(("advice_total", [({"verdict": "sound"}, 4.0), ({"verdict": "concerns"}, 1.0), ({"verdict": "none"}, 1.0), ({"verdict": "cannot"}, 0.0)]),
+                       ("advice_scored_total", [({"result": "match"}, 3.0), ({"result": "miss"}, 1.0), ({"result": "no-reference"}, 1.0)]),
+                       ("advice_cost_usd_total", 0.84), ("ai_cost_month_usd", 7.25), ("advice_cost_month_usd", 0.84))
+        text = "\n".join(weekly.desk_section(prom, 7 * 86400))
+        self.assertIn("The agent's advice on your pull requests", text)
+        self.assertIn("4 sound, 1 with concerns, 1 that did not come; right 3 of 4 compared; $0.84", text)
+        self.assertIn("$8.09", text)                          # the month is the desk's and the advice together
+        self.assertNotIn("advice", "\n".join(weekly.desk_section(Answers(), 7 * 86400)))   # none given, none listed
+
     def test_a_week_with_nothing_divides_by_nothing(self):
         text = "\n".join(weekly.desk_section(Answers(), 7 * 86400))
         self.assertIn("–", text)

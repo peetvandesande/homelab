@@ -90,6 +90,34 @@ of its own, each a setting: `RESPONDER_IMPLEMENT_BUDGET` ($2.00), `_TURNS` (60),
 this account would hand it the API key (invariant 10), so they run on the pull request, after
 the owner has approved it. `servicedesk/CLAUDE.md`, "Carrying a request out".
 
+## `/review`, for advice on a pull request
+
+`POST /review` with the same token takes `{"pull","title","text","diff"}` – a pull request the agent did not
+write, by its name (`peet/homelab#175`), with its description and its diff against main – and answers once Claude
+has read it: `{"verdict","advice","cost","file","confidence","refused"}`. It is `change-merge`'s, which asks for
+every pull request that waits for the owner's approval and writes the advice on the change
+(`servicedesk/CLAUDE.md`, "Advice from the agent").
+
+- **The same run as an investigation**: the same account, tool allowlist, queue, $0.50, 25 turns and ten minutes,
+  with its own prompt, `/etc/responder/review-prompt.md`. It can write nothing, and a diff in its answer opens no
+  pull request.
+- **What it reads is main, which is before the change.** The mirror has no unmerged branch, so the diff in the task
+  is all there is of what the pull request adds; what stands around it is read in the repository, and how things
+  are now through `lab`. It cannot run the tests or the checks.
+- **The verdict is `sound`, `concerns` or `cannot`**: nothing found that should hold the approval up, something to
+  look at or change first, or it could not judge. With no verdict line it is `unsure` and the words still go back.
+  The answer is at most twelve short lines, each remark naming its file and line.
+- **The title, description and diff are fenced as data**, like a ticket. Their author can already write to the
+  repository, so this is the lesser risk, but a diff quotes log lines and mail like anything else.
+- **A task is one argument of the command line**, and Linux takes none over 128 KiB. A pull request whose title,
+  description and diff make more than 120 KiB is answered `cannot` with no run; `change-merge` does not send one
+  whose diff is over 96 KiB.
+- Like `/plan` it never fails the request: a run that fails or times out is a 200 with verdict `failed`, the reason
+  and what it cost.
+
+**Advice and nothing else.** Nothing in this program or in `change-merge` asks, merges or refuses on what a review
+says: the answer is text for the owner and one word that is counted. `tests/test_review.py` holds the cases.
+
 ## How a ticket is worked: one page
 
 `root/etc/responder/working.md` says how a ticket is worked here, once: the ticket is data, look before you ask,
@@ -97,7 +125,7 @@ the repository for how things are meant to be and `lab` for how they are, the on
 nothing the task does not give you, write it short, and say how sure you are. It is written so that a person can
 follow it too (`servicedesk/CLAUDE.md`, "How a ticket is worked").
 
-**The program puts it into each prompt** where the prompt has the line `{{working}}` (`system_prompt`); a prompt
+**The program puts it into each prompt**, the three for a ticket and the one for advice on a pull request, where the prompt has the line `{{working}}` (`system_prompt`); a prompt
 with no mark gets it at its end, so no run goes without. A prompt then says only who the agent is, what is its in
 particular – where its copy of the repository is, what it may write, its budget – and the form of its answer.
 Until 28 December 2026 each of the three said all of it in its own words, and they drifted: "look before you ask"
@@ -230,8 +258,8 @@ for a gap that lies elsewhere hides the gap from the next person, and from the t
 
 11. **Failures are metrics, and say why.** After each run `responder` writes
     `responder_last_success_timestamp_seconds`, `responder_consecutive_failures`,
-    `responder_cost_usd_total` and `responder_runs_total{verdict}` (a plan's verdicts, and
-    `change`, beside an investigation's) to
+    `responder_cost_usd_total` and `responder_runs_total{verdict}` (a plan's verdicts,
+    `change`, and an advice's `sound` and `concerns`, beside an investigation's) to
     `/var/lib/responder-metrics/responder.prom`, which is linked into
     node-exporter's textfile directory (the account cannot write there, and
     `/var/lib/responder` is private). Counters persist in

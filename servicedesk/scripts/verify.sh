@@ -94,6 +94,14 @@ case $boxed in
   0) pass "no sandbox: a commit from the agent's fork is checked after your approval" ;;
   *) bad "change-merge says whether it uses the sandbox" "no change_merge_sandbox metric" ;;
 esac
+advice=$($R "sed -n 's/^change_merge_advice //p' /var/lib/change-merge-metrics/change-merge.prom")
+case $advice in
+  1) pass "the agent is asked for advice on pull requests it did not write" ;;
+  0) pass "the agent gives no advice on pull requests: switched off, or the responder's token is missing" ;;
+  *) bad "change-merge says whether the agent advises on pull requests" "no change_merge_advice metric" ;;
+esac
+$R "grep -q '^VERDICT: sound' /etc/responder/review-prompt.md" \
+  && pass "the responder has the prompt for that advice" || bad "the responder has the prompt for that advice" "no /etc/responder/review-prompt.md: run ci.yml"
 month=$($R "sed -n 's/^service_desk_ai_cost_month_usd //p' /var/lib/service-desk-metrics/service-desk.prom")
 [[ -n $month ]] && pass "what the models cost is kept by ticket: \$$month so far this month" \
   || bad "what the models cost is kept by ticket" "no service_desk_ai_cost_month_usd metric"

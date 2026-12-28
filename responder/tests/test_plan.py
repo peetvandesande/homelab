@@ -22,6 +22,8 @@ spec = importlib.util.spec_from_loader("responder_plan", loader)
 responder = importlib.util.module_from_spec(spec)
 loader.exec_module(responder)
 
+# Every prompt a run is started with: the three for a ticket, and the one for advice on a pull request.
+PROMPTS = ("prompt.md", "plan-prompt.md", "implement-prompt.md", "review-prompt.md")
 ASK = {"ticket": "17", "title": "Missing backups should be medium priority", "text": "They are very high today.",
        "notes": "peet: only the OVH ones"}
 PLAN = """## Summary
@@ -102,7 +104,7 @@ class Confidence(unittest.TestCase):
         self.assertEqual(responder.split_confidence("No line at all.")[1], "No line at all.")
 
     def test_every_prompt_asks_for_it(self):
-        for name in ("prompt.md", "plan-prompt.md", "implement-prompt.md"):
+        for name in PROMPTS:
             prompt = responder.system_prompt(str(ROOT / "etc/responder" / name))
             self.assertIn("`CONFIDENCE:` and a whole number from 0 to 100", prompt, name)
             self.assertIn("End with the CONFIDENCE line and then one final line", prompt, name)
@@ -141,18 +143,18 @@ class Shape(unittest.TestCase):
     def test_every_prompt_names_the_search_there_is(self):
         """Claude Code dropped its Grep and Glob tools while all three prompts still told the model
         to search with them, and ticket 32 was answered with questions the repository could answer."""
-        for name in ("prompt.md", "plan-prompt.md", "implement-prompt.md"):
+        for name in PROMPTS:
             prompt = responder.system_prompt(str(ROOT / "etc/responder" / name))
             for command in ("lab grep", "lab find", "lab ls", "lab git log", "lab git show"):
                 self.assertIn(command, prompt, name)
             self.assertNotIn("Glob", prompt, name)
             self.assertIn("Look before you ask", prompt, name)
 
-    def test_how_a_ticket_is_worked_is_one_page_in_all_three(self):
+    def test_how_a_ticket_is_worked_is_one_page_in_every_prompt(self):
         """Each prompt said it in its own words, so a rule added to one was missing from the others:
         "look before you ask" reached the investigator only as one sentence."""
         page = (ROOT / "etc/responder/working.md").read_text().strip()
-        for name in ("prompt.md", "plan-prompt.md", "implement-prompt.md"):
+        for name in PROMPTS:
             own = (ROOT / "etc/responder" / name).read_text()
             self.assertEqual(own.count(responder.WORKING_MARK), 1, name)
             prompt = responder.system_prompt(str(ROOT / "etc/responder" / name))

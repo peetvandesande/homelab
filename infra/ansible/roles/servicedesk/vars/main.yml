@@ -64,3 +64,8 @@ servicedesk_change_merge_promote: live
 # a failure ends the change and gives the agent a round. `shadow`: the result is said on the change and
 # nothing follows from it. Empty: no sandbox.
 servicedesk_change_merge_sandbox: live
+# Advice from the agent: a pull request the agent did not write is read by the responder, read-only, and
+# what it says goes on the change, in words that say it is no approval. Nothing is asked, merged or refused
+# on it. Each run is capped by the responder at $0.50; change-merge asks for ten a day at most. "on", or
+# empty to leave it off.
+servicedesk_change_merge_advice: "on"

@@ -52,6 +52,10 @@ that one from then on, and it is merged like any other once its checks pass. If 
 closed and its change cancelled. The approval is what lets the runner run that code, so it is
 asked for in those words. CHANGE_MERGE_PROMOTE=shadow only says what would be carried over.
 
+A pull request the agent did not write is read by it before the owner decides: the responder is handed
+the diff and what it answers goes on the change as advice. Advice is words and nothing else. No line of
+this program reads it to ask, to merge or to refuse, and the owner's approval counts as it always did.
+
 It is its own account and its own program because the token it holds can write to the repository
 the estate is deployed from. The service desk, which reads alert text and talks to models, never
 sees that token, and nothing can ask this program to merge: it reads GLPI and decides for itself.
@@ -71,6 +75,7 @@ import os
 import re
 import subprocess
 import sys
+import threading
 import time
 import tomllib
 import urllib.error
@@ -91,6 +96,19 @@ SANDBOX_MODES = ("shadow", "live")
 # through with no approval. It is read from main, never from the pull request it is asked about.
 CATALOGUE = "servicedesk/standard-changes.toml"
 AGENT_FILES = (".json",)   # a kind for the agent covers data the checks read and never run
+# Advice from the agent on a pull request it did not write. The responder reads the diff, read-only, and
+# what it says goes on the change. Two of its verdicts are compared with how that diff then ended.
+ADVICE_VERDICTS = ("sound", "concerns")
+ADVICE_SAYS = {"sound": "found nothing that should hold the approval up", "concerns": "has concerns to look at before approving",
+               "cannot": "could not judge it", "unsure": "gave no verdict"}
+ADVICE_DIFF = 96 * 1024    # bytes of diff the responder takes in one run
+ADVICE_MAX = 3             # diffs of one change it is asked about
+ADVICE_TRIES = 3           # times one diff is put to a responder that is busy or away
+ADVICE_AGAIN = 300         # seconds before it is put again, longer each time
+ADVICE_WAIT = 3600         # with no answer after this, none is waited for
+ADVICE_TIMEOUT = 2700      # the request waits behind whatever the responder is running
+ADVICE_PER_DAY = 10        # runs asked for in a day, unless the setting says otherwise
+ADVICE_SHOWN = 4000        # characters of advice on a change
 OVER = {5, 6, 8, 13, 14}   # applied, closed, in review, refused, cancelled: nothing is merged for these
 ENDED = {6, 13, 14}        # closed, refused, cancelled: a merged change a person ended is followed no further
 APPLY_WAIT = 2 * 3600      # a merge the action log has not shown applied by then is left in review
@@ -355,6 +373,10 @@ class Merger:
         self.runner = config.get("runner_host", "talos")
         self.lists, self.would, self.within = {}, set(), {}
         self.cats, self.touched, self.bars = {}, {}, {}   # the catalogue as read this pass; files and bars by commit
+        advice = config.get("advice") or {}
+        self.advice = advice if self.live and str(advice.get("mode") or "").lower() == "on" and advice.get("url") and advice.get("token") else None
+        self.advice_per_day = int(advice["per_day"]) if str(advice.get("per_day") or "").isdigit() else ADVICE_PER_DAY
+        self.advising = {}   # (change, diff) -> a request to the responder, with its answer once that has come
         self.state = self.load()
         self.state.setdefault("since", self.clock())   # pull requests closed before this began are not recorded
 
@@ -471,6 +493,7 @@ class Merger:
                 raise
             except Exception as error:  # one bad change never stops the rest
                 log(f"change {item['id']}: {one_line(error)}")
+        self.advice_in()
         for key in [k for k in self.state["changes"] if k not in open_now and not self.state["changes"][k].get("new")]:
             del self.state["changes"][key]
         for s in self.state["changes"].values():
@@ -888,6 +911,8 @@ class Merger:
             early = [v["id"] for v in self.validations(number) if v.get("status") == ACCEPTED and v.get("id") not in s.get("void", [])] \
                 if s.get("plan") or fork else []
             late, asking, first = bool(s.get("approved") or early), bool(s.get("mine")) and not self.standard(p), not s.get("plan")
+            if not first:   # the agent's advice was on the diff as it was
+                self.advice_over(number, s, False if self.turned_down(number, s) else None)
             if late:   # what was approved is no longer what would be merged
                 s["void"] = sorted(set(s.get("void", [])) | set(s.get("counted", [])) | set(early))
                 s.pop("approved", None), s.pop("approved_at", None), s.pop("counted", None), s.pop("asked", None), s.pop("asked_at", None)
@@ -909,6 +934,7 @@ class Merger:
                 + ((" An approval given before I had said here what it covers does not count" if first else
                     " The diff has changed since it was approved, so that approval no longer counts")
                    + (", and I am asking again." if asking else ". Ask for approval again.") if late else "")))
+        self.advise(number, s, p, name, head, plan, text)
         if fork in self.forks and self.sandbox and s.get("mine") and not s.get("approved"):
             came = self.sandboxed(number, s, repo, pr, name, head)
             if self.sandbox == "live" and self.promotes and not s.get("asked"):
@@ -1042,6 +1068,7 @@ class Merger:
         if not named:
             return self.tell(number, s, f"closed:{name}", f"Pull request {name} is closed, so I will not merge it.")
         self.tie(number, s, p, name)
+        self.advice_over(number, s, False)
         self.note(s, "cancelled", f"Change {number} is cancelled: pull request {name} was closed without being merged.")
         s.update(done=True, end=CANCELLED, note=f"Pull request {name} was closed without being merged, so I have cancelled this change.")
         return self.finish(number, s)
@@ -1054,6 +1081,10 @@ class Merger:
             return CLOSED if standard else REVIEW
         self.state["landing"][str(number)] = {"repo": repo, "pr": int(p["number"]), "name": name, "sha": str(sha or ""), "since": since,
                                               "tickets": list(s.get("tickets", [])), "said": []}
+        advice = self.advice_unscored(s)
+        if advice:   # it goes with the merge, and is compared with whether the merge is shown applied
+            self.state["landing"][str(number)]["advice"] = {"verdict": advice["verdict"], "confidence": advice.get("confidence")}
+            advice["scored"] = True
         return TESTING
 
     def finish(self, number, s):
@@ -1464,6 +1495,7 @@ class Merger:
         self.note(at, "closed", f"Change {number} is applied and closed: {self.cfg['change_url'].format(id=number)} {why}")
         self.glpi("PATCH", f"/Assistance/Change/{number}", {"status": CLOSED})
         self.count("closed")
+        self.score(number, at.pop("advice", None), True)
         log(f"change {number}: closed, {one_line(why)}")
         return True
 
@@ -1475,8 +1507,178 @@ class Merger:
         self.glpi("PATCH", f"/Assistance/Change/{number}", {"status": REVIEW})
         at["state"] = "unapplied"
         self.count("unapplied")
+        self.score(number, at.pop("advice", None), False)
         log(f"change {number}: not shown applied, {one_line(why)}")
         return False
+
+    # ---- advice from the agent on a pull request it did not write
+
+    def spawn(self, work):
+        """Run beside the pass what may take longer than one: the responder answers when its run is
+        done, and a merge must not wait for that. The tests run it in place."""
+        threading.Thread(target=work, daemon=True).start()
+
+    def consult(self, job, payload):
+        """Ask the responder for advice and leave what it answered for the next pass to find. This
+        runs beside the pass and touches nothing but its own job."""
+        try:
+            got = http("POST", self.advice["url"].rstrip("/") + "/review", payload,
+                       {"Authorization": f"Bearer {self.advice['token']}"}, timeout=ADVICE_TIMEOUT)
+            job["answer"] = got if isinstance(got, dict) else {"verdict": "failed", "error": "it answered with no advice"}
+        except Unreachable as error:   # busy or away: it is asked again
+            job["answer"] = {"away": one_line(error)}
+        except Exception as error:     # a refusal, or anything else: no advice, and said so
+            job["answer"] = {"verdict": "failed", "error": one_line(error)}
+
+    def advise(self, number, s, p, name, head, plan, text):
+        """Have the agent read a pull request it did not write, once for each diff, and at most a few
+        diffs of one change. Not its own work, and not a standard change, which asks nobody. This only
+        starts the request: advice_in() writes on the change what comes of it."""
+        if not self.advice or s.get("promoted") or s.get("standard") or self.fork(p) or self.standard(p):
+            return
+        a = s.get("advice") or {}
+        if a.get("plan") != plan:
+            if s.get("advised", 0) >= ADVICE_MAX:
+                return
+            s["advised"] = s.get("advised", 0) + 1
+            a = s["advice"] = {"plan": plan, "head": head, "state": "due", "tries": 0}
+        now = self.clock()
+        if a["state"] == "asked" and (number, plan) not in self.advising:
+            a["state"] = "due"   # asked before a restart, and the answer went with it
+        if a["state"] == "asked" and now - a.get("at", now) > ADVICE_WAIT:
+            return self.unadvised(number, s, a, f"the responder gave no answer in {ADVICE_WAIT // 60} minutes")
+        if a["state"] != "due" or now < a.get("again", 0):
+            return
+        if a["tries"] >= ADVICE_TRIES:
+            return self.unadvised(number, s, a, "the responder was busy or away each time I asked")
+        if plan.rsplit("@", 1)[-1].startswith("commit:") or len(text.encode("utf-8", "replace")) > ADVICE_DIFF:
+            return self.unadvised(number, s, a, "its diff is too large for one run, or has binary files")
+        day, used = time.strftime("%Y-%m-%d", time.gmtime(now)), self.state.setdefault("advice_day", {})
+        if used.get("day") != day:
+            used.clear()
+            used.update(day=day, runs=0)
+        if used["runs"] >= self.advice_per_day:
+            return self.unadvised(number, s, a, f"it has been asked {used['runs']} times today, which is the day's limit")
+        used["runs"] += 1
+        a.update(state="asked", at=now, tries=a["tries"] + 1)
+        job = self.advising[(number, plan)] = {}
+        payload = {"pull": name, "title": one_line(p.get("title"), 200), "text": str(p.get("body") or "")[:6000], "diff": text}
+        self.spawn(lambda: self.consult(job, payload))
+        log(f"change {number}: the agent is asked for advice on {name} at {head}")
+
+    def unadvised(self, number, s, a, why):
+        """No advice comes for this diff, and the change says so once, so nobody waits for it."""
+        a["state"] = "none"
+        self.count("advice_none")
+        self.tell(number, s, f"advice:none:{a['plan']}", f"The agent gives no advice on commit {a['head'][:10]}: {why}. "
+                  "Nothing else depends on it.")
+
+    def advice_in(self):
+        """Write on each change the advice that has come for it. An answer nobody waits for any more,
+        because its diff has changed or its change is over, is counted for what it cost and dropped."""
+        for key in [k for k, job in self.advising.items() if "answer" in job]:
+            number, plan = key
+            answer = self.advising[key]["answer"]
+            s = self.state["changes"].get(str(number))
+            a = (s or {}).get("advice") or {}
+            waited = a.get("plan") == plan and a.get("state") == "asked"
+            try:
+                if "away" in answer:
+                    if waited:
+                        a.update(state="due", again=self.clock() + ADVICE_AGAIN * a["tries"])
+                        used = self.state.get("advice_day") or {}
+                        used["runs"] = max(used.get("runs", 1) - 1, 0)   # nothing ran
+                    log(f"change {number}: the responder did not take the request for advice: {answer['away']}")
+                elif waited:
+                    self.advised(number, s, a, answer)
+                else:
+                    log(f"change {number}: advice came for a diff nobody waits on any more")
+            except HttpError as error:   # GLPI would not take it: it is written on the next pass
+                log(f"change {number}: the agent's advice is not written yet: {one_line(error)}")
+                continue
+            try:
+                cost = max(float(answer.get("cost") or 0), 0)
+            except (TypeError, ValueError):
+                cost = 0
+            month, spent = time.strftime("%Y-%m", time.gmtime(self.clock())), self.state.setdefault("advice_month", {})
+            if spent.get("month") != month:
+                spent.clear()
+                spent.update(month=month, cost=0)
+            spent["cost"] += cost
+            self.state["counters"]["advice_cost"] = self.state["counters"].get("advice_cost", 0) + cost
+            del self.advising[key]
+
+    def advised(self, number, s, a, answer):
+        """The agent's answer for the diff this change has now: written on the change as advice, in
+        words that say it is no approval. What is kept of it is one word out of a fixed set and a
+        number, for the comparison with how the diff ended; the text is escaped and decides nothing."""
+        verdict, text = str(answer.get("verdict") or ""), str(answer.get("advice") or "").strip()
+        if verdict not in ADVICE_SAYS or not text:
+            why = one_line(answer.get("error"), 200) or "it wrote nothing"
+            return self.unadvised(number, s, a, f"its run did not finish ({why})")
+        sure = answer.get("confidence")
+        sure = sure if isinstance(sure, int) and not isinstance(sure, bool) and 0 <= sure <= 100 else None
+        try:
+            cost = max(float(answer.get("cost") or 0), 0)
+        except (TypeError, ValueError):
+            cost = 0
+        late = bool(s.get("done"))   # merged or closed while the agent was still reading
+        key = f"advice:{a['plan']}"
+        if key not in s["said"]:
+            top = (f"Advice from the agent – not an approval. It read commit {a['head'][:10]} of the pull request and {ADVICE_SAYS[verdict]}"
+                   + (f", {sure}% sure" if sure is not None and verdict in ADVICE_VERDICTS else "") + ":")
+            foot = (f"The run cost ${cost:.2f}. Nothing is asked, merged or refused on this advice: only {self.owner_name}'s approval counts."
+                    + (" It came after the pull request was merged or closed." if late else ""))
+            words = "\n".join(quiet(line, 600) for line in text[:ADVICE_SHOWN].splitlines())
+            self.glpi("POST", f"/Assistance/Change/{number}/Timeline/Followup",
+                      {"content": f"<p>{esc(top)}</p>{rich(words, ADVICE_SHOWN + 2000)}<p>{esc(foot)}</p>", "is_private": False})
+            s["said"] = (s["said"] + [key])[-40:]
+        a.update(state="done", verdict=verdict, confidence=sure, scored=late)
+        self.count(f"advice_{verdict if verdict in ADVICE_VERDICTS + ('cannot',) else 'none'}")
+        log(f"change {number}: the agent's advice on {a['head'][:10]} is written ({verdict})")
+
+    def advice_unscored(self, s):
+        """The advice on the diff this change has now, if it gave a verdict that is still to be compared."""
+        a = s.get("advice") or {}
+        return a if a.get("state") == "done" and not a.get("scored") and a.get("plan") == s.get("plan") and a.get("verdict") in ADVICE_VERDICTS else None
+
+    def turned_down(self, number, s):
+        """True if the owner has refused an approval of this change that was not seen refused before.
+        Asked only while there is advice to compare with it."""
+        if not self.advice_unscored(s):
+            return False
+        seen = s.get("refusals", [])
+        new = [v["id"] for v in self.validations(number) if v.get("status") == REFUSED and v.get("requested_approver_type") == "User"
+               and v.get("requested_approver_id") == self.owner and v.get("id") not in seen]
+        s["refusals"] = (seen + new)[-20:]
+        return bool(new)
+
+    def advice_over(self, number, s, held):
+        """The diff the agent advised on has ended before any merge: refused or dropped (held is
+        False), or replaced by another with nothing in the records to say why (None)."""
+        advice = self.advice_unscored(s)
+        if advice:
+            advice["scored"] = True
+            self.score(number, advice, held)
+
+    def score(self, number, advice, held):
+        """Compare what the agent advised with how the diff it read ended, from the records alone.
+        `sound` is borne out by a merge shown applied, and `concerns` by anything else: a refusal, a
+        pull request closed unmerged, a merge not shown applied, or a diff that was changed before it
+        went in. A diff changed after `sound` is no reference: nothing here says why it changed."""
+        if not advice or advice.get("verdict") not in ADVICE_VERDICTS:
+            return
+        sound = advice["verdict"] == "sound"
+        result = "noref" if held is None and sound else "match" if sound == bool(held) else "miss"
+        self.count(f"advice_{result}")
+        sure = advice.get("confidence")
+        if result != "noref" and isinstance(sure, int):
+            counters = self.state["counters"]
+            counters["advice_sure_sum"] = counters.get("advice_sure_sum", 0) + sure
+            counters["advice_sure_count"] = counters.get("advice_sure_count", 0) + 1
+        log(f"change {number}: the agent advised {advice['verdict']}, and the diff "
+            + ("went in and is shown applied" if held else "was changed before it went in" if held is None else "did not go in, or is not shown applied")
+            + f": {'no reference' if result == 'noref' else result}")
 
     # ---- metrics
 
@@ -1521,6 +1723,14 @@ class Merger:
                  min((len([k for k in cat["kinds"] if k["agent"]]) if cat else -1 for cat in self.cats.values()), default=-1)),
                 ("pre_authorised_total", "counter", "Changes of the agent's that went ahead as a kind in the catalogue, with nobody asked.", counters.get("pre_authorised", 0)),
                 ("standard_barred_total", "counter", "Pull requests that called themselves a standard change and touched what never is one.", counters.get("barred", 0)),
+                ("advice", "gauge", "1 when the agent is asked for advice on pull requests it did not write, 0 when not.", int(bool(self.advice))),
+                ("advice_cost_usd_total", "counter", "What the agent's runs for that advice reported they cost.", counters.get("advice_cost", 0)),
+                ("advice_cost_month_usd", "gauge", "The same since the first of the month (UTC).",
+                 (self.state.get("advice_month") or {}).get("cost", 0)
+                 if (self.state.get("advice_month") or {}).get("month") == time.strftime("%Y-%m", time.gmtime(now)) else 0),
+                ("advice_confidence_scored_sum", "counter", "How sure the agent said it was, added up over the advice that was compared with how its diff ended.",
+                 counters.get("advice_sure_sum", 0)),
+                ("advice_confidence_scored_count", "counter", "The advice that sum is over.", counters.get("advice_sure_count", 0)),
                 ("approved_waiting", "gauge", "Approved changes whose pull request is not merged yet.", len(waiting)),
                 ("oldest_approved_seconds", "gauge", "How long the oldest of those has been approved.", max(waiting, default=0)),
                 ("awaiting_approval", "gauge", "Changes whose approval the owner was asked for and has not answered.", len(asking)),
@@ -1531,6 +1741,13 @@ class Merger:
         out = []
         for name, kind, help_, value in rows:
             out += [f"# HELP change_merge_{name} {help_}", f"# TYPE change_merge_{name} {kind}", f"change_merge_{name} {value:.12g}"]
+        for name, help_, label, values in (
+                ("advice_total", "Advice the agent gave on a pull request it did not write, by its verdict; none is advice that did not come.",
+                 "verdict", [(v, counters.get(f"advice_{v}", 0)) for v in ADVICE_VERDICTS + ("cannot", "none")]),
+                ("advice_scored_total", "That advice by how it compared with the way its diff ended.",
+                 "result", [("match", counters.get("advice_match", 0)), ("miss", counters.get("advice_miss", 0)), ("no-reference", counters.get("advice_noref", 0))])):
+            out += [f"# HELP change_merge_{name} {help_}", f"# TYPE change_merge_{name} counter"]
+            out += [f'change_merge_{name}{{{label}="{v}"}} {n:.12g}' for v, n in values]
         try:
             with open(path + ".tmp", "w") as f:
                 f.write("\n".join(out) + "\n")
@@ -1548,6 +1765,8 @@ def load_config(env=os.environ):
             "mode": env.get("CHANGE_MERGE_MODE", "live"),
             "forks": env.get("CHANGE_MERGE_FORKS", "").split(), "promote": env.get("CHANGE_MERGE_PROMOTE", "shadow"),
             "sandbox": env.get("CHANGE_MERGE_SANDBOX", ""),
+            "advice": {"mode": env.get("CHANGE_MERGE_ADVICE", ""), "url": env.get("RESPONDER_URL", "https://192.168.8.24:9095"),
+                       "token": env.get("RESPONDER_TOKEN", ""), "per_day": env.get("CHANGE_MERGE_ADVICE_PER_DAY", "")},
             "change_url": "https://itsm.sogode.com/front/change.form.php?id={id}",
             "ticket_url": "https://itsm.sogode.com/front/ticket.form.php?id={id}",
             "loki_url": env.get("LOKI_URL", ""), "runner_host": env.get("RUNNER_HOST", "talos"),
@@ -1559,7 +1778,8 @@ def load_config(env=os.environ):
 def main():
     merger = Merger(load_config())
     log(f"change-merge started, {'live' if merger.live else 'shadow'}, for {', '.join(sorted(merger.repos))}"
-        + (f"; pull requests from {', '.join(sorted(merger.forks))} are {'carried over on approval' if merger.promotes else 'not carried over (shadow)'}" if merger.forks else ""))
+        + (f"; pull requests from {', '.join(sorted(merger.forks))} are {'carried over on approval' if merger.promotes else 'not carried over (shadow)'}" if merger.forks else "")
+        + ("; the agent is asked for advice on pull requests it did not write" if merger.advice else ""))
     while True:
         try:
             merger.run()

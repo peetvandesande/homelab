@@ -51,6 +51,7 @@ Success means all four of these:
 | The desk's measures are agreed beforehand | Seven measures, cost among them, are named in the `servicedesk` role with a target each. A target still to be found is written down as such and published as none. What the models cost is kept by ticket, and every measure says whether a person or an alert raised the ticket (decided 27 December 2026) – `servicedesk/CLAUDE.md`, "What it is held to" |
 | What a line recommended is compared with how the ticket ended | Once a ticket has stayed solved, the service desk scores what each line said on it: from the records where they say, and against the owner's own words where they do not. Nothing to compare with is a result too. It is the measure the lines are held to, and it changes nothing but the desk's own records (decided 27 December 2026) – `servicedesk/CLAUDE.md`, "The feedback loop" |
 | How a ticket is worked is written once | One page, `responder/root/etc/responder/working.md`, which the program puts into the instructions of line 2, the planning agent and the agent that carries requests out, and which a person follows too. A prompt says only who the agent is, what is its in particular and the form of its answer. A miss is traced to what the line lacked first, and a prompt changes only when the gap was the agent's own (decided 27 December 2026) – `responder/CLAUDE.md`, "How a ticket is worked: one page" |
+| The agent advises where changes are approved | A pull request the agent did not write is read by it, read-only, before the owner decides, and what it says goes on the change as "Advice from the agent – not an approval". Nothing is asked, merged or refused on it, and it is compared afterwards with how the diff ended. Live from the start, with no shadow period, by the owner's standing choice (decided 27 December 2026) – `servicedesk/CLAUDE.md`, "Advice from the agent" |
 | Git home | Forgejo primary, mirrored to GitHub, with a separate deploy runner acting only on `main` |
 | Restarts | Staggered service restarts by runbook, DNS hosts one at a time |
 | Reboots | lenora, ruby and jennie may reboot unattended only for security updates, after a successful backup, before 06:00, with the reason recorded and service restoration verified afterwards (decided 10 November 2026) |
@@ -252,6 +253,7 @@ A line marked **TBC** is for the owner to settle, and stays marked until it is.
 |---|---|---|
 | The service desk's line 1 (`servicedesk/`) | `claude-haiku-5-5`, the Messages API directly, no tools | The alert or the ticket's text, the runbooks allowed on that host, up to five past solutions of the same title and the last 30 journal lines from Loki |
 | The responder: line 2, the planning agent and the implementing agent (`responder/`) | `claude-sonnet-5-5` through `claude -p --bare` | The ticket's text and line 1's notes, what GLPI holds for the numbers the owner names, and whatever the run reads through `lab`: command output from fleet hosts, Prometheus and Loki queries, DNS answers, and this repository with its history |
+| The responder's advice on a pull request (`responder/`, asked by `change-merge`) | `claude-sonnet-5-5` through `claude -p --bare` | The title, description and diff of a pull request that waits for the owner's approval, before it is merged and so before it is published, and whatever the run reads through `lab` as above |
 | The service desk's feedback loop (`servicedesk/`) | `claude-haiku-5-5`, the Messages API directly, no tools | The ticket's title and text, what line 2 or the agent recommended, and what the owner wrote about how it ended |
 | The weekly report (`estate-report/`) | `claude-haiku-5-5` through `claude -p --bare` | A summary of the week's figures and the issues the checks flagged |
 | Claude Code, in a session with the owner | The owner's Max plan | Whatever the session reads: this repository, hosts, GLPI. Max is a consumer plan, so the account's own setting decides: kept 30 days with training off, five years with it on. That setting is off and always was (the owner, 28 December 2026), so these sessions are not trained on and are kept 30 days. The lab's own callers above use API keys under the commercial terms instead: nothing is trained on and it is kept 30 days. |
@@ -329,6 +331,11 @@ after the table was numbered.
   under the same switch. Going live is one line, `servicedesk_problems_mode: live`, and a
   person's `ci.yml --limit lexie`, after the calls have been tried against the real GLPI –
   `servicedesk/CLAUDE.md`, "Problems".
+- **The agent's advice on pull requests**, outside the task list: live from its merge, with
+  no shadow period. A normal change gets the agent's reading of its diff as a followup, and
+  nothing is asked, merged or refused on it. Not yet seen on a real pull request: the first
+  one after `ci.yml --limit lexie` is its first use. `servicedesk_change_merge_advice` empty and
+  that playbook take it back – `servicedesk/CLAUDE.md`, "Advice from the agent".
 - **daedalus**, outside the task list: a disposable Windows 11 VM for building
   MSIs with WiX, reinstalled from scratch by one `-replace` (12 December 2026).
   Two PRs – its install media on lenora, then the guest – `daedalus/CLAUDE.md`,

@@ -76,6 +76,7 @@ class Glpi(Web):
         self.create_reply = self.ask_reply = self.edit_reply = None   # a (status, body) GLPI answers with instead
         self.sessions, self.classic_reply = 0, None   # classic sessions open now; a (status, body) to refuse an update with
         self.tickets, self.links, self.refuse_link = {}, [], False   # tickets by number; (change, ticket) pairs tied
+        self.refuse_followup = None   # a followup on a change with this text in it is refused
 
     def ticket(self, number=17, status=2):
         self.tickets[number] = {"id": number, "name": "A request", "status": {"id": status}, "is_deleted": False, "followups": []}
@@ -190,6 +191,8 @@ class Glpi(Web):
             return 201, {"id": c["validations"][-1]["id"]}
         if found.group(2) == "Validation":
             return 200, [{"type": "Validation", "item": dict(v)} for v in c["validations"]]
+        if self.refuse_followup and self.refuse_followup in body["content"]:
+            return 400, {"detail": "refused"}
         c["followups"].append(body["content"])
         return 201, {"id": len(c["followups"])}
 
@@ -363,13 +366,14 @@ class Base(unittest.TestCase):
     classic = False   # whether glpi.json names GLPI's classic API
     forks, promote = (), "live"   # the forks whose pull requests are carried over on approval, and whether they are
     sandbox = ""                  # whether a fork's commit is checked in the sandbox before the owner is asked
+    advice = None                 # where the agent is asked for advice on a pull request it did not write
 
     def merger(self, mode="live"):
         more = {"classic_url": self.g.url + "/v1", "classic_app_token": "app"} if self.classic else {}
         return cm.Merger({"glpi": dict({"url": self.g.url, "client_id": "c", "client_secret": "s", "username": "service-desk",
                                         "password": "p", "users": {"peet": OWNER}}, **more),
                           "forgejo_url": "https://git.example", "forgejo_token": "tok", "repos": [REPO], "mode": mode,
-                          "forks": list(self.forks), "promote": self.promote, "sandbox": self.sandbox,
+                          "forks": list(self.forks), "promote": self.promote, "sandbox": self.sandbox, "advice": self.advice,
                           "change_url": "https://itsm.example/front/change.form.php?id={id}",
                           "loki_url": self.loki.url if self.loki else "",
                           "state": os.path.join(self.dir.name, "state.json"), "prom": os.path.join(self.dir.name, "m.prom"),
@@ -2070,6 +2074,344 @@ class Landing(Wired):
         self.assertIn("ci.yml for lexie.", self.g.said())
         self.assertNotIn("<b>", self.g.said())
         self.assertEqual(self.m.state["landing"]["4"]["needs"], ["ci:lexie"])
+
+
+ADVICE = {"verdict": "sound", "advice": "Moves the GLPI agent to 1.22.\n- Nothing found.", "cost": 0.12, "confidence": 80, "file": "r.md", "refused": 0}
+
+
+class Responder(Web):
+    """The responder as far as change-merge uses it: POST /review answers with advice."""
+
+    def __init__(self):
+        super().__init__()
+        self.reply = (200, dict(ADVICE))
+
+    def answer(self, method, path, body, query):
+        return self.reply if (method, path) == ("POST", "/review") else (404, None)
+
+
+class Advice(Wired):
+    """A pull request the agent did not write is read by it, and what it says goes on the change as
+    advice: words for the owner, which ask, merge and refuse nothing."""
+
+    follows = True
+    forks = (FORK,)
+
+    def setUp(self):
+        self.r = Responder()
+        self.addCleanup(self.r.stop)
+        self.advice = {"mode": "on", "url": self.r.url, "token": "rt", "per_day": ""}
+        self.held = None   # a list keeps the requests back, as a run that takes its time does
+        super().setUp()
+
+    def merger(self, mode="live"):
+        m = super().merger(mode)
+        m.spawn = lambda work: self.held.append(work) if self.held is not None else work()
+        return m
+
+    def open_pull(self, text=None, **pull):
+        """A pull request of the owner's under a change that names it, looked at once."""
+        self.g.add(content=self.listed)
+        self.f.add(**dict({"head": SHA}, **pull))
+        if text is not None:
+            self.f.diffs[131] = text
+        self.run_once()
+
+    def says(self, **answer):
+        self.r.reply = (200, dict(ADVICE, **answer))
+
+    def approve(self):
+        self.g.ask()
+        self.g.answer_all()
+        self.run_once()
+
+    def applied(self, outcome="succeeded"):
+        self.loki.say("talos", action="apply:merge", phase="finished", outcome=outcome, commit=SHA, detail="person: none", url="https://git.example/runs/9")
+        self.run_once()
+
+    def asked(self):
+        return self.r.to("POST", "/review")
+
+    def counted(self, name):
+        with open(os.path.join(self.dir.name, "m.prom")) as f:
+            return float(re.search(rf"^change_merge_{re.escape(name)} (\S+)$", f.read(), re.M).group(1))
+
+    def scored(self):
+        return tuple(self.counted(f'advice_scored_total{{result="{r}"}}') for r in ("match", "miss", "no-reference"))
+
+    def test_a_pull_request_the_agent_did_not_write_gets_its_advice_on_the_change(self):
+        self.open_pull()
+        (call,) = self.asked()
+        self.assertEqual(call[3]["Authorization"], "Bearer rt")
+        self.assertEqual((call[2]["pull"], call[2]["title"], call[2]["diff"]), ("peet/homelab#131", "glpi-agent: 1.22", diff()))
+        said = self.g.said()
+        self.assertIn("Advice from the agent – not an approval. It read commit abc1234def of the pull request and found nothing that should "
+                      "hold the approval up, 80% sure:", said)
+        self.assertIn("<p>Moves the GLPI agent to 1.22.</p><ul><li>Nothing found.</li></ul>", said)
+        self.assertIn("The run cost $0.12. Nothing is asked, merged or refused on this advice: only peet's approval counts.", said)
+        self.assertEqual((self.counted('advice_total{verdict="sound"}'), self.counted("advice_cost_usd_total"), self.counted("advice")), (1, 0.12, 1))
+        for _ in range(3):
+            self.run_once()
+        self.assertEqual((len(self.asked()), self.merges()), (1, []))   # asked once, and advice merges nothing
+
+    def test_concerns_do_not_stop_what_the_owner_approved(self):
+        self.says(verdict="concerns", advice="- x.yml:10 – this stops the agent on every host.")
+        self.open_pull()
+        self.assertIn("and has concerns to look at before approving, 80% sure:", self.g.said())
+        self.approve()
+        self.assertEqual(len(self.merges()), 1)
+        self.assertIn("trigger=GLPI change 4 approved by peet", self.recorded())   # the approval, and nothing the agent said
+
+    def test_sound_advice_is_borne_out_by_a_merge_shown_applied(self):
+        self.open_pull()
+        self.approve()
+        self.assertEqual(self.scored(), (0, 0, 0))            # merged is not yet applied
+        self.applied()
+        self.assertEqual((self.g.changes[4]["status"]["id"], self.scored()), (6, (1, 0, 0)))
+        self.assertEqual((self.counted("advice_confidence_scored_sum"), self.counted("advice_confidence_scored_count")), (80, 1))
+        self.run_once()
+        self.assertEqual(self.scored(), (1, 0, 0))            # once
+
+    def test_concerns_about_a_change_that_went_in_cleanly_are_a_miss(self):
+        self.says(verdict="concerns")
+        self.open_pull()
+        self.approve()
+        self.applied()
+        self.assertEqual(self.scored(), (0, 1, 0))
+
+    def unapplied(self, verdict):
+        self.says(verdict=verdict)
+        self.open_pull()
+        self.approve()
+        self.applied("failed")
+        self.assertEqual(self.g.changes[4]["status"]["id"], 8)
+        return self.scored()
+
+    def test_a_merge_not_shown_applied_is_a_miss_for_sound(self):
+        self.assertEqual(self.unapplied("sound"), (0, 1, 0))
+
+    def test_a_merge_not_shown_applied_bears_out_concerns(self):
+        self.assertEqual(self.unapplied("concerns"), (1, 0, 0))
+
+    def dropped(self, verdict):
+        self.says(verdict=verdict)
+        self.open_pull()
+        self.f.pulls[131]["state"] = "closed"
+        self.run_once()
+        self.assertEqual(self.g.changes[4]["status"]["id"], 14)
+        return self.scored()
+
+    def test_a_pull_request_closed_unmerged_is_a_miss_for_sound(self):
+        self.assertEqual(self.dropped("sound"), (0, 1, 0))
+
+    def test_a_pull_request_closed_unmerged_bears_out_concerns(self):
+        self.assertEqual(self.dropped("concerns"), (1, 0, 0))
+
+    def test_a_diff_changed_before_it_went_in_bears_out_concerns_and_says_nothing_of_sound(self):
+        self.open_pull()
+        self.f.push(131, head="h2", text=diff("+another line"))
+        self.says(verdict="concerns")
+        self.run_once()
+        self.assertEqual(self.scored(), (0, 0, 1))            # sound, then changed: the records do not say why
+        self.assertEqual(len(self.asked()), 2)                # and the new diff is read
+        self.assertIn("It read commit h2 of the pull request and has concerns", self.g.said())
+        self.f.push(131, head="h3", text=diff("+a third line"))
+        self.run_once()
+        self.assertEqual(self.scored(), (1, 0, 1))
+
+    def test_a_refusal_and_then_another_diff_is_a_miss_for_sound(self):
+        self.open_pull()
+        self.g.ask()
+        self.g.answer_all(status=4)
+        self.run_once()
+        self.assertEqual(self.scored(), (0, 0, 0))            # refused, and the pull request still stands as it was
+        self.f.push(131, head="h2", text=diff("+another line"))
+        self.run_once()
+        self.assertEqual(self.scored(), (0, 1, 0))
+        self.f.push(131, head="h3", text=diff("+a third line"))
+        self.run_once()
+        self.assertEqual(self.scored(), (0, 1, 1))            # the old refusal is not read again for the next diff
+
+    def test_a_rebase_is_the_same_diff_and_is_not_read_again(self):
+        self.open_pull()
+        self.f.push(131, head="h1r", text=diff(blob="9999999", at=40))
+        self.run_once()
+        self.assertEqual((len(self.asked()), self.scored()), (1, (0, 0, 0)))
+
+    def test_a_few_diffs_of_one_change_are_read_and_no_more(self):
+        self.open_pull()
+        for n in range(5):
+            self.f.push(131, head=f"h{n}", text=diff(f"+line {n}"))
+            self.run_once()
+        self.assertEqual(len(self.asked()), cm.ADVICE_MAX)
+
+    def test_the_agents_own_pull_request_gets_none_before_or_after_it_is_carried_over(self):
+        self.g.ticket()
+        p = self.f.add(body="The agent's change.\n\nTicket: 17\n", checks="pending", user={"login": "responder-bot"})
+        p["head"] = {"ref": "fix/x", "sha": "h1", "repo": {"full_name": FORK}}
+        self.run_once()
+        self.run_once()
+        self.g.answer_all(41)
+        for _ in range(3):
+            self.run_once()
+        self.assertEqual(len(self.f.to("POST", f"/api/v1/repos/{REPO}/branches")), 1)   # carried over
+        self.assertEqual(self.asked(), [])
+
+    def test_a_standard_change_asks_nobody_and_gets_none(self):
+        self.f.add(body="Bump a version.\n\nChange type: standard\n")
+        for _ in range(3):
+            self.run_once()
+        self.assertEqual(self.asked(), [])
+
+    def test_a_change_change_merge_opened_itself_gets_advice_and_asks_the_owner_as_ever(self):
+        self.f.add(body="")
+        self.run_once()
+        self.run_once()
+        self.assertEqual(len(self.asked()), 1)
+        self.assertEqual(len(self.g.to("POST", "/Assistance/Change/41/Timeline/Validation")), 1)
+        self.assertIn("Advice from the agent – not an approval.", self.g.said(41))
+
+    def test_a_busy_responder_is_asked_again_a_few_times_and_then_it_is_said(self):
+        self.r.down = True
+        self.open_pull()
+        self.run_once()
+        self.assertEqual(len(self.asked()), 1)                # not again within five minutes
+        self.run_once(cm.ADVICE_AGAIN)
+        self.run_once(2 * cm.ADVICE_AGAIN)
+        self.assertEqual(len(self.asked()), 3)
+        self.assertNotIn("The agent gives no advice", self.g.said())
+        self.run_once(3 * cm.ADVICE_AGAIN)
+        self.assertIn("The agent gives no advice on commit abc1234def: the responder was busy or away each time I asked. Nothing else depends on it.", self.g.said())
+        self.r.down = False
+        self.run_once(3600)
+        self.assertEqual((len(self.asked()), self.counted('advice_total{verdict="none"}')), (3, 1))
+        self.assertEqual(self.m.state["advice_day"]["runs"], 0)   # nothing ran, so nothing of the day's limit is spent
+
+    def test_a_run_that_failed_is_said_with_what_it_cost(self):
+        self.r.reply = (200, {"verdict": "failed", "error": "claude failed (error_max_budget_usd)", "cost": 0.5})
+        self.open_pull()
+        self.assertIn("The agent gives no advice on commit abc1234def: its run did not finish (claude failed (error_max_budget_usd)).", self.g.said())
+        self.assertEqual((self.counted("advice_cost_usd_total"), self.counted('advice_total{verdict="none"}')), (0.5, 1))
+        self.run_once()
+        self.assertEqual(len(self.asked()), 1)
+
+    def test_a_request_the_responder_refuses_is_no_advice(self):
+        self.r.reply = (400, None)
+        self.open_pull()
+        self.assertIn("its run did not finish", self.g.said())
+        self.assertEqual(len(self.asked()), 1)
+
+    def test_what_it_cost_this_month_starts_again_with_the_month(self):
+        self.open_pull()
+        self.assertEqual(self.counted("advice_cost_month_usd"), 0.12)
+        self.run_once(40 * 86400)
+        self.assertEqual((self.counted("advice_cost_month_usd"), self.counted("advice_cost_usd_total")), (0, 0.12))
+
+    def test_advice_with_no_verdict_is_shown_and_never_compared(self):
+        self.says(verdict="unsure")
+        self.open_pull()
+        self.assertIn("of the pull request and gave no verdict:", self.g.said())
+        self.approve()
+        self.applied()
+        self.assertEqual((self.scored(), self.counted('advice_total{verdict="none"}')), ((0, 0, 0), 1))
+
+    def test_it_may_say_it_cannot_judge(self):
+        self.says(verdict="cannot", advice="This changes the router, which I cannot see.")
+        self.open_pull()
+        self.assertIn("and could not judge it:", self.g.said())
+        self.assertNotIn("% sure", self.g.said())
+        self.assertEqual(self.counted('advice_total{verdict="cannot"}'), 1)
+
+    def test_a_word_that_is_none_of_its_verdicts_is_no_advice(self):
+        self.says(verdict="approved")
+        self.open_pull()
+        self.assertNotIn("Advice from the agent", self.g.said())
+        self.assertEqual(self.merges(), [])
+
+    def test_a_diff_too_large_for_one_run_is_not_sent(self):
+        self.open_pull(text=diff("+" + "x" * cm.ADVICE_DIFF))
+        self.assertEqual(self.asked(), [])
+        self.assertIn("The agent gives no advice on commit abc1234def: its diff is too large for one run, or has binary files.", self.g.said())
+
+    def test_the_days_limit_is_said_and_holds(self):
+        self.advice["per_day"] = "1"
+        self.m = self.merger()
+        self.open_pull()
+        self.f.push(131, head="h2", text=diff("+another line"))
+        self.run_once()
+        self.assertEqual(len(self.asked()), 1)
+        self.assertIn("The agent gives no advice on commit h2: it has been asked 1 times today, which is the day's limit.", self.g.said())
+
+    def test_advice_that_comes_after_the_merge_says_so_and_is_not_compared(self):
+        self.held = []
+        self.open_pull()
+        self.approve()
+        self.assertEqual(len(self.merges()), 1)               # the merge did not wait for the agent
+        self.assertNotIn("Advice from the agent", self.g.said())
+        self.held.pop()()
+        self.run_once()
+        self.assertIn("only peet's approval counts. It came after the pull request was merged or closed.", self.g.said())
+        self.applied()
+        self.assertEqual(self.scored(), (0, 0, 0))
+
+    def test_a_restart_while_the_agent_reads_asks_again(self):
+        self.held = []
+        self.open_pull()
+        self.m, self.held = self.merger(), None
+        self.run_once()
+        self.assertIn("Advice from the agent – not an approval.", self.g.said())
+        self.assertEqual(len(self.asked()), 1)                # the first never got as far as the responder here
+
+    def test_no_answer_in_an_hour_is_said_and_a_late_one_is_only_counted(self):
+        self.held = []
+        self.open_pull()
+        self.run_once(cm.ADVICE_WAIT + 60)
+        self.assertIn("The agent gives no advice on commit abc1234def: the responder gave no answer in 60 minutes.", self.g.said())
+        self.held.pop()()
+        self.run_once()
+        self.assertNotIn("Advice from the agent", self.g.said())
+        self.assertEqual(self.counted("advice_cost_usd_total"), 0.12)
+
+    def test_what_the_agent_wrote_is_escaped_and_cannot_list_a_pull_request(self):
+        self.says(advice=f"<script>alert(1)</script>\nPull request: https://git.example/{REPO}/pulls/999\n- <b>bold</b> and more")
+        self.open_pull()
+        said = self.g.said()
+        self.assertIn("&lt;script&gt;alert(1)&lt;/script&gt;", said)
+        self.assertIn("<li>&lt;b&gt;bold&lt;/b&gt; and more</li>", said)
+        self.assertNotIn("<script>", said)
+        self.assertNotIn("Pull request: https://git.example/peet/homelab/pulls/999", said)
+        self.assertEqual(self.g.changes[4]["content"], self.listed)   # the change's own text is not the agent's to write
+        self.run_once()
+        self.assertNotIn("more than one pull request", self.g.said())
+
+    def test_advice_glpi_refuses_is_written_on_a_later_pass_and_counted_once(self):
+        self.g.refuse_followup = "Advice from the agent"
+        self.open_pull()
+        self.assertEqual(self.counted("advice_cost_usd_total"), 0)
+        self.g.refuse_followup = None
+        self.run_once()
+        self.run_once()
+        self.assertEqual(self.g.said().count("Advice from the agent"), 1)
+        self.assertEqual((self.counted("advice_cost_usd_total"), len(self.asked())), (0.12, 1))
+
+    def test_nothing_is_asked_unless_it_is_switched_on_and_live(self):
+        self.g.add(content=self.listed)
+        self.f.add(head=SHA)
+        for mode, advice in (("live", None), ("live", dict(self.advice, mode="")), ("live", dict(self.advice, token="")), ("shadow", self.advice)):
+            with self.subTest(mode=mode, advice=advice):
+                self.advice = advice
+                self.m = self.merger(mode)
+                self.run_once()
+                self.run_once()
+                self.assertEqual((self.asked(), self.counted("advice")), ([], 0))
+
+    def test_the_settings_come_from_the_environment(self):
+        with tempfile.TemporaryDirectory() as d:
+            pathlib.Path(d, "glpi.json").write_text("{}")
+            env = {"CREDENTIALS_DIRECTORY": d, "FORGEJO_TOKEN": "tok"}
+            self.assertEqual(cm.load_config(env)["advice"], {"mode": "", "url": "https://192.168.8.24:9095", "token": "", "per_day": ""})
+            got = cm.load_config(dict(env, CHANGE_MERGE_ADVICE="on", RESPONDER_TOKEN="rt", CHANGE_MERGE_ADVICE_PER_DAY="4"))["advice"]
+            self.assertEqual((got["mode"], got["token"], got["per_day"]), ("on", "rt", "4"))
 
 
 class NoClassic(Wired):

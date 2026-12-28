@@ -987,7 +987,7 @@
       "id": 20,
       "type": "stat",
       "title": "Model cost this month",
-      "description": "What the models have cost since the first of the month (UTC), over every line. The workspace's own cap is set in the Console, not here. \"target\" shows once the owner has set one.",
+      "description": "What the models have cost since the first of the month (UTC), over every line and the agent's advice on pull requests. The workspace's own cap is set in the Console, not here. \"target\" shows once the owner has set one.",
       "datasource": {
         "type": "datasource",
         "uid": "${prom}"
@@ -1005,7 +1005,7 @@
             "uid": "${prom}"
           },
           "editorMode": "code",
-          "expr": "max(service_desk_ai_cost_month_usd)",
+          "expr": "max(service_desk_ai_cost_month_usd) + (max(change_merge_advice_cost_month_usd) or vector(0))",
           "legendFormat": "so far",
           "refId": "A",
           "instant": true,
@@ -1343,7 +1343,7 @@
       "id": 25,
       "type": "bargauge",
       "title": "How often each line was right",
-      "description": "Of what a line recommended and could be compared, the share that matched how the ticket really ended. Line 1 and the agent are read off the records: the runbook ended it or not, the change was approved and stayed or was refused. Line 2 is compared with what the owner wrote, by the triage model. A ticket is counted once it has stayed solved for a day, or a week if a person raised it. \"target\" shows once the owner has set one.",
+      "description": "Of what a line recommended and could be compared, the share that matched how the ticket really ended. Line 1 and the agent are read off the records: the runbook ended it or not, the change was approved and stayed or was refused. Line 2 is compared with what the owner wrote, by the triage model. A ticket is counted once it has stayed solved for a day, or a week if a person raised it. \"advice\" is the agent on the owner's own pull requests: sound is right when the change went in and applied, concerns when it did not go in as it was. \"target\" shows once the owner has set one.",
       "datasource": {
         "type": "datasource",
         "uid": "${prom}"
@@ -1376,6 +1376,18 @@
           "expr": "max(service_desk_kpi_target{kpi=\"match_rate\"})",
           "legendFormat": "target",
           "refId": "B",
+          "instant": true,
+          "range": false
+        },
+        {
+          "datasource": {
+            "type": "datasource",
+            "uid": "${prom}"
+          },
+          "editorMode": "code",
+          "expr": "(sum(increase(change_merge_advice_scored_total{result=\"match\"}[$__range])) or vector(0)) / (sum(increase(change_merge_advice_scored_total{result=~\"match|miss\"}[$__range])) > 0)",
+          "legendFormat": "advice",
+          "refId": "C",
           "instant": true,
           "range": false
         }
@@ -1420,7 +1432,7 @@
       "id": 26,
       "type": "bargauge",
       "title": "Recommendations, by line and result",
-      "description": "Every recommendation scored in the period. \"no-reference\" is one nothing could be compared with: the alert cleared with nobody writing what they did, or the note said too little. A high count there is a finding about the closing notes, not about the line. \"asked\" is the agent asking a question.",
+      "description": "Every recommendation scored in the period. \"no-reference\" is one nothing could be compared with: the alert cleared with nobody writing what they did, or the note said too little. A high count there is a finding about the closing notes, not about the line. \"asked\" is the agent asking a question. \"advice\" is the agent's advice on pull requests it did not write, compared with how each diff ended.",
       "datasource": {
         "type": "datasource",
         "uid": "${prom}"
@@ -1441,6 +1453,18 @@
           "expr": "sum by (line, result) (increase(service_desk_recommendations_total[$__range])) > 0",
           "legendFormat": "line {{line}}: {{result}}",
           "refId": "A",
+          "instant": true,
+          "range": false
+        },
+        {
+          "datasource": {
+            "type": "datasource",
+            "uid": "${prom}"
+          },
+          "editorMode": "code",
+          "expr": "sum by (result) (increase(change_merge_advice_scored_total[$__range])) > 0",
+          "legendFormat": "advice: {{result}}",
+          "refId": "B",
           "instant": true,
           "range": false
         }
@@ -1517,6 +1541,18 @@
           "expr": "max(service_desk_kpi_target{kpi=\"confidence_gap\"}) / 100",
           "legendFormat": "target",
           "refId": "B",
+          "instant": true,
+          "range": false
+        },
+        {
+          "datasource": {
+            "type": "datasource",
+            "uid": "${prom}"
+          },
+          "editorMode": "code",
+          "expr": "sum(increase(change_merge_advice_confidence_scored_sum[$__range])) / (sum(increase(change_merge_advice_confidence_scored_count[$__range])) > 0) / 100 - (sum(increase(change_merge_advice_scored_total{result=\"match\"}[$__range])) or vector(0)) / (sum(increase(change_merge_advice_scored_total{result=~\"match|miss\"}[$__range])) > 0)",
+          "legendFormat": "advice",
+          "refId": "C",
           "instant": true,
           "range": false
         }
@@ -1833,7 +1869,7 @@
       "id": 15,
       "type": "bargauge",
       "title": "AI cost, by line",
-      "description": "Line 1 is the small triage model, line 2 the responder's investigations, plan the agent's plans and changes. Each has its own cap; the monthly cap is on the Console workspace.",
+      "description": "Line 1 is the small triage model, line 2 the responder's investigations, plan the agent's plans and changes. Advice is the agent reading the owner's own pull requests, which change-merge asks for. Each has its own cap; the monthly cap is on the Console workspace.",
       "datasource": {
         "type": "datasource",
         "uid": "${prom}"
@@ -1854,6 +1890,18 @@
           "expr": "sum by (line) (increase(service_desk_ai_cost_usd_total[$__range]))",
           "legendFormat": "line {{line}}",
           "refId": "A",
+          "instant": true,
+          "range": false
+        },
+        {
+          "datasource": {
+            "type": "datasource",
+            "uid": "${prom}"
+          },
+          "editorMode": "code",
+          "expr": "sum(increase(change_merge_advice_cost_usd_total[$__range]))",
+          "legendFormat": "advice",
+          "refId": "B",
           "instant": true,
           "range": false
         }

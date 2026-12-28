@@ -39,7 +39,7 @@
     - { path: etc/systemd/system/change-merge.service, mode: "0644" }
   notify: Restart change-merge
 
-- name: Install its Forgejo token, its mode and where it reads the action log
+- name: Install its Forgejo token, its mode, where it reads the action log and how it asks the agent for advice
   ansible.builtin.copy:
     content: |
       FORGEJO_TOKEN={{ servicedesk_change_merge_token }}
@@ -49,6 +49,8 @@
       CHANGE_MERGE_FORKS={{ servicedesk_change_merge_forks | join(' ') }}
       CHANGE_MERGE_PROMOTE={{ servicedesk_change_merge_promote }}
       CHANGE_MERGE_SANDBOX={{ servicedesk_change_merge_sandbox }}
+      CHANGE_MERGE_ADVICE={{ servicedesk_change_merge_advice }}
+      RESPONDER_TOKEN={{ servicedesk_responder_token }}
     dest: /etc/change-merge/change-merge.env
     owner: root
     group: root

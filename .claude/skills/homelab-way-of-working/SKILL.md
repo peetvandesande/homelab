@@ -80,7 +80,10 @@ without asking.
    catalogue, `servicedesk/standard-changes.toml` on main: a PR that touches a
    path in its `never` list is a normal change whatever it says, so read that
    list before writing the line, and never merge a PR whose change says it is
-   not standard. Never force-push; never push to GitHub.
+   not standard. Never force-push; never push to GitHub. A normal change gets
+   the agent's reading of its diff as a followup on the change, headed "Advice
+   from the agent – not an approval": read it, fix what it has right, and take
+   `sound` for no more than it is.
    If the PR settles a GLPI ticket, put `Ticket: <number>` on a line of its own:
    the change is tied to the ticket, and the ticket is solved when the change
    closes. For a material change, give the description `## Impact`, `## Rollout`,

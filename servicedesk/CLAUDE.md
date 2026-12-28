@@ -718,6 +718,55 @@ by the owner's decision: the first request for a dashboard change is its first u
 `change_merge_pre_authorised_total` counts them, `change_merge_standard_barred_total` the claims that
 did not hold, and `change_merge_catalogue_agent_kinds` is -1 while the catalogue cannot be read.
 
+### Advice from the agent
+
+The agent had no seat where changes are approved: it wrote changes, and the owner read every other one alone. Now
+**a pull request the agent did not write is read by it before the owner decides** (decided 27 December 2026;
+`servicedesk_change_merge_advice`, `CHANGE_MERGE_ADVICE=on`):
+
+1. When `change-merge` first sees the diff of a normal change, it hands the responder the pull request's title,
+   description and diff (`POST /review`, `responder/CLAUDE.md`). The owner is asked for approval at once, as ever:
+   nothing waits for the agent.
+2. The responder reads it read-only, capped at $0.50 and ten minutes, and answers a few lines and one verdict:
+   `sound`, `concerns` or `cannot`.
+3. `change-merge` writes that on the change as a followup that begins **"Advice from the agent – not an approval"**,
+   names the commit it read, and ends with what the run cost. If no advice comes – the run failed, the responder
+   stayed busy, the diff is over 96 KiB or binary, the day's limit is spent – the change says that once instead.
+
+**It is advice and nothing else.** No line of `change-merge` reads it to ask, to merge or to refuse: `sound` merges
+nothing without the owner's approval, and `concerns` stops nothing they approved. What is kept of an answer is one
+word out of a fixed set and a number, for counting; the text reaches GLPI escaped and cannot add a
+`Pull request:` line to anything.
+
+**Not its own work, and not a standard change.** A pull request from the agent's fork, and the one made of it when
+it is carried over, get none: the agent would be reading itself. A standard change asks nobody and is merged in
+minutes, so advice would arrive after it.
+
+**What bounds it.** One run for a diff, at most three diffs of one change (a rebase is the same diff), and ten runs
+a day (`CHANGE_MERGE_ADVICE_PER_DAY`). A responder that is busy or away is asked again after five and ten minutes
+and then left. The request runs beside the pass, so a merge never waits for a run; advice that comes after its
+pull request was merged or closed says so.
+
+**It is compared with how the diff ended**, from the records, like the agent's own changes ("The feedback loop"):
+
+| How the diff it read ended | `sound` | `concerns` |
+|---|---|---|
+| Merged, and the merge shown applied | match | miss |
+| Merged, and not shown applied | miss | match |
+| The owner refused the approval, or the pull request was closed unmerged | miss | match |
+| Replaced by another diff before it went in, with no refusal | no reference | match |
+
+The last row is the weak one: nothing in the records says why a diff changed, so a concern is called borne out by
+any change to it, and `sound` is left uncounted. So say `concerns` only for what should hold an approval up, which is
+what the prompt asks. `cannot`, advice with no verdict and advice that came too late are not compared.
+
+**The token.** `change-merge` now also holds the responder's token, in the same root-only file as Forgejo's. With it
+a run can be asked of the responder, inside the responder's own caps; the desk has held it all along. Nothing flows
+the other way: the responder cannot reach `change-merge`, and what it answers is data.
+
+**Not yet seen on a real pull request**: the first normal change after this is live is its first use. Read the
+advice on it and the report in `/var/lib/responder/reports/` (`Review_<number>…`).
+
 ### Closing on evidence
 
 A merged change is closed by the program, on what the action log shows, and by the owner only when
@@ -805,6 +854,10 @@ its change may be the fix, but only its resolve proves it (invariant 2).
    second `Pull request:` line to the change. `Change type: standard` decides only whether the owner
    is asked and where the change ends; it merges nothing, and it holds only for a diff that touches
    nothing in the catalogue's `never`.
+8. **The agent's advice decides nothing.** What the responder answers about a pull request is written on the
+   change and counted; whether the owner is asked, what is merged and what is refused are worked out without it
+   ("Advice from the agent"). `tests/test_change_merge.py`'s `Advice` holds that a verdict of `sound` merges nothing
+   and one of `concerns` stops nothing.
 
 ### Setting it up
 
@@ -828,7 +881,8 @@ A person does this once, since it makes an account that can write to the reposit
 
 Stop `change-merge` on lexie, or set `servicedesk_change_merge_mode: shadow` and run `ci.yml`: it
 then says on each change what it would merge, opens no change, and merges and rebases nothing. Revoking
-`change-bot`'s token in Forgejo stops it at once from anywhere.
+`change-bot`'s token in Forgejo stops it at once from anywhere. To stop only the agent's advice, empty
+`servicedesk_change_merge_advice` and run `ci.yml`.
 
 ### Metrics
 
@@ -837,7 +891,9 @@ then says on each change what it would merge, opens no change, and merges and re
 `change_merge_oldest_approved_seconds`, `change_merge_changes_opened_total`,
 `change_merge_plans_unwritten_total`, `change_merge_pulls_without_change`, `change_merge_live`,
 `change_merge_closed_total`, `change_merge_unapplied_total`, `change_merge_promoted_total`,
-`change_merge_dropped_total` and `change_merge_turned_down_total`, the gauges `change_merge_awaiting_approval` and
+`change_merge_dropped_total` and `change_merge_turned_down_total`, the agent's advice as
+`change_merge_advice_total{verdict}`, `change_merge_advice_scored_total{result}`, `change_merge_advice_cost_usd_total`,
+`change_merge_advice_cost_month_usd` and `change_merge_advice_confidence_scored_sum` and `_count`, the gauges `change_merge_awaiting_approval` and
 `change_merge_oldest_awaiting_seconds` (changes that have asked the owner and have no answer), `change_merge_applying`, `change_merge_waiting_for_person`,
 `change_merge_unapplied` and `change_merge_promotes`, and when GLPI and Forgejo were last
 both read. `change-merge-stuck` in `grafana/` warns when an approved change has waited two hours or neither
@@ -880,7 +936,7 @@ all the same and has no target shown. Setting one is a pull request of the owner
 | `solved_without_owner` | Share of tickets solved below line 3 | `service_desk_tickets_solved_total` |
 | `first_time_approval` | Share of the agent's changes approved as it wrote them | `change_merge_promoted_total` against `change_merge_turned_down_total` |
 | `cost_per_ticket_usd` | What the models cost on one solved ticket | `service_desk_solved_cost_usd_total` over `service_desk_solved_tickets_total` |
-| `cost_month_usd` | What the models cost in a calendar month | `service_desk_ai_cost_month_usd` |
+| `cost_month_usd` | What the models cost in a calendar month | `service_desk_ai_cost_month_usd`, and `change_merge_advice_cost_month_usd` for the agent's advice on pull requests |
 
 **Cost is kept by ticket.** Every model call the desk makes or asks for is a row in its `spend` table:
 the ticket, the line and what the call reported it cost (line 1 from the tokens used, the responder from
@@ -909,6 +965,7 @@ ticket a person raised, because they may reopen it. It writes to the desk's own 
 | 1 | From the records. A runbook it chose: `match` if the ticket was solved at line 1 by that run, else `miss`. Leaving it alone: `match` if the alert cleared. Handing it on: `match` if a later line or a person then had to act, and no reference if it cleared by itself. A runbook a rule ran is no recommendation, so there is nothing to score. |
 | 2 | `match` from the records when the runbook it named ended the ticket, or when it said nothing needed doing and the alert cleared with nobody writing a word. Otherwise against **what the owner wrote**, by line 1's model with a fixed set of answers: `match`, `partial`, `miss` or no reference, one sentence on what the owner knew that the finding lacked, and the kind of thing that was missing. |
 | The agent | From the records. A change that was approved, carried out and left solved: `match`. One the owner refused: `miss`, with their reason, at once, unless the refusal took the request back ("Refused with a reason"): that is left out. One on a ticket the owner reopened: `miss`. A question is counted as `asked`, beside the rate and not in it. |
+| The agent's advice | From the records, by `change-merge` and in its own counters, since a pull request of the owner's has no ticket: `sound` against a merge shown applied, `concerns` against anything else ("Advice from the agent"). The dashboard and the weekly report show it beside the lines. |
 
 - **The reference is the owner's own words**: their solution, and on an alert's ticket their followups. On a
   ticket a person raised the followups are the request itself, and a sender's words are never a reference,
@@ -1031,7 +1088,11 @@ restart, and text in the log that tries to pass as what is left. And carrying ov
 `CarryingInShadow`): the owner asked in its own words, nothing pushed before the approval, the
 approved commit carried over and merged on its checks, a push that spends the approval, failed
 checks, a refusal with and without a reason, the diffs and forks never carried over, a refusal by Forgejo, a run that stopped halfway,
-and shadow mode. `test_desk.py`'s
+and shadow mode. And the agent's advice (`Advice`): asked once for a diff and written on the change in its
+own words, nothing merged on `sound` and nothing stopped by `concerns`, each row of its table, a rebase, the three
+diffs and the day's limit, the agent's own pull request and a standard change left out, a busy responder, a failed
+run, a diff too large, advice with no verdict or a word that is none, advice that comes after the merge or not at
+all, a restart, GLPI refusing the followup, escaping, and nothing unless it is switched on. `test_desk.py`'s
 `FollowsItsChanges` covers the desk's side: solved on a closed change, waiting while one is open,
 given back when all were dropped, and an alert ticket left to its resolve.
 `test_changes.py` covers the patch windows: each host's own token and DESK_TOKEN refused, both 409s,
