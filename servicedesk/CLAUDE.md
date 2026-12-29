@@ -788,6 +788,12 @@ for its cost and not written. Only the moment waits: what is asked, of whom and 
 after the owner was asked gets its advice under the request, which stands and is not made twice. A change written
 by hand is asked for by hand, so there the order is its author's.
 
+**Last in GLPI's own order too.** On #181, change 57, the advice was written first and the request a moment later,
+and GLPI still showed the request above it. GLPI orders a change's timeline by the second, and within one second by
+each record's own number, which for a request (39) is far lower than a followup's (389). So before it asks,
+`change-merge` lets the second turn: a second and a half after the last followup it wrote on that change, whether
+that was the advice or what an approval will merge. `tests/test_change_merge.py` holds the wait.
+
 **It is advice and nothing else.** No line of `change-merge` reads it to ask, to merge or to refuse: `sound` merges
 nothing without the owner's approval, and `concerns` stops nothing they approved. What is kept of an answer is one
 word out of a fixed set and a number, for counting; the text reaches GLPI escaped and cannot add a

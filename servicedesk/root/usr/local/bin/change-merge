@@ -107,6 +107,7 @@ ADVICE_TRIES = 3           # times one diff is put to a responder that is busy o
 ADVICE_AGAIN = 300         # seconds before it is put again, longer each time
 ADVICE_WAIT = 1800         # with no advice on a diff after this, none is waited for and the owner is asked without it
 ADVICE_TIMEOUT = 1800      # the request waits behind whatever the responder is running, for as long as its answer is wanted
+ASK_AFTER = 1.5            # seconds between this program's last followup on a change and its request for approval
 ADVICE_PER_DAY = 10        # runs asked for in a day, unless the setting says otherwise
 ADVICE_SHOWN = 4000        # characters of advice on a change
 OVER = {5, 6, 8, 13, 14}   # applied, closed, in review, refused, cancelled: nothing is merged for these
@@ -377,6 +378,8 @@ class Merger:
         self.advice = advice if self.live and str(advice.get("mode") or "").lower() == "on" and advice.get("url") and advice.get("token") else None
         self.advice_per_day = int(advice["per_day"]) if str(advice.get("per_day") or "").isdigit() else ADVICE_PER_DAY
         self.advising = {}   # (change, diff) -> a request to the responder, with its answer once that has come
+        # When this program last wrote a followup on each change, and how it waits: see ask().
+        self.wrote, self.tick, self.pause = {}, config.get("monotonic") or time.monotonic, config.get("pause") or time.sleep
         self.state = self.load()
         self.state.setdefault("since", self.clock())   # pull requests closed before this began are not recorded
 
@@ -437,6 +440,7 @@ class Merger:
         if key in s["said"]:
             return False
         self.glpi("POST", f"/Assistance/Change/{number}/Timeline/Followup", {"content": esc(text), "is_private": False})
+        self.wrote[int(number)] = self.tick()
         s["said"] = (s["said"] + [key])[-40:]
         return True
 
@@ -855,6 +859,13 @@ class Merger:
                  f"Approve to have pull request {name}, “{title}”, pushed to {name.rsplit('#', 1)[0]}, checked on talos and merged once its checks "
                  f"have passed. It comes from {quiet(fork, 80)} and nothing has checked it yet: read its diff first."
                  if fork else f"Approve to merge pull request {name}, “{title}”, once its checks have passed.")
+        # The request has to stand last on the change. GLPI orders a timeline by the second, and within one
+        # second by each record's own number, which for a request is far lower than a followup's: change 57's
+        # request, made in the second its advice was written, stood above the advice. So the second is let
+        # turn after whatever this program last wrote on the change.
+        since = self.tick() - self.wrote.pop(int(number), float("-inf"))
+        if since < ASK_AFTER:
+            self.pause(ASK_AFTER - since)
         try:
             self.glpi("POST", f"/Assistance/Change/{number}/Timeline/Validation", {
                 "requested_approver_type": "User", "requested_approver_id": self.owner, "submission_comment": esc(words)})
@@ -1647,6 +1658,7 @@ class Merger:
             words = "\n".join(quiet(line, 600) for line in text[:ADVICE_SHOWN].splitlines())
             self.glpi("POST", f"/Assistance/Change/{number}/Timeline/Followup",
                       {"content": f"<p>{esc(top)}</p>{rich(words, ADVICE_SHOWN + 2000)}<p>{esc(foot)}</p>", "is_private": False})
+            self.wrote[int(number)] = self.tick()
             s["said"] = (s["said"] + [key])[-40:]
         a.update(state="done", verdict=verdict, confidence=sure, scored=late)
         self.count(f"advice_{verdict if verdict in ADVICE_VERDICTS + ('cannot',) else 'none'}")

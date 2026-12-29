@@ -344,6 +344,7 @@ class Base(unittest.TestCase):
         self.loki = Loki() if self.follows else None
         self.dir = tempfile.TemporaryDirectory()
         self.now = 1_800_000_000.0
+        self.mono, self.pauses = 0.0, []   # the clock that only runs forward, and each time the program waited on it
         self.actions = os.path.join(self.dir.name, "actions")
         self.log = os.path.join(self.dir.name, "action-log")
         self.action_log_works(True)
@@ -377,10 +378,11 @@ class Base(unittest.TestCase):
                           "change_url": "https://itsm.example/front/change.form.php?id={id}",
                           "loki_url": self.loki.url if self.loki else "",
                           "state": os.path.join(self.dir.name, "state.json"), "prom": os.path.join(self.dir.name, "m.prom"),
-                          "action_log": self.log}, clock=lambda: self.now)
+                          "action_log": self.log, "monotonic": lambda: self.mono, "pause": self.pauses.append}, clock=lambda: self.now)
 
     def run_once(self, seconds=60):
         self.now += seconds
+        self.mono += seconds
         return self.m.run()
 
     def approved_change(self, **pull):
@@ -772,6 +774,24 @@ class Recording(Wired):
         (ask,) = self.asked()
         self.assertEqual((ask[2]["requested_approver_type"], ask[2]["requested_approver_id"]), ("User", OWNER))
         self.assertEqual(self.merges(), [])
+
+    def test_the_request_is_made_in_a_later_second_than_the_last_word_on_the_change(self):
+        """GLPI orders a change's timeline by the second, and within one second by each record's own number,
+        so a request made in the second of a followup stands above it, as on change 57."""
+        self.f.add(body="")
+        self.run_once()
+        self.assertEqual(self.pauses, [])
+        self.run_once()                                   # what an approval merges is said, and then the request
+        self.assertEqual((len(self.asked()), self.pauses), (1, [cm.ASK_AFTER]))
+        s, pull = self.m.state["changes"]["41"], self.f.pulls[131]
+        self.m.wrote[41] = self.mono - 1.0                # a second has gone by since: the rest of it is waited for
+        self.m.ask(41, s, pull, "peet/homelab#131")
+        self.assertEqual(self.pauses, [cm.ASK_AFTER, cm.ASK_AFTER - 1.0])
+        self.m.wrote[41] = self.mono - 5.0                # long ago, and then not at all: nothing to wait for
+        self.m.ask(41, s, pull, "peet/homelab#131")
+        self.m.ask(41, s, pull, "peet/homelab#131")
+        self.assertEqual(len(self.pauses), 2)
+        self.assertGreater(cm.ASK_AFTER, 1)               # more than a second, whatever fraction the first fell in
 
     def test_its_approval_merges_the_pull_request_and_the_change_goes_to_review(self):
         self.f.add(body="")
@@ -2283,6 +2303,7 @@ class Advice(Wired):
         self.assertIn("The agent reads the diff first, and I ask peet once its advice is on this change.", self.g.said(41))
         self.run_once()
         self.assertEqual(self.order(), ["advice", "asked"])   # the request for approval is the last thing on the change
+        self.assertEqual(self.pauses, [])                     # a pass after the advice: no second to let turn
         for _ in range(3):
             self.run_once()
         self.assertEqual((len(self.asked()), self.order()), (1, ["advice", "asked"]))
@@ -2299,6 +2320,7 @@ class Advice(Wired):
         self.held.pop()()
         self.run_once()
         self.assertEqual(self.order(), ["advice", "asked"])   # written and asked in the one pass
+        self.assertEqual(self.pauses, [cm.ASK_AFTER])         # but in a later second, or GLPI shows the request first: change 57
 
     def test_a_run_that_failed_is_said_and_then_the_owner_is_asked(self):
         self.r.reply = (200, {"verdict": "failed", "error": "claude failed (error_max_budget_usd)", "cost": 0.5})

@@ -347,7 +347,8 @@ after the table was numbered.
   no shadow period. A normal change gets the agent's reading of its diff as a followup, and
   nothing is asked, merged or refused on it. First seen on #178, on 28 December 2026, where
   the owner was asked a minute before the advice came; since 29 December 2026 the owner is
-  asked after it. Not yet seen: `concerns`. `servicedesk_change_merge_advice` empty and
+  asked after it, and in a later second, since GLPI showed #181's request above advice written
+  in the same one. Not yet seen: `concerns`. `servicedesk_change_merge_advice` empty and
   that playbook take it back – `servicedesk/CLAUDE.md`, "Advice from the agent".
 - **daedalus**, outside the task list: a disposable Windows 11 VM for building
   MSIs with WiX, reinstalled from scratch by one `-replace` (12 December 2026).
