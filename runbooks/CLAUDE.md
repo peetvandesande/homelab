@@ -21,7 +21,8 @@ All with `Authorization: Bearer <RUNBOOK_TOKEN>`, over the lab certificate.
 
 - `POST /alert` – Grafana's webhook. Matches are queued and handled in the background.
 - `POST /run` – JSON `{"rule","host","unit","ticket","line"}`, and `"change"` for a rule
-  that waits for an approval; `line` is `rule`, `1` or
+  that waits for an approval (for any other rule a change is only named in the action log's trigger:
+  the desk sends one when a person asked for the run and the owner approved it there); `line` is `rule`, `1` or
   `2`, and `ticket` and `change` digits or empty. It is checked against `rules.toml` by the same code
   as an alert, queued behind whatever is running, and answers
   `{"outcome": "succeeded|failed|refused|shadow", "detail", "id"}`. Malformed requests

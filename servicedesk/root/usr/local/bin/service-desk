@@ -196,6 +196,8 @@ RECORD_REF = re.compile(r"(?i)(?:\b(?:ticket|change)s?\s*(?:number\s*|no\.?\s*)?
 PULL_REF = re.compile(r"(?i)(?:\b(?:pull\s+request|pr)s?\s*(?:number\s*|no\.?\s*)?#?\s*|/pulls/|\bhomelab#)(\d{1,7})\b")
 RELATED_NUMBERS = 3       # the numbers looked up for one run of an agent, and as many pull requests
 RELATED_TEXT = 3500       # characters of one record
+OWNER_NOTES, OWNER_NOTE = 6, 1500   # what the owner wrote on a ticket, as a line is given it: how many, and characters of each
+RUNBOOK_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.@-]{0,99}")   # a rule, a host or a unit, as the engine names them
 
 SYSTEM = """You are first-line triage for a small Proxmox homelab's service desk.
 You are shown a ticket made from a monitoring alert, the runbooks that may be run on the ticket's own host,
@@ -760,7 +762,10 @@ class Desk:
         return self.q("select * from alerts where ticket = ? order by id", tid)
 
     def history_add(self, t, line):
-        self.update(t["id"], history=json.dumps(json.loads(t["history"]) + [line]))
+        """Add a line to what was tried, read afresh: the row a caller holds may be from before a
+        runbook's own line was added, and writing from it would drop that line."""
+        now = self.ticket(t["id"]) or t
+        self.update(t["id"], history=json.dumps(json.loads(now["history"]) + [line]))
 
     # ---- what GLPI is told: the outbox
 
@@ -1197,11 +1202,55 @@ class Desk:
         first = next(iter(finding.splitlines()), "")
         nxt = first if t["finding"] and first else (
             f"Look at {t['host']} first." if t["host"] else "Read the ticket and decide.")
+        named, then = self.named_runbook(t)
         return (f"This ticket needs you.\nWhat is wrong: {t['summary'] or t['title']}\n"
-                f"Evidence: {finding[:1500]}\nWhat was tried:\n" + "\n".join(f"- {x}" for x in tried[-8:])
-                + f"\nWhat to do next: {nxt}"
+                f"Evidence: {finding[:1500]}\n" + (f"The runbook: {named}\n" if named else "")
+                + "What was tried:\n" + "\n".join(f"- {x}" for x in tried[-8:])
+                + f"\nWhat to do next: {then or nxt}"
                 + ("\nWhen it is done, write what you did and why, here or in the solution: it is what the lines' "
                    "recommendations are compared with." if self.feedback else ""))
+
+    def named_runbook(self, t):
+        """What became of the runbook line 2 named in its finding, for the hand-over: (what it is and
+        how it stands, what the owner does next). Two empty strings if it named none.
+
+        "Run `free-disk` on prometheus" was ticket 51's finding, on 28 December 2026: the desk had not
+        run it, the hand-over did not say that it was a runbook, and the owner looked for a program of
+        that name on the host. So the hand-over says what the name is, and whether it ran."""
+        n = self.kv(f"named:{t['id']}")
+        if not isinstance(n, dict) or not all(isinstance(n.get(k), str) for k in ("rule", "host", "unit")) \
+                or not RUNBOOK_NAME.fullmatch(n["rule"]) or not RUNBOOK_NAME.fullmatch(n["host"]) or (n["unit"] and not RUNBOOK_NAME.fullmatch(n["unit"])):
+            return "", ""
+        where = self.target(n["host"], n["unit"])
+        what = (f"line 2 named '{n['rule']}' for {where}. That is a rule of the runbook engine on lexie, which runs it through the desk: "
+                f"it is not a command on {n['host']}.")
+        a = self.kv(f"approval:{t['id']}")
+        if isinstance(a, dict) and (a.get("rule"), a.get("host"), a.get("unit")) == (n["rule"], n["host"], n["unit"]) and a.get("state") != "ran":
+            return (f"{what} It runs once you approve change {a['change']}, and not before.",
+                    f"Approve or refuse change {a['change']}: {self.cfg['change_url'].format(id=a['change'])}")
+        run = self.one("select outcome from runs where ticket = ? and rule = ? and host = ? and unit = ? order by at desc", t["id"], n["rule"], n["host"], n["unit"])
+        if run is None:
+            return f"{what} It has not run: the last line under “What was tried” says why.", "Read the finding and decide: the runbook is not on offer here."
+        if run["outcome"] == "succeeded":
+            return (f"{what} It has run, and what it reported is under “What was tried”.",
+                    "Check that the runbook did what was needed. Then solve the ticket, or write what is left to do.")
+        return (f"{what} The engine was asked and it did not end well ({run['outcome'] or 'no answer'}).",
+                f"Look at {n['host']} yourself: the runbook did not do it.")
+
+    def owner_wrote(self, t):
+        """What the owner wrote on a ticket, oldest first, for a line that is given it: their words are
+        the newest fact there is about it. Ticket 51's second look, on 28 December 2026, called a drop
+        in disk use one that came by itself, a minute after the owner had written on the ticket what
+        they had cleared: the desk had not passed that on. Nobody else's words, and no private note of
+        the desk's own. What GLPI will not give is left out and holds no run up."""
+        name, out = next(iter(self.cfg["glpi"]["users"])), []
+        for entry in self.quietly(f"ticket {t['glpi_id']}'s timeline", self.glpi.timeline, t["glpi_id"]) or []:
+            item = entry.get("item") if isinstance(entry, dict) else None
+            if isinstance(item, dict) and entry.get("type") == "Followup" and (item.get("user") or {}).get("name") == name:
+                text = plain(item.get("content")).strip()
+                if text:
+                    out.append(" ".join(filter(None, [stamp(item.get("date_creation")), text[:OWNER_NOTE]])))
+        return out[-OWNER_NOTES:]
 
     def ticket_text(self, t):
         """The ticket as plain text for the models: the alerts on it, from their own annotations."""
@@ -2133,7 +2182,8 @@ class Desk:
         self.count("runbooks_total", outcome)
         if outcome == "succeeded":
             self.history_add(t, f"Line {n} ran '{rule['name']}' on {host}: {detail}")
-            self.say(t, f"The '{rule['name']}' runbook succeeded ({detail}). Waiting for the alert to resolve.")
+            self.say(t, f"The '{rule['name']}' runbook succeeded ({detail})."
+                        + (" Waiting for the alert to resolve." if t["kind"] == "alert" and not t["weekly"] else ""))
         else:
             self.say(t, f"The '{rule['name']}' runbook did not fix it: {outcome}, {detail}.")
         if outcome in ("succeeded", "failed") and rule.get("runbook") != "noop":   # it acted on a host: a change of its own
@@ -2185,7 +2235,8 @@ class Desk:
                        "after the start line was written to the action log.",
             "Backout": "Nothing to put back: a restart, a rerun or a clean-up keeps no state. If the service is worse for it, "
                        "that shows on the ticket, which goes up a line.",
-            "Checks": "The alert on the ticket resolves within the wait. If it does not, the ticket goes to the next line.",
+            "Checks": ("The ticket came from the weekly report, which no alert resolves: the owner has it, with what the runbook reported."
+                       if t["weekly"] else "The alert on the ticket resolves within the wait. If it does not, the ticket goes to the next line."),
         }
 
     def runbook_change_fields(self, t, arg, category):
@@ -2397,9 +2448,14 @@ class Desk:
         # propose what waits for the owner's approval.
         # What a person asks for is theirs to ask, so the responder is told that one did, and in its own
         # instructions, not among the notes: there it is data, and its rule is to name a runbook only as a fix.
+        # Any rule the engine would run may be proposed for one, since 29 December 2026: until then only
+        # the rules that always wait for an approval were, so the owner had no way to ask for `free-disk`.
         asked = t["kind"] == "other"
         body = {"ticket": str(t["glpi_id"]), "title": t["title"], "text": t["text"], "notes": "\n".join(json.loads(t["history"])),
-                "runbooks": [r for r in rules if r.get("mode") == "approval"] if asked else rules, "asked": asked}
+                "runbooks": [r for r in rules if r.get("mode") in ("approval", "live")] if asked else rules, "asked": asked}
+        wrote = self.owner_wrote(t)
+        if wrote:
+            body["owner"] = wrote
         if asked:   # what a person wrote may point at an earlier ticket or change: line 2 is shown those
             found = self.related(self.quietly(f"ticket {t['glpi_id']}", self.glpi.get, t["glpi_id"]) or {}, t["glpi_id"])
             if found:
@@ -2422,9 +2478,14 @@ class Desk:
             self.set_kv(f"waiting:{t['id']}", None)   # a new finding replaces the old one
         t = self.ticket(t["id"])
         wanted = answer.get("runbook")
-        if isinstance(wanted, dict) and not t["weekly"]:
-            waits = any(r["name"] == wanted.get("rule") and r.get("mode") == "approval" for r in rules)
-            if t["kind"] == "alert" or waits:
+        # What it named is kept for the hand-over, which says what the name is and whether it ran. A
+        # ticket from the weekly report is run for like any alert's (until 29 December 2026 it was not,
+        # and ticket 51's `free-disk` reached the owner as a sentence).
+        self.q("delete from kv where key = ?", f"named:{t['id']}")   # a new finding replaces the old one
+        if isinstance(wanted, dict):
+            self.set_kv(f"named:{t['id']}", {k: str(wanted.get(k) or "") for k in ("rule", "host", "unit")})
+            mode = next((r.get("mode") for r in rules if r["name"] == wanted.get("rule")), None)
+            if t["kind"] == "alert" or mode in ("approval", "live"):
                 return self.line2_run(t, wanted, rules, report)
         if verdict == "no-action" and t["weekly"]:
             return self.solve(t, f"Line 2 found nothing to do: {report[:500]}", "finding", 2)
@@ -2452,9 +2513,9 @@ class Desk:
         host, unit = str(wanted.get("host") or ""), str(wanted.get("unit") or "")
         if rule is None or not self.covers(rule, host, unit):
             return self.up(t, 3, "Line 2 named a runbook the engine does not offer for that target.", "findings")
-        if t["kind"] == "alert" and self.all_resolved(t):
+        if t["kind"] == "alert" and not t["weekly"] and self.all_resolved(t):
             return self.solve(t, f"The alert resolved while line 2 was investigating: {report[:500]}", "finding", 2)
-        if rule.get("mode") == "approval":
+        if rule.get("mode") == "approval" or t["kind"] == "other":   # nothing is run unasked for a ticket a person raised
             return self.ask_approval(t, rule, host, unit, report)
         self.run_rule(t, rule, host, unit, "2")
 
@@ -2477,7 +2538,7 @@ class Desk:
             return self.up(t, 3, f"Line 2 proposes the '{name}' runbook on {where}, which needs your approval, but GLPI would not "
                            f"take the change that asks for it ({one_line(error, 100)}).", "findings")
         self.set_kv(f"approval:{t['id']}", {"change": gid, "rule": name, "host": host, "unit": unit, "at": self.clock(), "state": "asked",
-                                            "pause": rule.get("runbook") == "reboot"})
+                                            "pause": rule.get("runbook") == "reboot", "mode": str(rule.get("mode") or "")})
         self.count("approvals_total", "asked")
         self.plan_tie(gid, t["glpi_id"], owner)
         asked = True
@@ -2486,26 +2547,39 @@ class Desk:
                 self.classic.write(gid, self.approval_plans(t, rule, host, unit, report))
             self.glpi.call("POST", self.glpi.ticket_path(gid, "/Timeline/Validation", "Change"), {
                 "requested_approver_type": "User", "requested_approver_id": owner,
-                "submission_comment": esc(f"Approve to have the '{name}' runbook run once on {where}, for ticket {t['glpi_id']}. {rule.get('impact', '')}")})
+                "submission_comment": esc(f"Approve to have the '{name}' runbook run once on {where}, for ticket {t['glpi_id']}. {rule.get('impact', '')}".strip())})
         except (Unreachable, HttpError) as error:
             asked = False
             log(f"change {gid}: the owner could not be asked: {one_line(error)}")
         self.say(t, f"Line 2 proposes to run the '{name}' runbook on {where}: {one_line(rule.get('description', ''), 300)} That needs your approval. "
                     f"It is change {gid}: {self.cfg['change_url'].format(id=gid)}\n"
                     + ("" if asked else "I could not ask you there: add an approval of yourself under its Approvals.\n")
-                    + "Approve it and the runbook engine runs it once, after reading your approval in GLPI itself. Refuse it and nothing runs.")
+                    + ("Approve it and the runbook engine runs it once, after reading your approval in GLPI itself. Refuse it and nothing runs."
+                       if rule.get("mode") == "approval" else
+                       "Approve it and I ask the runbook engine to run it once. Refuse it and nothing runs."))
         self.up(t, 3, f"Line 2 asked for your approval of the '{name}' runbook on {where}: change {gid}.", "approval")
 
     def approval_rows(self, t, rule, host, unit, report):
+        """A rule that always waits for an approval says its own risk, way back and checks. One the
+        engine runs unasked for an alert says none: it is asked for here because a person raised the
+        ticket, and its plan is the one every such runbook's change has."""
+        waits = rule.get("mode") == "approval"
         return {
             "Reason": f"Line 2 of the service desk proposes this for ticket {t['glpi_id']}, “{t['title']}”: {self.cfg['ticket_url'].format(id=t['glpi_id'])}",
             "Runbook": rule.get("description") or rule["name"],
             "Finding": one_line(report, 1200),
-            "Risk": rule.get("impact") or "Not said by the rule.",
-            "Rollout": "On your approval the runbook engine on lexie reads that approval in GLPI itself and runs the runbook once, "
-                       "through the host's forced command, after the start line was written to the action log. An approval is good for a day.",
-            "Backout": rule.get("backout") or "Not said by the rule.",
-            "Checks": rule.get("checks") or "Not said by the rule.",
+            "Risk": rule.get("impact") or ("Not said by the rule." if waits else
+                                           "One runbook from the engine's list, on a target that list names. It restarts or reruns services, "
+                                           "or clears caches and old journal; it changes no configuration."),
+            "Rollout": ("On your approval the runbook engine on lexie reads that approval in GLPI itself and runs the runbook once, "
+                        "through the host's forced command, after the start line was written to the action log. An approval is good for a day."
+                        if waits else
+                        "On your approval the service desk asks the runbook engine on lexie for the run, once, and the engine runs it through the "
+                        "host's forced command after the start line was written to the action log. For an alert the engine runs this rule unasked; "
+                        "it waits for you here because a person raised the ticket."),
+            "Backout": rule.get("backout") or ("Not said by the rule." if waits else
+                                               "Nothing to put back: a restart, a rerun or a clean-up keeps no state."),
+            "Checks": rule.get("checks") or ("Not said by the rule." if waits else "What the runbook reported, which the ticket and this change are told."),
         }
 
     def approval_fields(self, t, rule, host, unit, report):
@@ -2560,6 +2634,10 @@ class Desk:
             return self.say(t, f"Change {gid} waited a week for an answer, so I cancelled it: the '{a['rule']}' runbook was not run on {where}.")
         if got.get("global_validation") != VALIDATION_ACCEPTED:
             return
+        # A rule that waits for an approval is checked by the engine, which reads GLPI itself. For any
+        # other the engine asks nothing, so the desk looks here: accepted, by the owner, asked by name.
+        if a.get("mode", "approval") != "approval" and not self.owner_approved(gid):
+            return
         paused = self.pause(a["host"], gid) if a.get("pause") else []
         try:
             result = self.engine.call("POST", "/run", {"rule": a["rule"], "host": a["host"], "unit": a["unit"],
@@ -2576,6 +2654,16 @@ class Desk:
         self.count("runbooks_total", a["outcome"])
         self.count("approvals_total", a["outcome"])
         self.approval_end(key, t, a)
+
+    def owner_approved(self, gid):
+        """Whether every approval on a change is accepted and one of them was asked of the owner by name."""
+        owner, listed = next(iter(self.cfg["glpi"]["users"].values())), []
+        for entry in self.glpi.call("GET", self.glpi.ticket_path(gid, "/Timeline/Validation", "Change")) or []:
+            v = entry.get("item") if isinstance(entry, dict) and isinstance(entry.get("item"), dict) else entry
+            if isinstance(v, dict):
+                listed.append(v)
+        return bool(listed) and all(v.get("status") == VALIDATION_ACCEPTED for v in listed) \
+            and any(v.get("requested_approver_type") == "User" and v.get("requested_approver_id") == owner for v in listed)
 
     def pause(self, host, gid):
         """Pause a guest's alerts for a reboot the owner approved, as a patch window does, and for

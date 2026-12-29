@@ -33,7 +33,7 @@ reads the token from there.
 
 ## `/investigate`, for the service desk
 
-`POST /investigate` with the same token takes `{"ticket","title","text","notes","runbooks"}`, `"related"` and `"asked"`
+`POST /investigate` with the same token takes `{"ticket","title","text","notes","runbooks"}`, `"related"`, `"owner"` and `"asked"`
 and answers `{"verdict","report","runbook","cost","file","proposed","confidence"}` once the
 investigation is done. `confidence` is the whole number from 0 to 100 the run wrote on a `CONFIDENCE:`
 line beside its verdict, or null if it wrote none; `/plan` and `/implement` answer with it too, and the
@@ -45,7 +45,11 @@ the report with `RUNBOOK: <rule> <host> [unit]` before the VERDICT line; the pro
 accepts it only if it names an offered rule and a host (and unit) that rule covers, and
 returns it as `runbook`. With `"asked": true` – the desk's word that a person raised the ticket – the
 task also says to name a runbook that does what the ticket asks for, fault or none, since naming one
-that waits for approval only asks the owner; only the literal `true` counts. A proposed fix goes to `responder-pr` named `Ticket <n>: <title>`.
+only asks the owner there, whatever its mode; only the literal `true` counts. `"owner"` is what the owner wrote
+on the ticket, picked out by the desk by its author: up to six pieces of text, shown in the fenced data under a
+heading of their own, with a word in the task that what they say they did is fact and newer than what was
+measured before it (ticket 51, 28 December 2026, where a second look put the owner's own clean-up down to
+Prometheus). It grants no runbook. A proposed fix goes to `responder-pr` named `Ticket <n>: <title>`.
 A failed run is a 502 with the reason. `servicedesk/CLAUDE.md`.
 
 ## `/plan`, for the planning agent

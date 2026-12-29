@@ -331,6 +331,11 @@ after the table was numbered.
   under the same switch. Going live is one line, `servicedesk_problems_mode: live`, and a
   person's `ci.yml --limit lexie`, after the calls have been tried against the real GLPI –
   `servicedesk/CLAUDE.md`, "Problems".
+- **A runbook can be asked for by a ticket** (29 December 2026): line 2 may propose any rule the
+  engine runs, the desk asks the owner under a change and has it run on their approval. A ticket
+  from the weekly report gets the runbook line 2 names, as an alert's does, and line 2 is given
+  what the owner wrote on a ticket. All three came from reading the first judged scores, on
+  ticket 51 – `servicedesk/CLAUDE.md`, "Asking for a runbook yourself".
 - **The agent's advice on pull requests**, outside the task list: live from its merge, with
   no shadow period. A normal change gets the agent's reading of its diff as a followup, and
   nothing is asked, merged or refused on it. First seen on #178, on 28 December 2026, where

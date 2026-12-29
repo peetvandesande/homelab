@@ -722,6 +722,118 @@ class Line2AndThree(Base):
         self.assertIn("hit an error", self.w.notes())
 
 
+class WhatLine2Names(Base):
+    """A runbook line 2 names is run for a ticket from the weekly report as for an alert's, and the
+    hand-over says what the name is and whether it ran. Ticket 51, 28 December 2026: "Run `free-disk`
+    on prometheus" reached the owner as a sentence, and they looked for a program of that name."""
+
+    def weekly(self, host="moby", **reply):
+        a = alert("Weekly report", host="", fp="w")
+        a["labels"]["key"] = "hosts: moby: root filesystem 86% full"
+        self.w.anthropic.say()
+        self.w.responder.reply = dict(self.w.responder.reply, verdict="action-needed", report="Run `free-disk` on moby.\nIt is 86% full.",
+                                      runbook={"rule": "free-disk", "host": host, "unit": ""}, **reply)
+        self.open_ticket(a)
+
+    def test_it_is_run_for_a_ticket_from_the_weekly_report(self):
+        self.weekly()
+        (run,) = self.w.engine.runs()
+        self.assertEqual((run["rule"], run["host"], run["unit"], run["line"], run["ticket"]), ("free-disk", "moby", "", "2", "1"))
+        self.assertEqual(self.w.stage(), "l3")                       # nothing resolves it, so the owner has it
+        said = self.w.notes(private=False)
+        self.assertIn("The runbook: line 2 named 'free-disk' for moby. That is a rule of the runbook engine on lexie, which runs it through "
+                      "the desk: it is not a command on moby. It has run, and what it reported is under “What was tried”.", said)
+        self.assertIn("- Line 2 ran 'free-disk' on moby: done", said)
+        self.assertIn("What to do next: Check that the runbook did what was needed. Then solve the ticket, or write what is left to do.", said)
+        self.assertNotIn("What to do next: Run", said)
+        self.assertNotIn("Waiting for the alert to resolve", said)
+        (change,) = self.g.changes.values()                          # a standard change, as for any runbook that acted
+        self.assertEqual((change["name"], change["status"]), ("Runbook: free-disk – moby", {"id": 6}))
+        self.assertIn("The ticket came from the weekly report, which no alert resolves", change["content"])
+        self.assertEqual(len(self.w.home.to("/hook")), 1)
+
+    def test_one_that_failed_is_said_and_the_owner_is_not_told_to_run_it(self):
+        self.w.engine.outcome = "failed"
+        self.weekly()
+        said = self.w.notes(private=False)
+        self.assertIn("it is not a command on moby. The engine was asked and it did not end well (failed).", said)
+        self.assertIn("What to do next: Look at moby yourself: the runbook did not do it.", said)
+
+    def test_one_the_engine_does_not_offer_for_that_host_is_not_run_and_said_for_what_it_is(self):
+        self.weekly(host="prometheus")
+        self.assertEqual((self.w.engine.runs(), self.w.stage()), ([], "l3"))
+        said = self.w.notes(private=False)
+        self.assertIn("line 2 named 'free-disk' for prometheus. That is a rule of the runbook engine on lexie", said)
+        self.assertIn("It has not run: the last line under “What was tried” says why.", said)
+        self.assertIn("- Line 2 named a runbook the engine does not offer for that target.", said)
+
+    def test_a_finding_that_names_none_says_nothing_of_one(self):
+        self.w.anthropic.say()
+        self.w.responder.reply = dict(self.w.responder.reply, verdict="action-needed", report="Run `ssh moby`.\nThe disk is bad.")
+        self.open_ticket(alert(name="other.service"))
+        said = self.w.notes(private=False)
+        self.assertNotIn("The runbook:", said)
+        self.assertIn("What to do next: Run", said)
+        self.assertIsNone(self.d.kv("named:1"))
+
+    def test_a_name_that_is_not_one_is_never_repeated(self):
+        self.w.anthropic.say()
+        self.open_ticket(alert(name="other.service"))
+        for named in ({"rule": "<b>x</b>", "host": "moby", "unit": ""}, {"rule": "free-disk", "host": "moby; rm", "unit": ""},
+                      {"rule": "free-disk", "host": "moby", "unit": 7}, "free-disk", None):
+            self.d.set_kv("named:1", named)
+            self.assertEqual(self.d.named_runbook(self.w.ticket()), ("", ""), named)
+
+    def test_one_that_waits_for_an_approval_says_which_change(self):
+        self.w.anthropic.say()
+        self.w.responder.reply = dict(self.w.responder.reply, verdict="action-needed", report="Docker has stopped answering.\nRestart it.",
+                                      runbook={"rule": "restart-core-unit", "host": "moby", "unit": "docker.service"})
+        self.open_ticket(alert(name="docker.service"))
+        said = self.w.notes(private=False)
+        self.assertIn("line 2 named 'restart-core-unit' for moby (docker.service).", said)
+        self.assertIn("It runs once you approve change 500, and not before.", said)
+        self.assertIn("What to do next: Approve or refuse change 500: https://itsm.example/front/change.form.php?id=500", said)
+
+
+class WhatTheOwnerWrote(Base):
+    """A line that looks at a ticket is given what the owner wrote on it. Ticket 51's second look called
+    a drop in disk use one that came by itself, a minute after the owner had written what they cleared."""
+
+    def test_line_2_is_given_the_owners_words_when_it_looks_again(self):
+        self.w.anthropic.say()
+        self.open_ticket(alert(name="x.service"))
+        self.assertNotIn("owner", self.w.responder.to("/investigate")[0][3])   # nobody had written anything yet
+        ticket = self.g.tickets[1]
+        self.g.write(ticket, "<p>apt autoclean cleared 200MB.<br>I vacuumed the journal to eight days.</p>", user="peet")
+        self.g.write(ticket, "I think it is the disk.", user="mallory")
+        self.g.write(ticket, "a private note of the desk's", private=True)
+        ticket["team"].append({"type": "Group", "id": 2, "role": "assigned"})
+        self.w.clock.advance(70)
+        self.w.run(120)
+        first, again = (c[3] for c in self.w.responder.to("/investigate"))
+        (wrote,) = again["owner"]
+        self.assertIn("apt autoclean cleared 200MB.", wrote)
+        self.assertIn("I vacuumed the journal to eight days.", wrote)
+        self.assertNotIn("<p>", wrote)
+        self.assertNotIn("mallory", json.dumps(again))
+        self.assertNotIn("I think it is the disk", json.dumps(again))
+
+    def test_only_the_last_few_and_each_cut(self):
+        self.w.anthropic.say()
+        self.open_ticket(alert(name="x.service"))
+        for n in range(9):
+            self.g.write(self.g.tickets[1], f"note {n} " + "x" * 3000, user="peet")
+        wrote = self.d.owner_wrote(self.w.ticket())
+        self.assertEqual((len(wrote), wrote[0][:6], wrote[-1][:6]), (sd.OWNER_NOTES, "note 3", "note 8"))
+        self.assertTrue(all(len(x) <= sd.OWNER_NOTE for x in wrote))
+
+    def test_a_timeline_glpi_will_not_give_holds_nothing_up(self):
+        self.w.anthropic.say()
+        self.open_ticket(alert(name="x.service"))
+        self.d.glpi.timeline = lambda *a, **k: (_ for _ in ()).throw(sd.HttpError(500, "no"))
+        self.assertEqual(self.d.owner_wrote(self.w.ticket()), [])
+
+
 def patched(host, fp=None):
     return alert("Patched but not running the patch", host=host, fp=fp or f"p-{host}")
 
@@ -979,6 +1091,64 @@ class Approvals(Base):
         self.assertTrue(change["content"].startswith("<p>Runbook: restart-core-unit on moby (docker.service).</p>"))
         self.assertNotIn("Risk", change["content"])
         self.assertEqual(self.g.links, [(500, 1)])
+
+    def ask_to_free(self, **more):
+        """A person asks for a runbook the engine runs unasked for an alert."""
+        self.d.tick()
+        self.g.add("Please run free-disk on moby", "<p>It is filling up.</p>")
+        self.w.anthropic.say(category="Application", summary="A clean-up is asked for.")
+        self.w.responder.reply = dict(self.w.responder.reply, verdict="action-needed", report="It would free about 2G.",
+                                      runbook={"rule": "free-disk", "host": "moby", "unit": ""}, **more)
+        self.w.clock.advance(70)
+        self.w.run(300)
+
+    def test_a_person_can_ask_for_a_runbook_that_an_alert_would_run_unasked(self):
+        self.w.engine.RUNBOOKS = self.w.engine.RUNBOOKS + [{"name": "quiet", "alert": "x", "runbook": "noop", "mode": "shadow",
+                                                            "description": "Not live.", "hosts": ["moby"], "units": {}}]
+        self.ask_to_free()
+        offered = {r["name"]: r["mode"] for r in self.w.responder.to("/investigate")[0][3]["runbooks"]}
+        self.assertEqual((offered["free-disk"], offered["restart-core-unit"], "quiet" in offered), ("live", "approval", False))
+        self.assertEqual((self.w.engine.runs(), self.w.stage()), ([], "l3"))     # nothing is run unasked for a person's ticket
+        (change,) = self.g.changes.values()
+        self.assertEqual((change["name"], change["status"]), ("Runbook: free-disk – moby", {"id": 1}))
+        self.assertTrue(change["content"].startswith("<p>Runbook: free-disk on moby.</p>"))
+        self.assertIn("it waits for you here because a person raised the ticket", change["content"])
+        self.assertNotIn("Not said by the rule", change["content"])
+        (asked,) = change["validations"]
+        self.assertEqual((asked["requested_approver_type"], asked["requested_approver_id"]), ("User", 7))
+        self.assertTrue(asked["submission_comment"].endswith("for ticket 1."))
+        self.assertIn("Approve it and I ask the runbook engine to run it once. Refuse it and nothing runs.", self.w.notes())
+        self.assertIn("What to do next: Approve or refuse change 500", self.w.notes())
+        self.w.run(3600)
+        self.assertEqual(self.w.engine.runs(), [])
+        self.g.answer_approval(500)
+        self.w.run(120)
+        (run,) = self.w.engine.runs()
+        self.assertEqual((run["rule"], run["host"], run["line"], run["change"]), ("free-disk", "moby", "2", "500"))
+        self.assertEqual((self.g.changes[500]["status"], len(self.g.changes)), ({"id": 6}, 1))   # the change that asked is the record
+        self.assertIn("The ticket is yours to close.", self.w.notes())
+
+    def test_for_such_a_runbook_only_the_owners_own_approval_counts(self):
+        self.ask_to_free()
+        change = self.g.changes[500]
+        change["validations"] = [{"requested_approver_type": "Group", "requested_approver_id": 3, "status": 3}]
+        change["global_validation"] = 3
+        self.w.run(120)
+        self.assertEqual(self.w.engine.runs(), [])
+        change["validations"] = [{"requested_approver_type": "User", "requested_approver_id": 7, "status": 3},
+                                 {"requested_approver_type": "User", "requested_approver_id": 9, "status": 2}]
+        self.w.run(120)
+        self.assertEqual(self.w.engine.runs(), [])                               # one still waits
+        change["validations"][1]["status"] = 3
+        self.w.run(120)
+        self.assertEqual(len(self.w.engine.runs()), 1)
+
+    def test_refusing_such_a_runbook_runs_nothing(self):
+        self.ask_to_free()
+        self.g.answer_approval(500, accepted=False)
+        self.w.run(120)
+        self.assertEqual((self.w.engine.runs(), self.g.changes[500]["status"]), ([], {"id": 13}))
+        self.assertIn("was refused or ended, so the 'free-disk' runbook was not run on moby", self.w.notes())
 
     def test_a_request_a_person_raised_can_be_answered_with_one(self):
         self.ask_for()
@@ -1361,8 +1531,8 @@ class OtherTickets(Base):
         self.assertIn("toner", self.w.notes())
         self.assertEqual(self.g.groups(1), [3])
         self.assertEqual(self.w.engine.runs(), [])
-        # nothing runs unasked for a ticket a person raised: only what waits for the owner's approval is offered
-        self.assertEqual([r["name"] for r in self.w.responder.to("/investigate")[0][3]["runbooks"]], ["restart-core-unit", "reboot-guest"])
+        # nothing runs unasked for a ticket a person raised: whatever line 2 names of these is asked of the owner first
+        self.assertEqual({r["mode"] for r in self.w.responder.to("/investigate")[0][3]["runbooks"]}, {"live", "approval"})   # each asks the owner first
         self.w.clock.advance(30 * HOUR)
         self.w.run(300)
         self.assertEqual(self.g.tickets[1]["solutions"], [])
@@ -1848,7 +2018,7 @@ class Implementing(Base):
         self.assertNotIn("planning agent", notes)
         (asked,) = self.w.responder.to("/investigate")
         self.assertIn("The agent could not make it a change to the repository: A restart changes no file. Docker answers.", asked[3]["notes"])
-        self.assertEqual([r["name"] for r in asked[3]["runbooks"]], ["restart-core-unit", "reboot-guest"])
+        self.assertEqual([r["name"] for r in asked[3]["runbooks"]], [r["name"] for r in self.w.engine.RUNBOOKS])   # any of them, on the owner's approval
         (change,) = self.g.changes.values()
         self.assertTrue(change["content"].startswith("<p>Runbook: restart-core-unit on moby (docker.service).</p>"))
         self.assertEqual(len(change["validations"]), 1)

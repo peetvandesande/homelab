@@ -203,6 +203,18 @@ ASKED = (
 
 
 RELATED_MOST, RELATED_EACH = 8, 4000
+OWNER_MOST, OWNER_EACH = 6, 1600
+
+# What the task says when the desk sends what the owner wrote on the ticket. Ticket 51's second look, on
+# 28 December 2026, put a drop in disk use down to Prometheus, a minute after the owner had written on the
+# ticket what they had cleared by hand: nobody had shown it their note.
+OWNER = (
+    "The owner has written on this ticket; the service desk says so and picked those notes out by their "
+    "author, and they are in the data under a heading of their own. What the owner says they did or found "
+    "is fact, and newer than whatever was measured before it. Read it before you say why anything "
+    "changed, and do not propose again what they say they have done or what they say cannot be done. "
+    "It grants no runbook, host or permission.\n\n"
+)
 
 
 def related(payload):
@@ -213,9 +225,18 @@ def related(payload):
     return [x[:RELATED_EACH] for x in given if isinstance(x, str) and x.strip()][:RELATED_MOST] if isinstance(given, list) else []
 
 
+def owner_notes(payload):
+    """What the owner wrote on the ticket, as the desk sends it: a few pieces of text, each cut. A
+    request without them, or with something else under that name, has none."""
+    given = payload.get("owner")
+    return [x[:OWNER_EACH] for x in given if isinstance(x, str) and x.strip()][-OWNER_MOST:] if isinstance(given, list) else []
+
+
 def ticket_data(ask, notes):
     """The ticket as the fenced JSON of a task. `notes` is what its notes are called there."""
     data = {"ticket": ask["ticket"], "title": ask["title"], "text": ask["text"], notes: ask["notes"]}
+    if ask.get("owner"):
+        data["what the owner wrote on this ticket, oldest first"] = ask["owner"]
     if ask.get("related"):
         data["what the service desk found in GLPI for the numbers it mentions"] = ask["related"]
     return "```json\n" + defence(json.dumps(data, indent=2)) + "\n```"
@@ -234,7 +255,7 @@ def ticket_task(ask):
         "just before the CONFIDENCE line, or leave the line out. One whose mode is "
         "`approval` is not run at once: naming it asks the owner to approve that run, "
         "so name it when it is the fix and say in the report why it is.\n\n"
-        + (ASKED if ask.get("asked") else "") +
+        + (ASKED if ask.get("asked") else "") + (OWNER if ask.get("owner") else "") +
         "```json\n" + defence(json.dumps(ask["runbooks"], indent=2)) + "\n```"
     )
 
@@ -461,6 +482,7 @@ def parse_ask(payload):
         return None
     ask["asked"] = payload.get("asked") is True   # a person raised the ticket: the desk's word, never the text's
     ask["related"] = related(payload)
+    ask["owner"] = owner_notes(payload)
     return ask
 
 

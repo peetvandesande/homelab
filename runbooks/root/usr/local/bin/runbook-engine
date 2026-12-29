@@ -472,7 +472,7 @@ def parse_run(payload):
     if not isinstance(payload, dict):
         return None
     request = {key: payload.get(key) for key in ("rule", "host", "unit", "ticket", "line")}
-    if "change" in payload:   # the change an approval rule runs under; other rules take none
+    if "change" in payload:   # the change an approval rule runs under; for any other rule it is only named in the action log
         request["change"] = payload["change"]
     if not all(isinstance(value, str) for value in request.values()):
         return None

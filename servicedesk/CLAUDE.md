@@ -85,8 +85,8 @@ AI's notes are private.
    runbook – is an escalation with a note. 429, 5xx and network errors retry for an hour first.
    After a runbook succeeds it waits up to 20 minutes for Grafana's resolve (90 for
    "Patched but not running the patch", whose metric is hourly).
-2. **Investigate.** `POST /investigate` on the responder with the ticket text, line 1's notes
-   and the engine's full runbook list. Every ticket that gets here is investigated: the limit
+2. **Investigate.** `POST /investigate` on the responder with the ticket text, line 1's notes,
+   what the owner wrote on the ticket and the engine's full runbook list. Every ticket that gets here is investigated: the limit
    of six a day went on 24 December 2026, because a ticket past it reached the owner with
    nothing looked into. They run one at a time, each capped by the responder at $0.50 and ten
    minutes, so a long queue waits rather than costs more per ticket, and the total is bounded
@@ -95,7 +95,8 @@ AI's notes are private.
    responder names a runbook the engine
    runs it as line `2`, with the same wait. Otherwise its finding goes on the ticket.
 3. **The owner.** Group `Line 3 – Owner` and user `peet`, the AI groups removed, a followup a
-   person can act on (what is wrong, evidence, what was tried, what next), and **one** push to
+   person can act on (what is wrong, evidence, what was tried, what next, and where line 2 named a
+   runbook, what that is and whether it ran), and **one** push to
    the phone through Home Assistant's Grafana webhook, titled `🔧 <ticket title>`, ending with
    the ticket's address.
 
@@ -108,6 +109,19 @@ line 3, but **pending** in GLPI, with the finding and one push titled `⏳ <tick
 solved by its resolve like any other, pending or not. What the owner writes on it still keeps it
 open (invariant 2). Only an alert ticket waits: one a person raised resolves by nothing, so there the
 verdict is an ordinary finding.
+
+**What the owner wrote goes with it.** Whenever line 2 is given a ticket, the desk sends the owner's own
+followups on it, the last six, oldest first (`owner` in what it sends; `responder/CLAUDE.md`). On ticket 51,
+28 December 2026, the owner wrote what they had cleared from a disk and gave the ticket to line 2 again,
+which then put the drop down to Prometheus "on its own": it had not been shown the note. Nobody else's
+followups are sent, and none of the desk's private notes.
+
+**A runbook in a finding is said for what it is.** The same ticket's first finding began "Run `free-disk` on
+prometheus". The desk had not run it, the hand-over did not say it was a runbook, and the owner looked for
+a program of that name on the host. Now the hand-over has a line "The runbook:" whenever line 2 named one:
+that it is a rule of the runbook engine and not a command on the host, and whether it has run, did not end
+well, has not run, or waits for an approval, with the change. "What to do next" follows from that and no
+longer repeats the finding's first line. To have one run yourself: "Asking for a runbook yourself" below.
 
 **"Still firing" once a day.** Grafana repeats a firing alert every four hours, and each repeat was a
 followup: ticket 16 got nine in a day and a half. Once the owner has the ticket it is one a day; on
@@ -137,7 +151,9 @@ prompt changes only if the gap was its own (there, "A miss is traced to its gap 
    resolved. A firing alert not repeated for 9 hours (Grafana repeats every 4) counts as
    resolved. A resolve while on line 3 adds a followup and solves unless the owner has
    written on the ticket or set it pending. `Weekly report` alerts never resolve: line 2's
-   no-action verdict solves them, anything else goes to line 3. Each issue of the report is
+   no-action verdict solves them, anything else goes to line 3. A runbook line 2 names for one is
+   run as for any alert (since 29 December 2026), and the ticket then goes to line 3 with what the
+   runbook reported, since nothing proves it solved. Each issue of the report is
    its own ticket, naming the others from that report, with the host where the report knows
    it (`estate-report/CLAUDE.md`).
 3. **A ticket nobody raised from an alert is solved by the program only on a closed change.** Once
@@ -374,6 +390,29 @@ may propose one**, for an alert ticket or for a ticket a person raised, and then
 4. **Refused**, or the change closed or cancelled by hand: nothing runs, and the ticket says so. If
    the ticket is solved before the answer comes, or a week passes with none, the desk cancels the
    change.
+
+### Asking for a runbook yourself
+
+There was no way to have a runbook run by hand under a change: the engine takes requests from the desk
+alone, and on a ticket a person raised line 2 was offered only the rules in `approval` mode, so `free-disk`
+could not be asked for at all. Since 29 December 2026 **a ticket is the way**:
+
+1. Raise a ticket that says what you want run and where ("Run free-disk on prometheus"), and assign it to
+   `Line 2 – Investigation`. Left unassigned it reaches line 2 too, by way of the agent, which first finds
+   that it is no change to the repository ("Carrying a request out", 6).
+2. Line 2 is offered every rule the engine would run, `live` or `approval`, and names the one that does
+   what is asked. A rule in `shadow` is not offered.
+3. The desk opens the change, asks you by name and gives you the ticket, exactly as above. **Nothing runs
+   before your approval**, also for a rule that an alert would have run unasked: a ticket a person raised
+   resolves by nothing, so nothing is run for it unasked.
+4. On your approval the desk asks the engine for the run, once, with the change's number, which the action
+   log's trigger then names. The change that asked is the record: closed if the runbook succeeded, in review
+   if not. No second, standard change is made for it.
+
+For a rule in `approval` mode the engine reads the approval in GLPI itself. For a `live` rule the engine asks
+nothing, so the desk checks: every approval on the change accepted, and one of them asked of the owner by
+name. Such a rule says no impact or way back of its own, so its change carries the plan every runbook's
+standard change has.
 
 It is asked once for a rule and target on a ticket. Nothing here acts without the owner: the desk
 only opens a change and asks, and what it then passes to the engine is a number the engine checks
@@ -1079,7 +1118,12 @@ GLPI does not have, GLPI refusing, the cut, line 2 and the planning agent, and a
 `PullRequestThatNeverCame` covers the ticket being told, once, when no change names it a quarter of an
 hour after the agent's was handed on, and not when one came, when GLPI could not say, or when nothing
 was handed on.
-`Approvals` covers a runbook that waits for the owner: the change and the request, nothing run
+`WhatLine2Names` covers a runbook in a finding: run for a ticket from the weekly report, said in the
+hand-over for what it is when it ran, failed, was not on offer or waits for an approval, nothing said when
+none was named, and a name that is none never repeated. `WhatTheOwnerWrote` covers the owner's followups
+going to line 2 when it looks again, nobody else's, the last few and each cut, and GLPI refusing the timeline.
+`Approvals` covers a runbook that waits for the owner, and one a person asked for that an alert would run
+unasked (offered, asked of the owner, run on their own approval alone, refused): the change and the request, nothing run
 before the answer, one run on approval, a refusal, a failed or refused run, the engine or GLPI away,
 a ticket solved meanwhile, a week unanswered, a ticket a person raised, and a reboot: its alerts
 paused for the run and a little after, nothing left paused when it failed or the engine was away,
