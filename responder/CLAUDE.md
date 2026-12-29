@@ -95,7 +95,7 @@ the owner has approved it. `servicedesk/CLAUDE.md`, "Carrying a request out".
 `POST /review` with the same token takes `{"pull","title","text","diff"}` – a pull request the agent did not
 write, by its name (`peet/homelab#175`), with its description and its diff against main – and answers once Claude
 has read it: `{"verdict","advice","cost","file","confidence","refused"}`. It is `change-merge`'s, which asks for
-every pull request that waits for the owner's approval and writes the advice on the change
+every pull request that needs the owner's approval, before it asks them, and writes the advice on the change
 (`servicedesk/CLAUDE.md`, "Advice from the agent").
 
 - **The same run as an investigation**: the same account, tool allowlist, queue, $0.50, 25 turns and ten minutes,

@@ -2139,6 +2139,18 @@ class Advice(Wired):
     def scored(self):
         return tuple(self.counted(f'advice_scored_total{{result="{r}"}}') for r in ("match", "miss", "no-reference"))
 
+    def order(self, number=41):
+        """What a change got of these, in the order it got them: the agent's advice, word that none
+        comes, and the request for the owner's approval."""
+        got = []
+        for method, path, body, *_ in self.g.calls:
+            if (method, path) == ("POST", f"/Assistance/Change/{number}/Timeline/Validation"):
+                got.append("asked")
+            elif (method, path) == ("POST", f"/Assistance/Change/{number}/Timeline/Followup"):
+                text = str((body or {}).get("content"))
+                got += ["advice"] if "Advice from the agent" in text else ["none"] if "The agent gives no advice" in text else []
+        return got
+
     def test_a_pull_request_the_agent_did_not_write_gets_its_advice_on_the_change(self):
         self.open_pull()
         (call,) = self.asked()
@@ -2263,13 +2275,100 @@ class Advice(Wired):
             self.run_once()
         self.assertEqual(self.asked(), [])
 
-    def test_a_change_change_merge_opened_itself_gets_advice_and_asks_the_owner_as_ever(self):
+    def test_the_owner_is_asked_once_the_advice_is_on_the_change(self):
         self.f.add(body="")
         self.run_once()
         self.run_once()
-        self.assertEqual(len(self.asked()), 1)
-        self.assertEqual(len(self.g.to("POST", "/Assistance/Change/41/Timeline/Validation")), 1)
-        self.assertIn("Advice from the agent – not an approval.", self.g.said(41))
+        self.assertEqual((len(self.asked()), self.order()), (1, ["advice"]))   # read, and nobody asked yet
+        self.assertIn("The agent reads the diff first, and I ask peet once its advice is on this change.", self.g.said(41))
+        self.run_once()
+        self.assertEqual(self.order(), ["advice", "asked"])   # the request for approval is the last thing on the change
+        for _ in range(3):
+            self.run_once()
+        self.assertEqual((len(self.asked()), self.order()), (1, ["advice", "asked"]))
+        self.g.answer_all(41)
+        self.run_once()
+        self.assertEqual(len(self.merges()), 1)
+
+    def test_the_owner_is_not_asked_while_the_agent_reads(self):
+        self.held = []
+        self.f.add(body="")
+        for _ in range(4):
+            self.run_once()
+        self.assertEqual((len(self.held), self.order()), (1, []))
+        self.held.pop()()
+        self.run_once()
+        self.assertEqual(self.order(), ["advice", "asked"])   # written and asked in the one pass
+
+    def test_a_run_that_failed_is_said_and_then_the_owner_is_asked(self):
+        self.r.reply = (200, {"verdict": "failed", "error": "claude failed (error_max_budget_usd)", "cost": 0.5})
+        self.f.add(body="")
+        for _ in range(3):
+            self.run_once()
+        self.assertEqual(self.order(), ["none", "asked"])
+
+    def test_a_diff_that_is_not_sent_holds_nothing_up(self):
+        self.f.add(body="")
+        self.f.diffs[131] = diff("+" + "x" * cm.ADVICE_DIFF)
+        self.run_once()
+        self.run_once()
+        self.assertEqual((self.asked(), self.order()), ([], ["none", "asked"]))
+
+    def test_a_busy_responder_holds_the_request_up_for_a_quarter_of_an_hour_and_no_longer(self):
+        self.r.down = True
+        self.f.add(body="")
+        self.run_once()
+        self.run_once()
+        self.run_once(cm.ADVICE_AGAIN)
+        self.run_once(2 * cm.ADVICE_AGAIN)
+        self.assertEqual((len(self.asked()), self.order()), (3, []))
+        self.run_once()
+        self.assertEqual(self.order(), ["none", "asked"])
+        self.assertIn("the responder was busy or away each time I asked", self.g.said(41))
+
+    def test_with_no_answer_in_half_an_hour_the_owner_is_asked_without_it(self):
+        self.held = []
+        self.f.add(body="")
+        self.run_once()
+        self.run_once()
+        self.run_once(cm.ADVICE_WAIT - 120)
+        self.assertEqual(self.order(), [])
+        self.run_once(180)
+        self.assertEqual(self.order(), ["none", "asked"])
+        self.held.pop()()
+        self.run_once()
+        self.assertEqual(self.order(), ["none", "asked"])     # what comes now is counted and not written under the request
+        self.assertEqual(self.counted("advice_cost_usd_total"), 0.12)
+
+    def test_a_diff_that_changes_while_the_agent_reads_is_read_again_before_the_owner_is_asked(self):
+        self.held = []
+        self.f.add(body="")
+        self.run_once()
+        self.run_once()
+        self.f.push(131, head="h2", text=diff("+another line"))
+        self.run_once()
+        self.assertEqual((len(self.held), self.order()), (2, []))
+        for work in self.held:
+            work()
+        self.run_once()
+        self.assertEqual(self.order(), ["advice", "asked"])
+        self.assertIn("It read commit h2 of the pull request", self.g.said(41))
+
+    def test_a_diff_that_changes_after_the_owner_was_asked_gets_its_advice_under_the_request(self):
+        self.f.add(body="")
+        for _ in range(3):
+            self.run_once()
+        self.f.push(131, head="h2", text=diff("+another line"))
+        self.run_once()
+        self.assertEqual(self.order(), ["advice", "asked", "advice"])   # the request stands, and is not made twice
+
+    def test_with_advice_switched_off_the_owner_is_asked_at_once(self):
+        self.advice = None
+        self.m = self.merger()
+        self.f.add(body="")
+        self.run_once()
+        self.run_once()
+        self.assertEqual((self.asked(), self.order()), ([], ["asked"]))
 
     def test_a_busy_responder_is_asked_again_a_few_times_and_then_it_is_said(self):
         self.r.down = True
@@ -2362,11 +2461,11 @@ class Advice(Wired):
         self.assertIn("Advice from the agent – not an approval.", self.g.said())
         self.assertEqual(len(self.asked()), 1)                # the first never got as far as the responder here
 
-    def test_no_answer_in_an_hour_is_said_and_a_late_one_is_only_counted(self):
+    def test_no_answer_in_half_an_hour_is_said_and_a_late_one_is_only_counted(self):
         self.held = []
         self.open_pull()
         self.run_once(cm.ADVICE_WAIT + 60)
-        self.assertIn("The agent gives no advice on commit abc1234def: the responder gave no answer in 60 minutes.", self.g.said())
+        self.assertIn("The agent gives no advice on commit abc1234def: the responder gave no answer in 30 minutes.", self.g.said())
         self.held.pop()()
         self.run_once()
         self.assertNotIn("Advice from the agent", self.g.said())

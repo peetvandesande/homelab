@@ -537,7 +537,8 @@ Change: https://itsm.sogode.com/front/change.form.php?id=4
 ```
 
 It then says on the change what an approval will merge – the title, commit, files and line counts –
-and asks `peet` for approval. On the approval it merges with `rebase`, deletes the branch, says so on
+has the agent read the diff ("Advice from the agent" below) and then asks `peet` for approval: the request is
+the last thing on the change before it is theirs. On the approval it merges with `rebase`, deletes the branch, says so on
 the change and on the pull request, and follows the merge until the action log shows it applied
 ("Closing on evidence" below): the change is then closed, or left in review saying what it waits for.
 
@@ -727,13 +728,24 @@ The agent had no seat where changes are approved: it wrote changes, and the owne
 `servicedesk_change_merge_advice`, `CHANGE_MERGE_ADVICE=on`):
 
 1. When `change-merge` first sees the diff of a normal change, it hands the responder the pull request's title,
-   description and diff (`POST /review`, `responder/CLAUDE.md`). The owner is asked for approval at once, as ever:
-   nothing waits for the agent.
+   description and diff (`POST /review`, `responder/CLAUDE.md`). The owner is not asked yet ("The owner is asked
+   last" below).
 2. The responder reads it read-only, capped at $0.50 and ten minutes, and answers a few lines and one verdict:
    `sound`, `concerns` or `cannot`.
 3. `change-merge` writes that on the change as a followup that begins **"Advice from the agent – not an approval"**,
    names the commit it read, and ends with what the run cost. If no advice comes – the run failed, the responder
    stayed busy, the diff is over 96 KiB or binary, the day's limit is spent – the change says that once instead.
+
+**The owner is asked last** (since 29 December 2026). On the first pull request that got advice, #178, the request
+for approval was on the change a minute before the advice, so what the owner was handed was not yet complete. Now
+`change-merge` holds its request until the advice is written, or until the change says that none comes, and asks in
+that same pass. Advice takes a minute or two, but it waits behind whatever the responder is running, so the request
+is held **half an hour at the longest**, counted from the first look at the diff, and a quarter of an hour for a
+responder that is busy or away. After that the owner is asked without it, and an answer that still comes is counted
+for its cost and not written. Only the moment waits: what is asked, of whom and in which words is the same after
+`sound`, `concerns` or nothing. A diff that changes while the agent reads is read again first. One that changes
+after the owner was asked gets its advice under the request, which stands and is not made twice. A change written
+by hand is asked for by hand, so there the order is its author's.
 
 **It is advice and nothing else.** No line of `change-merge` reads it to ask, to merge or to refuse: `sound` merges
 nothing without the owner's approval, and `concerns` stops nothing they approved. What is kept of an answer is one
@@ -746,8 +758,8 @@ minutes, so advice would arrive after it.
 
 **What bounds it.** One run for a diff, at most three diffs of one change (a rebase is the same diff), and ten runs
 a day (`CHANGE_MERGE_ADVICE_PER_DAY`). A responder that is busy or away is asked again after five and ten minutes
-and then left. The request runs beside the pass, so a merge never waits for a run; advice that comes after its
-pull request was merged or closed says so.
+and then left, and half an hour after the first look at a diff none is waited for. The request runs beside the
+pass, so a merge never waits for a run; advice that comes after its pull request was merged or closed says so.
 
 **It is compared with how the diff ended**, from the records, like the agent's own changes ("The feedback loop"):
 
@@ -766,8 +778,9 @@ what the prompt asks. `cannot`, advice with no verdict and advice that came too 
 a run can be asked of the responder, inside the responder's own caps; the desk has held it all along. Nothing flows
 the other way: the responder cannot reach `change-merge`, and what it answers is data.
 
-**Not yet seen on a real pull request**: the first normal change after this is live is its first use. Read the
-advice on it and the report in `/var/lib/responder/reports/` (`Review_<number>…`).
+**First seen on #178**, on 28 December 2026: `sound`, 72% sure, for $0.03, on the change a minute after it was
+asked for; the report is in `/var/lib/responder/reports/` (`Review_<number>…`). **Not yet seen**: `concerns`, and
+a request for approval held for the advice.
 
 ### Closing on evidence
 
@@ -858,8 +871,9 @@ its change may be the fix, but only its resolve proves it (invariant 2).
    nothing in the catalogue's `never`.
 8. **The agent's advice decides nothing.** What the responder answers about a pull request is written on the
    change and counted; whether the owner is asked, what is merged and what is refused are worked out without it
-   ("Advice from the agent"). `tests/test_change_merge.py`'s `Advice` holds that a verdict of `sound` merges nothing
-   and one of `concerns` stops nothing.
+   ("Advice from the agent"). All that waits for it is the moment the owner is asked, half an hour at the longest,
+   and that wait ends the same way whatever it says. `tests/test_change_merge.py`'s `Advice` holds that a verdict of
+   `sound` merges nothing and one of `concerns` stops nothing.
 
 ### Setting it up
 
@@ -1091,7 +1105,8 @@ restart, and text in the log that tries to pass as what is left. And carrying ov
 approved commit carried over and merged on its checks, a push that spends the approval, failed
 checks, a refusal with and without a reason, the diffs and forks never carried over, a refusal by Forgejo, a run that stopped halfway,
 and shadow mode. And the agent's advice (`Advice`): asked once for a diff and written on the change in its
-own words, nothing merged on `sound` and nothing stopped by `concerns`, each row of its table, a rebase, the three
+own words, the owner asked after it and not while the agent reads, asked without it when none comes or half an
+hour has passed, nothing merged on `sound` and nothing stopped by `concerns`, each row of its table, a rebase, the three
 diffs and the day's limit, the agent's own pull request and a standard change left out, a busy responder, a failed
 run, a diff too large, advice with no verdict or a word that is none, advice that comes after the merge or not at
 all, a restart, GLPI refusing the followup, escaping, and nothing unless it is switched on. `test_desk.py`'s

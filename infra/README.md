@@ -51,7 +51,7 @@ Success means all four of these:
 | The desk's measures are agreed beforehand | Seven measures, cost among them, are named in the `servicedesk` role with a target each. A target still to be found is written down as such and published as none. What the models cost is kept by ticket, and every measure says whether a person or an alert raised the ticket (decided 27 December 2026) – `servicedesk/CLAUDE.md`, "What it is held to" |
 | What a line recommended is compared with how the ticket ended | Once a ticket has stayed solved, the service desk scores what each line said on it: from the records where they say, and against the owner's own words where they do not. Nothing to compare with is a result too. It is the measure the lines are held to, and it changes nothing but the desk's own records (decided 27 December 2026) – `servicedesk/CLAUDE.md`, "The feedback loop" |
 | How a ticket is worked is written once | One page, `responder/root/etc/responder/working.md`, which the program puts into the instructions of line 2, the planning agent and the agent that carries requests out, and which a person follows too. A prompt says only who the agent is, what is its in particular and the form of its answer. A miss is traced to what the line lacked first, and a prompt changes only when the gap was the agent's own (decided 27 December 2026) – `responder/CLAUDE.md`, "How a ticket is worked: one page" |
-| The agent advises where changes are approved | A pull request the agent did not write is read by it, read-only, before the owner decides, and what it says goes on the change as "Advice from the agent – not an approval". Nothing is asked, merged or refused on it, and it is compared afterwards with how the diff ended. Live from the start, with no shadow period, by the owner's standing choice (decided 27 December 2026) – `servicedesk/CLAUDE.md`, "Advice from the agent" |
+| The agent advises where changes are approved | A pull request the agent did not write is read by it, read-only, before the owner is asked, and what it says goes on the change as "Advice from the agent – not an approval". The request for approval is held for it, half an hour at the longest (since 29 December 2026), so it is the last thing on the change. Nothing is asked, merged or refused on what it says, and it is compared afterwards with how the diff ended. Live from the start, with no shadow period, by the owner's standing choice (decided 27 December 2026) – `servicedesk/CLAUDE.md`, "Advice from the agent" |
 | Git home | Forgejo primary, mirrored to GitHub, with a separate deploy runner acting only on `main` |
 | Restarts | Staggered service restarts by runbook, DNS hosts one at a time |
 | Reboots | lenora, ruby and jennie may reboot unattended only for security updates, after a successful backup, before 06:00, with the reason recorded and service restoration verified afterwards (decided 10 November 2026) |
@@ -333,8 +333,9 @@ after the table was numbered.
   `servicedesk/CLAUDE.md`, "Problems".
 - **The agent's advice on pull requests**, outside the task list: live from its merge, with
   no shadow period. A normal change gets the agent's reading of its diff as a followup, and
-  nothing is asked, merged or refused on it. Not yet seen on a real pull request: the first
-  one after `ci.yml --limit lexie` is its first use. `servicedesk_change_merge_advice` empty and
+  nothing is asked, merged or refused on it. First seen on #178, on 28 December 2026, where
+  the owner was asked a minute before the advice came; since 29 December 2026 the owner is
+  asked after it. Not yet seen: `concerns`. `servicedesk_change_merge_advice` empty and
   that playbook take it back – `servicedesk/CLAUDE.md`, "Advice from the agent".
 - **daedalus**, outside the task list: a disposable Windows 11 VM for building
   MSIs with WiX, reinstalled from scratch by one `-replace` (12 December 2026).

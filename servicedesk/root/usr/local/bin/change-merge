@@ -105,8 +105,8 @@ ADVICE_DIFF = 96 * 1024    # bytes of diff the responder takes in one run
 ADVICE_MAX = 3             # diffs of one change it is asked about
 ADVICE_TRIES = 3           # times one diff is put to a responder that is busy or away
 ADVICE_AGAIN = 300         # seconds before it is put again, longer each time
-ADVICE_WAIT = 3600         # with no answer after this, none is waited for
-ADVICE_TIMEOUT = 2700      # the request waits behind whatever the responder is running
+ADVICE_WAIT = 1800         # with no advice on a diff after this, none is waited for and the owner is asked without it
+ADVICE_TIMEOUT = 1800      # the request waits behind whatever the responder is running, for as long as its answer is wanted
 ADVICE_PER_DAY = 10        # runs asked for in a day, unless the setting says otherwise
 ADVICE_SHOWN = 4000        # characters of advice on a change
 OVER = {5, 6, 8, 13, 14}   # applied, closed, in review, refused, cancelled: nothing is merged for these
@@ -484,6 +484,7 @@ class Merger:
             for key in self.listed_by(item):
                 self.lists.setdefault(key, set()).add(int(item["id"]))
         self.record()
+        self.advice_in()   # before the changes are looked at: the owner is asked in the pass the advice is written in
         open_now = set()
         for item in changes:
             open_now.add(str(item["id"]))
@@ -911,6 +912,7 @@ class Merger:
             early = [v["id"] for v in self.validations(number) if v.get("status") == ACCEPTED and v.get("id") not in s.get("void", [])] \
                 if s.get("plan") or fork else []
             late, asking, first = bool(s.get("approved") or early), bool(s.get("mine")) and not self.standard(p), not s.get("plan")
+            reads = bool(self.advice) and asking and not fork and not s.get("promoted") and s.get("advised", 0) < ADVICE_MAX
             if not first:   # the agent's advice was on the diff as it was
                 self.advice_over(number, s, False if self.turned_down(number, s) else None)
             if late:   # what was approved is no longer what would be merged
@@ -929,11 +931,14 @@ class Merger:
                  f"now, and on their approval push its commit to {repo}, have it checked on talos and merge it. As it is, a person pushes it to {repo} first. "
                  if fork else f"When {self.owner_name} approves this change I will merge pull request {name}, {what}")
                 + "The approval must be asked of them by name. It covers this diff: if the diff changes afterwards it needs approving again."
+                + (f" The agent reads the diff first, and I ask {self.owner_name} once its advice is on this change."
+                   if reads and not late and not s.get("asked") else "")
                 + (" This is a standard change, so I ask nobody: whoever opened the pull request merges it once its checks pass."
                    if s.get("mine") and not asking else "")
                 + ((" An approval given before I had said here what it covers does not count" if first else
                     " The diff has changed since it was approved, so that approval no longer counts")
-                   + (", and I am asking again." if asking else ". Ask for approval again.") if late else "")))
+                   + (", and I am asking again" + (", once the agent has read it." if reads else ".") if asking else ". Ask for approval again.")
+                   if late else "")))
         self.advise(number, s, p, name, head, plan, text)
         if fork in self.forks and self.sandbox and s.get("mine") and not s.get("approved"):
             came = self.sandboxed(number, s, repo, pr, name, head)
@@ -945,6 +950,8 @@ class Merger:
                 if came == "passed":
                     self.pre_authorised(number, s, p, repo, name, head)
         if self.live and s.get("mine") and not s.get("asked") and not s.get("standard") and not self.standard(p) and (self.promotes or not fork):
+            if self.advice_awaited(s, plan):
+                return   # the request for approval comes last, with the agent's advice already on the change
             return self.ask(number, s, p, name)
         if fork and self.live and self.promotes and s.get("mine") and item.get("global_validation") == REFUSED:
             why = self.refusal(number, s)
@@ -1533,7 +1540,8 @@ class Merger:
     def advise(self, number, s, p, name, head, plan, text):
         """Have the agent read a pull request it did not write, once for each diff, and at most a few
         diffs of one change. Not its own work, and not a standard change, which asks nobody. This only
-        starts the request: advice_in() writes on the change what comes of it."""
+        starts the request: advice_in() writes on the change what comes of it. Until then, or until
+        the change says that none comes, the owner is not asked (advice_awaited)."""
         if not self.advice or s.get("promoted") or s.get("standard") or self.fork(p) or self.standard(p):
             return
         a = s.get("advice") or {}
@@ -1541,16 +1549,16 @@ class Merger:
             if s.get("advised", 0) >= ADVICE_MAX:
                 return
             s["advised"] = s.get("advised", 0) + 1
-            a = s["advice"] = {"plan": plan, "head": head, "state": "due", "tries": 0}
+            a = s["advice"] = {"plan": plan, "head": head, "state": "due", "tries": 0, "since": self.clock()}
         now = self.clock()
         if a["state"] == "asked" and (number, plan) not in self.advising:
             a["state"] = "due"   # asked before a restart, and the answer went with it
-        if a["state"] == "asked" and now - a.get("at", now) > ADVICE_WAIT:
+        if a["state"] == "due" and a["tries"] >= ADVICE_TRIES:
+            return self.unadvised(number, s, a, "the responder was busy or away each time I asked")
+        if a["state"] in ("due", "asked") and now - a.get("since", a.get("at", now)) > ADVICE_WAIT:   # counted from the first look at the diff
             return self.unadvised(number, s, a, f"the responder gave no answer in {ADVICE_WAIT // 60} minutes")
         if a["state"] != "due" or now < a.get("again", 0):
             return
-        if a["tries"] >= ADVICE_TRIES:
-            return self.unadvised(number, s, a, "the responder was busy or away each time I asked")
         if plan.rsplit("@", 1)[-1].startswith("commit:") or len(text.encode("utf-8", "replace")) > ADVICE_DIFF:
             return self.unadvised(number, s, a, "its diff is too large for one run, or has binary files")
         day, used = time.strftime("%Y-%m-%d", time.gmtime(now)), self.state.setdefault("advice_day", {})
@@ -1565,6 +1573,13 @@ class Merger:
         payload = {"pull": name, "title": one_line(p.get("title"), 200), "text": str(p.get("body") or "")[:6000], "diff": text}
         self.spawn(lambda: self.consult(job, payload))
         log(f"change {number}: the agent is asked for advice on {name} at {head}")
+
+    def advice_awaited(self, s, plan):
+        """True while advice on this diff may still come. The owner is asked after it, so that the
+        request for approval is the last thing on the change before it is theirs. It ends with the
+        advice written, or with the change saying that none comes: ADVICE_WAIT at the longest."""
+        a = s.get("advice") or {}
+        return bool(self.advice) and a.get("plan") == plan and a.get("state") in ("due", "asked")
 
     def unadvised(self, number, s, a, why):
         """No advice comes for this diff, and the change says so once, so nobody waits for it."""

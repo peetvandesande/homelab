@@ -82,7 +82,8 @@ without asking.
    list before writing the line, and never merge a PR whose change says it is
    not standard. Never force-push; never push to GitHub. A normal change gets
    the agent's reading of its diff as a followup on the change, headed "Advice
-   from the agent – not an approval": read it, fix what it has right, and take
+   from the agent – not an approval", and the owner is asked only once it is
+   there: read it, fix what it has right, and take
    `sound` for no more than it is.
    If the PR settles a GLPI ticket, put `Ticket: <number>` on a line of its own:
    the change is tied to the ticket, and the ticket is solved when the change
