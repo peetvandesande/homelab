@@ -112,7 +112,7 @@ class Confidence(unittest.TestCase):
 
 class Shape(unittest.TestCase):
     def test_parse_plan(self):
-        self.assertEqual(responder.parse_plan(dict(ASK, extra=1)), dict(ASK, related=[]))
+        self.assertEqual(responder.parse_plan(dict(ASK, extra=1)), dict(ASK, related=[], view=[]))
         for bad in (None, [], {}, dict(ASK, ticket=17), dict(ASK, notes=None), {k: v for k, v in ASK.items() if k != "text"}):
             self.assertIsNone(responder.parse_plan(bad))
 

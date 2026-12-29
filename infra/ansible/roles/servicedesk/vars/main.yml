@@ -31,6 +31,13 @@ servicedesk_problems_mode: shadow
 # ended, from the records where they say and by line 1's model from the owner's own words where they do not.
 # It writes to the desk's own database and nowhere else. "on", or empty to leave it off.
 servicedesk_feedback_mode: "on"
+# The agent's own view: a private repository of notes on Forgejo, never mirrored. The desk adds to it what
+# the feedback loop found a line lacked, takes in what the owner edits there, and sends the page of a
+# ticket's application with each task. It is reached with a deploy key made on lexie, which the owner adds
+# to that repository once, with write access. Empty: notes are kept in the desk's database and go nowhere.
+servicedesk_view_repo: git@git.sogode.com:peet/homelab-agent.git
+# The host keys a person pinned, one line each: an address, a key type and the key.
+servicedesk_pinned: "{{ lookup('ansible.builtin.file', role_path ~ '/../../known_hosts').splitlines() | reject('match', '^\\s*(#|$)') | list }}"
 # What the desk is held to, agreed before it is measured against it. A measure whose target is still to be
 # found is null: it is measured all the same, and its target is not published. Setting one is a pull request
 # of the owner's.

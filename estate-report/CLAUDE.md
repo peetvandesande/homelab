@@ -34,7 +34,10 @@ The previous Monday-to-Monday week:
   once the owner has set one: the cost for a solved ticket by who raised it, the month so far, the
   agent's changes approved as written, how long an approval took, how often each line was right,
   how sure the models said they were, and the agent's advice on the owner's own pull requests: how much of it, what
-  it said, how often it was borne out and what it cost (`servicedesk/CLAUDE.md`, "What it is held to"). It flags no issue: those faults have alert rules.
+  it said, how often it was borne out and what it cost (`servicedesk/CLAUDE.md`, "What it is held to"). Last, the
+  notes the desk added to the agent's own view that week, by page, with the address of the repository they are
+  read in, and how many still wait to be written there. Only the pages' names and the counts are in the report:
+  the notes themselves stay in their repository. It flags no issue: those faults have alert rules.
 - **Backups** – sally per guest and its restore test, the off-site copy per
   host, its lock renewal, restore test and stored size.
 - **Hosts and services** – Prometheus: every host including ruby and jennie

@@ -232,9 +232,25 @@ def owner_notes(payload):
     return [x[:OWNER_EACH] for x in given if isinstance(x, str) and x.strip()][-OWNER_MOST:] if isinstance(given, list) else []
 
 
+VIEW_MOST, VIEW_EACH = 2, 9000
+VIEW_PAGE = re.compile(r"general\.md|applications/[a-z0-9][a-z0-9_.-]{0,60}\.md")
+
+
+def view(payload):
+    """The pages of the agent's own view the desk sends with a ticket: the notes kept from earlier tickets
+    on its application, and the general ones. Each is a page by its name and its text, cut. They are data
+    like the ticket, and a request without them, or with something else under that name, has none."""
+    given = payload.get("view")
+    pages = [x for x in given if isinstance(x, dict)] if isinstance(given, list) else []
+    return [{"page": x["page"], "text": x["text"][:VIEW_EACH]} for x in pages
+            if isinstance(x.get("page"), str) and VIEW_PAGE.fullmatch(x["page"]) and isinstance(x.get("text"), str) and x["text"].strip()][:VIEW_MOST]
+
+
 def ticket_data(ask, notes):
     """The ticket as the fenced JSON of a task. `notes` is what its notes are called there."""
     data = {"ticket": ask["ticket"], "title": ask["title"], "text": ask["text"], notes: ask["notes"]}
+    if ask.get("view"):
+        data["notes kept from earlier tickets, by page"] = {page["page"]: page["text"] for page in ask["view"]}
     if ask.get("owner"):
         data["what the owner wrote on this ticket, oldest first"] = ask["owner"]
     if ask.get("related"):
@@ -483,6 +499,7 @@ def parse_ask(payload):
     ask["asked"] = payload.get("asked") is True   # a person raised the ticket: the desk's word, never the text's
     ask["related"] = related(payload)
     ask["owner"] = owner_notes(payload)
+    ask["view"] = view(payload)
     return ask
 
 
@@ -537,7 +554,7 @@ def parse_plan(payload):
     if not isinstance(payload, dict):
         return None
     ask = {k: payload.get(k) for k in ("ticket", "title", "text", "notes")}
-    return dict(ask, related=related(payload)) if all(isinstance(v, str) for v in ask.values()) else None
+    return dict(ask, related=related(payload), view=view(payload)) if all(isinstance(v, str) for v in ask.values()) else None
 
 
 def answer_plan(ask):

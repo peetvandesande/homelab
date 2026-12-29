@@ -80,6 +80,7 @@ ENV_FILES = [os.environ.get("ESTATE_REPORT_ENV", "/etc/estate-report/report.env"
 
 REPEAT_SECONDS = 6 * 86400   # an issue sent this recently is not sent again
 INVESTIGATION = "Weekly report"   # the alert name the service desk knows them by
+VIEW_URL = "https://git.sogode.com/peet/homelab-agent"   # where the agent's own view is read (servicedesk/CLAUDE.md)
 
 issues = []    # {"text", "key", "section", "alert", "labels", "status"}
 section = ""   # the section being built, which groups issues for investigation
@@ -425,6 +426,13 @@ def desk_section(prom, window):
                                                                           ("none", "that did not come")) if advice.get(k))
                      + (f"; right {n(held.get('match', 0))} of {n(compared_advice)} compared" if compared_advice else "")
                      + f"; ${one(f'sum(increase(change_merge_advice_cost_usd_total[{W}]))'):.2f}"])
+    # The agent's own view: the notes the desk added this week, by page, for the owner to read where they are kept.
+    learned = {m.get("page", "?"): round(v) for m, v in prom.q(f"sum by (page) (increase(service_desk_view_entries_total[{W}]))") if round(v)}
+    if learned:
+        rows.append(["Notes added to the agent's view", ", ".join(f"{n(v)} on {page}" for page, v in sorted(learned.items())) + f" – {VIEW_URL}"])
+    unwritten = one("max(service_desk_view_waiting)", now=True)
+    if unwritten >= 0.5:
+        rows.append(["Notes not yet written to the agent's view", n(round(unwritten))])
     if sure:
         rows.append(["How sure the models said they were",
                      ", ".join(f"line {m.get('line', '?')} {v:.0f}%" for m, v in sorted(sure, key=lambda x: x[0].get("line", "")))])

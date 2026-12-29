@@ -246,6 +246,15 @@ class ServiceDesk(unittest.TestCase):
         self.assertIn("$8.09", text)                          # the month is the desk's and the advice together
         self.assertNotIn("advice", "\n".join(weekly.desk_section(Answers(), 7 * 86400)))   # none given, none listed
 
+    def test_the_notes_added_to_the_agents_view_are_listed_by_page_with_where_to_read_them(self):
+        prom = Answers(("view_entries_total", [({"page": "applications/prometheus.md"}, 2.0), ({"page": "general.md"}, 1.0), ({"page": "applications/dns.md"}, 0.0)]),
+                       ("view_waiting", 3.0))
+        text = "\n".join(weekly.desk_section(prom, 7 * 86400))
+        self.assertIn("2 on applications/prometheus.md, 1 on general.md – https://git.sogode.com/peet/homelab-agent", text)
+        self.assertNotIn("dns.md", text)
+        self.assertIn("Notes not yet written to the agent's view", text)
+        self.assertNotIn("agent's view", "\n".join(weekly.desk_section(Answers(), 7 * 86400)))   # none added, none listed
+
     def test_a_week_with_nothing_divides_by_nothing(self):
         text = "\n".join(weekly.desk_section(Answers(), 7 * 86400))
         self.assertIn("–", text)

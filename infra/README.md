@@ -51,6 +51,7 @@ Success means all four of these:
 | The desk's measures are agreed beforehand | Seven measures, cost among them, are named in the `servicedesk` role with a target each. A target still to be found is written down as such and published as none. What the models cost is kept by ticket, and every measure says whether a person or an alert raised the ticket (decided 27 December 2026) – `servicedesk/CLAUDE.md`, "What it is held to" |
 | What a line recommended is compared with how the ticket ended | Once a ticket has stayed solved, the service desk scores what each line said on it: from the records where they say, and against the owner's own words where they do not. Nothing to compare with is a result too. It is the measure the lines are held to, and it changes nothing but the desk's own records (decided 27 December 2026) – `servicedesk/CLAUDE.md`, "The feedback loop" |
 | How a ticket is worked is written once | One page, `responder/root/etc/responder/working.md`, which the program puts into the instructions of line 2, the planning agent and the agent that carries requests out, and which a person follows too. A prompt says only who the agent is, what is its in particular and the form of its answer. A miss is traced to what the line lacked first, and a prompt changes only when the gap was the agent's own (decided 27 December 2026) – `responder/CLAUDE.md`, "How a ticket is worked: one page" |
+| The agent keeps what it learns | What the owner's words showed a line lacked on a ticket becomes a dated note on the page of that ticket's application, in `peet/homelab-agent`: a private repository on Forgejo, mirrored nowhere. The service desk writes the notes, the owner edits the pages as they like, and the page goes with each later task on that application, as data. The responder holds no key to it. Live from the start, with no shadow period, by the owner's standing choice (decided 27 December 2026) – `servicedesk/CLAUDE.md`, "The agent's own view" |
 | The agent advises where changes are approved | A pull request the agent did not write is read by it, read-only, before the owner is asked, and what it says goes on the change as "Advice from the agent – not an approval". The request for approval is held for it, half an hour at the longest (since 29 December 2026), so it is the last thing on the change. Nothing is asked, merged or refused on what it says, and it is compared afterwards with how the diff ended. Live from the start, with no shadow period, by the owner's standing choice (decided 27 December 2026) – `servicedesk/CLAUDE.md`, "Advice from the agent" |
 | Git home | Forgejo primary, mirrored to GitHub, with a separate deploy runner acting only on `main` |
 | Restarts | Staggered service restarts by runbook, DNS hosts one at a time |
@@ -252,7 +253,7 @@ A line marked **TBC** is for the owner to settle, and stays marked until it is.
 | Caller | Model | What goes to the supplier |
 |---|---|---|
 | The service desk's line 1 (`servicedesk/`) | `claude-haiku-5-5`, the Messages API directly, no tools | The alert or the ticket's text, the runbooks allowed on that host, up to five past solutions of the same title and the last 30 journal lines from Loki |
-| The responder: line 2, the planning agent and the implementing agent (`responder/`) | `claude-sonnet-5-5` through `claude -p --bare` | The ticket's text and line 1's notes, what GLPI holds for the numbers the owner names, and whatever the run reads through `lab`: command output from fleet hosts, Prometheus and Loki queries, DNS answers, and this repository with its history |
+| The responder: line 2, the planning agent and the implementing agent (`responder/`) | `claude-sonnet-5-5` through `claude -p --bare` | The ticket's text and line 1's notes, what the owner wrote on it, what GLPI holds for the numbers the owner names, the agent's own notes on the ticket's application (the pages of `peet/homelab-agent`: what earlier tickets taught, and what the owner wrote there), and whatever the run reads through `lab`: command output from fleet hosts, Prometheus and Loki queries, DNS answers, and this repository with its history |
 | The responder's advice on a pull request (`responder/`, asked by `change-merge`) | `claude-sonnet-5-5` through `claude -p --bare` | The title, description and diff of a pull request that waits for the owner's approval, before it is merged and so before it is published, and whatever the run reads through `lab` as above |
 | The service desk's feedback loop (`servicedesk/`) | `claude-haiku-5-5`, the Messages API directly, no tools | The ticket's title and text, what line 2 or the agent recommended, and what the owner wrote about how it ended |
 | The weekly report (`estate-report/`) | `claude-haiku-5-5` through `claude -p --bare` | A summary of the week's figures and the issues the checks flagged |
@@ -336,6 +337,12 @@ after the table was numbered.
   from the weekly report gets the runbook line 2 names, as an alert's does, and line 2 is given
   what the owner wrote on a ticket. All three came from reading the first judged scores, on
   ticket 51 – `servicedesk/CLAUDE.md`, "Asking for a runbook yourself".
+- **The agent's own view**, outside the task list (29 December 2026): the notes of
+  `peet/homelab-agent`, written by the service desk from what the feedback loop finds a line
+  lacked, edited by the owner, and sent with each task on that application. It needs
+  `ci.yml --limit lexie`, and then the deploy key that run prints added to the repository once,
+  with write access. Not yet seen live. `servicedesk_view_repo` empty and that playbook take
+  it back – `servicedesk/CLAUDE.md`, "The agent's own view".
 - **The agent's advice on pull requests**, outside the task list: live from its merge, with
   no shadow period. A normal change gets the agent's reading of its diff as a followup, and
   nothing is asked, merged or refused on it. First seen on #178, on 28 December 2026, where

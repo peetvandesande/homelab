@@ -248,7 +248,8 @@ implementation plan instead, written read-only and filed as a change – "Planni
 Where the desk is set to it, a request goes to that agent by itself and comes back as a pull
 request for the owner to approve – "Carrying a request out". An alert solved three times in thirty days
 for one target is a problem, and so are three tickets on one application whose lines fell short for want of
-the same kind of thing; both are noted in shadow for now – "Problems".
+the same kind of thing; both are noted in shadow for now – "Problems". What the owner's words showed a line lacked is kept as a note
+for the next run on that application, in a private repository of the agent's own – "The agent's own view".
 
 **Lexie also runs `change-merge`**, as its own `change-merge` account: it opens a GLPI change for every
   pull request, merges the pull request once the owner has approved its change, closes the change once the

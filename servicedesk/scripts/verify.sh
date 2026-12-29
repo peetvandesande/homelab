@@ -111,6 +111,16 @@ scored=$($R "grep -c '^service_desk_recommendations_total{' /var/lib/service-des
 $R "grep -q '^service_desk_tickets_withdrawn_total ' /var/lib/service-desk-metrics/service-desk.prom" \
   && pass "a request the owner takes back is counted by itself" \
   || bad "a request the owner takes back is counted by itself" "no service_desk_tickets_withdrawn_total metric"
+[[ $($R 'stat -c "%U:%G %a" /etc/service-desk/view-key') == "root:root 600" ]] \
+  && pass "the key to the agent's view is root-only" || bad "the key to the agent's view is root-only" "check /etc/service-desk/view-key"
+view=$($R "sed -n 's/^service_desk_view_last_read_timestamp_seconds //p' /var/lib/service-desk-metrics/service-desk.prom")
+if [[ -z $view ]]; then
+  pass "the agent keeps no view: no repository is set for it"
+elif (( $(date +%s) - ${view%.*} < 1800 )); then
+  pass "the agent's view was read from its repository in the last half hour ($(metric service_desk_view_waiting) note(s) waiting)"
+else
+  bad "the agent's view is read from its repository" "not in the last half hour: is the deploy key on the repository, with write access? journalctl -u service-desk | grep view"
+fi
 targets=$($R "grep -c '^service_desk_kpi_target{' /var/lib/service-desk-metrics/service-desk.prom || true")
 pass "$targets of the desk's seven measures have a target set"
 

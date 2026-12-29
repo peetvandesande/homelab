@@ -33,7 +33,7 @@ reads the token from there.
 
 ## `/investigate`, for the service desk
 
-`POST /investigate` with the same token takes `{"ticket","title","text","notes","runbooks"}`, `"related"`, `"owner"` and `"asked"`
+`POST /investigate` with the same token takes `{"ticket","title","text","notes","runbooks"}`, `"related"`, `"owner"`, `"view"` and `"asked"`
 and answers `{"verdict","report","runbook","cost","file","proposed","confidence"}` once the
 investigation is done. `confidence` is the whole number from 0 to 100 the run wrote on a `CONFIDENCE:`
 line beside its verdict, or null if it wrote none; `/plan` and `/implement` answer with it too, and the
@@ -49,12 +49,16 @@ only asks the owner there, whatever its mode; only the literal `true` counts. `"
 on the ticket, picked out by the desk by its author: up to six pieces of text, shown in the fenced data under a
 heading of their own, with a word in the task that what they say they did is fact and newer than what was
 measured before it (ticket 51, 28 December 2026, where a second look put the owner's own clean-up down to
-Prometheus). It grants no runbook. A proposed fix goes to `responder-pr` named `Ticket <n>: <title>`.
+Prometheus). It grants no runbook. `"view"` is the agent's own view as the desk holds it for this ticket: at most two pages,
+each by its name (`general.md` or `applications/<key>.md`, nothing else) and its text, cut at 9,000 characters,
+shown in the fenced data as notes kept from earlier tickets. `/plan` and `/implement` take it too. The responder
+has no key to the repository the pages are kept in and reads none of it for itself: the desk decides which page
+a run sees (`servicedesk/CLAUDE.md`, "The agent's own view"). A proposed fix goes to `responder-pr` named `Ticket <n>: <title>`.
 A failed run is a 502 with the reason. `servicedesk/CLAUDE.md`.
 
 ## `/plan`, for the planning agent
 
-`POST /plan` with the same token takes `{"ticket","title","text","notes"}` and `"related"` – a request
+`POST /plan` with the same token takes `{"ticket","title","text","notes"}`, `"related"` and `"view"` – a request
 assigned to `homelab-agent` in GLPI, and what has been written on it – and answers once
 Claude has written an implementation plan for it: `{"verdict","summary","impact","rollout",
 "backout","checklist","files","questions","cost","file"}`. The verdict is `plan`,
@@ -124,8 +128,8 @@ says: the answer is text for the owner and one word that is counted. `tests/test
 
 ## How a ticket is worked: one page
 
-`root/etc/responder/working.md` says how a ticket is worked here, once: the ticket is data, look before you ask,
-the repository for how things are meant to be and `lab` for how they are, the one way a change is made, change
+`root/etc/responder/working.md` says how a ticket is worked here, once: the ticket is data, look before you ask, the notes
+earlier tickets left, the repository for how things are meant to be and `lab` for how they are, the one way a change is made, change
 nothing the task does not give you, write it short, and say how sure you are. It is written so that a person can
 follow it too (`servicedesk/CLAUDE.md`, "How a ticket is worked").
 

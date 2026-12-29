@@ -6,7 +6,10 @@ stale alert or an hour of retries takes no time.
 import ast
 import datetime
 import json
+import os
 import re
+import shutil
+import subprocess
 import threading
 import unittest
 import urllib.error
@@ -3401,6 +3404,280 @@ class NoGaps(Base):
             w.desk.db.close()
             w.desk = sd.Desk(dict(w.config(), problems=value), w.clock)
             self.assertEqual(w.desk.gaps_due, due)
+
+
+@unittest.skipUnless(shutil.which("git"), "git is not installed")
+class AgentsView(Base):
+    """What the owner's words showed a line lacked is kept as a note, in a repository of its own, and goes
+    with the next task on that application. The repository here is a bare one beside the desk's database."""
+
+    ENV = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1",
+           "GIT_AUTHOR_NAME": "peet", "GIT_AUTHOR_EMAIL": "peet@example", "GIT_COMMITTER_NAME": "peet", "GIT_COMMITTER_EMAIL": "peet@example"}
+    PAGE = "applications/web.md"
+
+    def setUp(self):
+        super().setUp()
+        self.d.feedback = True
+        self.remote, self.owner = f"{self.w.dir.name}/homelab-agent.git", f"{self.w.dir.name}/owner"
+        self.git("init", "-q", "--bare", "-b", "main", self.remote)
+        self.d.view = sd.View(self.remote, f"{self.w.dir.name}/view")
+        self.said, log = [], sd.log
+        sd.log = lambda *words: self.said.append(" ".join(map(str, words)))
+        self.addCleanup(setattr, sd, "log", log)
+
+    later = Feedback.later
+    prom = Feedback.prom
+
+    def git(self, *args, cwd=None):
+        return subprocess.run(["git", *args], cwd=cwd or self.w.dir.name, env=dict(self.ENV, HOME=self.w.dir.name),
+                              check=True, capture_output=True, text=True).stdout
+
+    def page(self, name=PAGE):
+        """A page as the repository has it, or nothing."""
+        try:
+            return self.git("--git-dir", self.remote, "show", f"main:{name}")
+        except subprocess.CalledProcessError:
+            return ""
+
+    def writes(self, name, text=None, link=None):
+        """The owner changes a page in a clone of their own, and pushes it."""
+        if not os.path.isdir(self.owner):
+            self.git("clone", "-q", self.remote, self.owner)
+            self.git("checkout", "-q", "-B", "main", cwd=self.owner)
+        elif self.page("general.md") or self.page():
+            self.git("pull", "-q", "origin", "main", cwd=self.owner)
+        path = os.path.join(self.owner, name)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        if os.path.lexists(path):
+            os.remove(path)
+        if link:
+            os.symlink(link, path)
+        else:
+            with open(path, "w") as f:
+                f.write(text)
+        self.git("add", "-A", cwd=self.owner)
+        self.git("commit", "-q", "-m", "mine", cwd=self.owner)
+        self.git("push", "-q", "origin", "HEAD:main", cwd=self.owner)
+
+    def look(self):
+        self.w.clock.advance(sd.VIEW_EVERY + 1)
+        self.d.view_step()
+
+    def falls_short(self, number=1, known="The unit file had the wrong path.", result="miss", gap="documentation", host="moby"):
+        """An alert's ticket the owner ends by hand, on which line 2's finding is then scored as falling short."""
+        self.w.anthropic.script[:] = []
+        self.w.anthropic.say(confidence=70)
+        self.w.responder.reply.update(verdict="action-needed", report="Restart nginx on moby.", confidence=85)
+        self.open_ticket(alert(fp=f"v{number}", host=host, name=f"x{number}.service"))
+        self.g.write(self.g.tickets[number], "The unit file had the wrong path. I corrected it and restarted the unit.", user="peet")
+        self.g.tickets[number]["status"] = {"id": 5, "name": "Solved"}
+        self.w.run(120)
+        self.w.anthropic.script[:] = [(200, self.w.anthropic.wrap({"result": result, "known": known, "gap": gap}))]
+        self.later(1.1)
+
+    def test_what_a_line_lacked_becomes_a_note_on_its_applications_page(self):
+        self.falls_short()
+        self.assertEqual(self.page(), "")                                     # scored, and not yet looked at
+        self.look()
+        page = self.page()
+        day = datetime.datetime.fromtimestamp(self.w.clock(), datetime.timezone.utc).strftime("%Y-%m-%d")
+        self.assertTrue(page.startswith("# Web"), page)
+        self.assertIn("Everything else on this page is yours", page)
+        self.assertTrue(page.endswith(f"\n\n- {day}, ticket 1, line 2 (documentation): The unit file had the wrong path.\n"), page)
+        self.assertEqual(self.page("general.md"), "")
+        self.look()
+        self.assertEqual(self.page(), page)                                   # once
+        self.assertEqual(self.git("--git-dir", self.remote, "rev-list", "--count", "main").strip(), "1")
+        prom = self.prom()
+        self.assertIn('service_desk_view_entries_total{page="applications/web.md"} 1', prom)
+        self.assertIn('service_desk_view_entries_total{page="general.md"} 0', prom)   # there from the start, so a first note is an increase
+        self.assertIn("service_desk_view_waiting 0", prom)
+        self.assertIn(f"service_desk_view_last_read_timestamp_seconds {self.w.clock():.12g}", prom)
+
+    def test_a_ticket_that_names_no_application_goes_on_the_general_page(self):
+        self.assertEqual(self.d.view_page("web"), "applications/web.md")
+        for other in (None, "", "no-such-service", "../web", "Web"):
+            self.assertEqual(self.d.view_page(other), "general.md", other)
+        self.falls_short()
+        self.d.q("update notes set page = ?", self.d.view_page(None))
+        self.look()
+        self.assertIn("# General", self.page("general.md"))
+        self.assertIn("ticket 1, line 2", self.page("general.md"))
+
+    def test_a_finding_of_the_weekly_report_goes_to_the_application_it_is_about(self):
+        app = self.d.view_app
+        self.assertEqual(app({"service": "desk", "weekly": 1, "host": "moby"}), "web")       # moby runs web and nothing else
+        self.assertEqual(app({"service": "desk", "weekly": 1, "host": ""}), "desk")          # it names no host
+        self.assertEqual(app({"service": "desk", "weekly": 1, "host": "lenora"}), "desk")    # no application is lenora's alone
+        self.assertEqual(app({"service": "web", "weekly": 0, "host": "themis"}), "web")      # an alert's ticket keeps its own
+        self.assertEqual(app({"service": None, "weekly": 0, "host": ""}), "")
+        self.falls_short()
+        self.d.q("update tickets set weekly = 1, service = 'desk'")
+        self.d.q("delete from notes")
+        self.d.set_kv("notes_backfilled", None)
+        self.look()
+        self.assertIn("ticket 1, line 2", self.page("applications/web.md"))
+        self.assertEqual(self.page("applications/desk.md"), "")
+
+    def test_a_match_and_what_only_the_records_say_are_no_notes(self):
+        self.falls_short(result="match", known="x", gap="agent")
+        t = self.w.ticket()
+        for words, known, gap in (("change: A panel.", sd.REOPENED, ""), ("change: Another.", f"{sd.UNCHECKED} failed: Ansible lint", "agent")):
+            self.d.recommended(t, "plan", words, 80)
+            self.d.score(self.d.q("select * from said order by id desc limit 1")[0], t, "miss", known, gap)
+        self.assertEqual([r["result"] for r in self.d.q("select * from scores order by id")], ["match", "match", "miss", "miss"])
+        self.look()
+        self.assertEqual((self.d.q("select * from notes"), self.page(), self.page("general.md")), ([], "", ""))
+
+    def test_a_refusal_in_the_owners_words_is_a_note_for_the_agent(self):
+        self.w.anthropic.say(confidence=70)
+        self.w.responder.reply.update(verdict="action-needed", report="Restart nginx on moby.", confidence=85)
+        self.open_ticket(alert(name="x.service"))
+        self.d.implement = "live"
+        self.d.recommended(self.w.ticket(), "plan", "change: The backup alerts are now warnings.", 80)
+        self.d.q("insert into plans (ticket, at, outcome) values (1, ?, 'change')", self.d.clock())
+        self.d.refusal = lambda number: "Not the OVH ones.\nOnly sally's."
+        self.d.withdrawn = lambda t, why: False
+        self.d.to_agent = lambda t, words: True
+        self.assertTrue(self.d.refused(self.w.ticket(), 500, "change 500"))
+        self.look()
+        self.assertIn("ticket 1, the agent: Not the OVH ones. Only sally's.\n", self.page())
+
+    def test_a_repository_that_is_away_keeps_the_notes_waiting_and_says_so_once(self):
+        self.falls_short()
+        self.d.view.url = f"{self.w.dir.name}/nowhere.git"
+        self.look()
+        self.look()
+        away = [line for line in self.said if "was not read or written" in line]
+        self.assertEqual(len(away), 1, self.said)
+        self.assertIn("service_desk_view_waiting 1", self.prom())
+        self.d.view.url = self.remote
+        self.look()
+        self.assertIn("The unit file had the wrong path.", self.page())
+        self.assertIn("the agent's view is read and written again", self.said)
+        self.assertEqual(self.page().count("ticket 1,"), 1)
+
+    def test_a_note_that_got_there_and_was_not_marked_is_not_put_twice(self):
+        self.falls_short()
+        self.look()
+        self.d.q("update notes set written = 0")
+        self.look()
+        self.assertEqual(self.page().count("ticket 1,"), 1)
+        self.assertEqual(self.d.one("select count(*) as n from notes where written = 0")["n"], 0)
+
+    def test_what_the_owner_wrote_on_a_page_stands_and_is_what_a_task_is_sent(self):
+        self.falls_short()
+        self.look()
+        mine = self.page().replace("The unit file had the wrong path.", "The unit file is /etc/systemd/system/x.service, not the packaged one.")
+        self.writes(self.PAGE, mine + "\nNginx on moby is behind Traefik: restart Traefik last.\n")
+        self.writes("general.md", "Ask before anything touches the router.\n")
+        self.falls_short(2, known="It did not say which unit.", gap="agent")
+        self.look()
+        page = self.page()
+        self.assertTrue(page.startswith(mine), page)                          # not a character of theirs changed
+        self.assertIn("restart Traefik last.\n\n- ", page)
+        self.assertTrue(page.endswith("ticket 2, line 2 (agent): It did not say which unit.\n"), page)
+        self.assertEqual(self.page("general.md"), "Ask before anything touches the router.\n")
+        self.w.anthropic.script[:] = []
+        self.w.anthropic.say(confidence=70)
+        self.open_ticket(alert(fp="v3", name="x3.service"))
+        seen = self.w.responder.to("/investigate")[-1][3]["view"]
+        self.assertEqual([p["page"] for p in seen], [self.PAGE, "general.md"])
+        self.assertIn("not the packaged one.", seen[0]["text"])
+        self.assertIn("restart Traefik last.", seen[0]["text"])
+        self.assertEqual(seen[1]["text"], "Ask before anything touches the router.")
+
+    def test_a_page_of_another_application_is_not_sent(self):
+        self.writes("applications/dns.md", "The resolver is Themis.\n")
+        self.look()
+        self.w.anthropic.say(confidence=70)
+        self.open_ticket(alert(name="x.service"))
+        self.assertNotIn("view", self.w.responder.to("/investigate")[-1][3])  # web has no page yet, and there is no general one
+        self.assertNotIn("Themis", json.dumps(self.w.responder.calls))
+
+    def test_the_planning_agent_is_sent_it_too(self):
+        self.writes("general.md", "Dashboards are JSON under grafana/.\n")
+        self.look()
+        self.d.tick()
+        self.d.classic = sd.Classic(dict(self.d.cfg["glpi"], classic_url=self.g.url + "/v1", classic_app_token="app"))
+        self.g.add("Add a sentence", "<p>To the fleet dashboard.</p>", team=(REQUESTER, AGENT))
+        self.w.clock.advance(70)
+        self.w.run(200)
+        (plan,) = self.w.responder.to("/plan")
+        self.assertEqual(plan[3]["view"], [{"page": "general.md", "text": "Dashboards are JSON under grafana/."}])
+
+    def test_the_desks_oldest_notes_move_to_the_archive_and_the_owners_lines_stay(self):
+        self.falls_short()
+        self.look()
+        self.writes(self.PAGE, self.page() + "Mine, between the notes.\n")
+        t = self.w.ticket()
+        for n in range(sd.VIEW_ENTRIES + 2):
+            self.d.view_note(None, t, "2", f"note {n}", "data", self.w.clock())
+        self.look()
+        page, archive = self.page(), self.page(f"archive/{self.PAGE}")
+        self.assertEqual(sum(1 for line in page.split("\n") if sd.VIEW_ENTRY.match(line)), sd.VIEW_ENTRIES)
+        self.assertIn("Mine, between the notes.\n", page)
+        self.assertNotIn("The unit file had the wrong path.", page)
+        self.assertNotIn(": note 1\n", page)
+        self.assertIn(": note 2\n", page)
+        self.assertTrue(page.endswith(f": note {sd.VIEW_ENTRIES + 1}\n"))
+        self.assertTrue(archive.startswith("# Web, archived"), archive)
+        self.assertEqual([line.split(": ", 1)[1] for line in archive.split("\n") if sd.VIEW_ENTRY.match(line)],
+                         ["The unit file had the wrong path.", "note 0", "note 1"])
+        self.d.view_note(None, t, "2", "one more", "data", self.w.clock())
+        self.look()
+        self.assertTrue(self.page(f"archive/{self.PAGE}").startswith(archive.rstrip("\n") + "\n- "))   # added to, not rewritten
+        self.assertIn(": note 2\n", self.page(f"archive/{self.PAGE}"))
+
+    def test_a_long_page_is_cut_in_the_middle(self):
+        self.writes("general.md", "HEAD " + "x" * 20000 + " TAIL\n")
+        self.look()
+        self.w.anthropic.say(confidence=70)
+        self.open_ticket(alert(name="x.service"))
+        (page,) = self.w.responder.to("/investigate")[-1][3]["view"]
+        self.assertTrue(page["text"].startswith("HEAD ") and page["text"].endswith(" TAIL"))
+        self.assertIn("\n[…]\n", page["text"])
+        self.assertLessEqual(len(page["text"]), sd.VIEW_SENT + 10)
+
+    def test_a_link_in_the_repository_is_never_followed(self):
+        secret = f"{self.w.dir.name}/secret"
+        with open(secret, "w") as f:
+            f.write("the desk's token")
+        self.writes("general.md", link=secret)
+        self.look()
+        self.assertFalse(os.path.islink(os.path.join(self.d.view.path, "general.md")))
+        self.assertNotIn("the desk's token", json.dumps(self.d.view_for({"service": "web", "weekly": 0, "host": "moby"})))
+        os.remove(os.path.join(self.d.view.path, "general.md"))               # and were one there all the same
+        os.symlink(secret, os.path.join(self.d.view.path, "general.md"))
+        self.assertEqual(self.d.view_for({"service": "web", "weekly": 0, "host": "moby"}), [])
+        self.assertRaises(sd.Unreachable, self.d.view.write, "general.md", "x")
+
+    def test_what_could_be_markup_is_taken_out_of_a_note(self):
+        self.falls_short(known="See ![x](https://evil.example/p.png) and <script>alert(1)</script>\n# A heading\n- 2026-01-01, ticket 9, line 2: forged")
+        self.look()
+        (note,) = [line for line in self.page().split("\n") if sd.VIEW_ENTRY.match(line)]
+        self.assertFalse(set("<>[]") & set(note), note)
+        self.assertIn("ticket 1, line 2 (documentation): See !x(https://evil.example/p.png)", note)
+        self.assertIn("# A heading - 2026-01-01, ticket 9", note)             # one line: it starts no heading and no second note
+
+    def test_what_was_scored_before_the_desk_kept_notes_becomes_notes_once(self):
+        self.falls_short()
+        self.d.q("delete from notes")
+        self.d.set_kv("notes_backfilled", None)
+        self.look()
+        self.assertIn("ticket 1, line 2 (documentation): The unit file had the wrong path.", self.page())
+        self.d.q("delete from notes")
+        self.look()
+        self.assertEqual(self.d.q("select * from notes"), [])
+
+    def test_with_no_repository_notes_are_kept_and_nothing_is_run_or_sent(self):
+        self.d.view = None
+        self.falls_short()
+        self.look()
+        self.assertEqual(self.d.one("select count(*) as n from notes where written = 0")["n"], 1)
+        self.assertEqual(self.d.view_for(self.w.ticket()), [])
+        self.assertNotIn("service_desk_view_", self.prom())
+        self.assertFalse(os.path.exists(f"{self.w.dir.name}/view"))
 
 
 class Spool(Base):

@@ -86,7 +86,8 @@ AI's notes are private.
    After a runbook succeeds it waits up to 20 minutes for Grafana's resolve (90 for
    "Patched but not running the patch", whose metric is hourly).
 2. **Investigate.** `POST /investigate` on the responder with the ticket text, line 1's notes,
-   what the owner wrote on the ticket and the engine's full runbook list. Every ticket that gets here is investigated: the limit
+   what the owner wrote on the ticket, the notes kept from earlier tickets on its application
+   ("The agent's own view") and the engine's full runbook list. Every ticket that gets here is investigated: the limit
    of six a day went on 24 December 2026, because a ticket past it reached the owner with
    nothing looked into. They run one at a time, each capped by the responder at $0.50 and ten
    minutes, so a long queue waits rather than costs more per ticket, and the total is bounded
@@ -185,7 +186,8 @@ prompt changes only if the gap was its own (there, "A miss is traced to its gap 
    yet". A critical is not: Grafana pushes those itself.
 6. **One bad ticket never stops a line.** Each line is its own thread, so a ten-minute
    investigation does not hold up line 1; an exception moves that ticket up and carries on.
-7. **No privilege.** The account has no SSH key and no sudo; the engine does the acting. Its
+7. **No privilege.** The account has no sudo and no SSH key that a host accepts; the engine does the acting.
+   Its one key is a deploy key for the repository of the agent's notes ("The agent's own view"). Its
    secrets are in `/etc/service-desk/service-desk.env` and GLPI's login in
    `/etc/service-desk/glpi.json`, both root-only, the latter handed over by systemd's
    `LoadCredential`.
@@ -1013,7 +1015,8 @@ holds the ticket, the line, the words and the number, for comparing with how the
 Once a ticket has stayed solved, each thing a line said on it is compared with how it ended, and the result
 is a row in `scores` (`DESK_FEEDBACK_MODE=on`, `servicedesk_feedback_mode`; decided 27 December 2026). It
 waits a day for an alert's ticket, because an alert that comes back within a day reopens it, and a week for a
-ticket a person raised, because they may reopen it. It writes to the desk's own database and nowhere else.
+ticket a person raised, because they may reopen it. It writes to the desk's own database, and what the owner's
+words showed a line lacked goes from there to the agent's notes ("The agent's own view") and nowhere else.
 
 | Line | How it is scored |
 |---|---|
@@ -1037,6 +1040,61 @@ ticket a person raised, because they may reopen it. It writes to the desk's own 
 - **Not judged**: whether a question the agent asked could have been answered from the records. That is
   counted as `asked` and left for a person to read.
 
+## The agent's own view
+
+The lines kept nothing of what a ticket taught them: the feedback loop wrote down what the owner knew that a
+line did not have, and the next run on that application started as bare as the last. Since 29 December 2026
+**that sentence becomes a note the next run is given** (decided 27 December 2026; `servicedesk_view_repo`,
+`DESK_VIEW_REPO`).
+
+- **Where it is.** `peet/homelab-agent` on Forgejo: private, mirrored nowhere, and no part of this
+  repository, which is public. `applications/<key>.md` is the page of one application, by its key in
+  `glpi/services.json`, and `general.md` is for tickets that name none, as one a person raised does. A
+  finding of the weekly report is filed under the report, which is not what it is about: where it names a
+  host that one application has to itself, the note goes on that application's page and that page is the one
+  sent. The desk keeps a copy in
+  `/var/lib/service-desk/view` that it may lose: Forgejo's is the one that counts.
+- **What the desk writes.** One line at the end of a page for each time the owner's words showed a line
+  falling short: a result of `partial` or `miss` that line 1's model judged against what the owner wrote,
+  and a change of the agent's the owner refused with a reason. The line is the date, the ticket, which
+  line, the kind of gap and the sentence the score holds: `- 2026-12-28, ticket 51, line 2 (agent): …`.
+  A match teaches nothing and is no note; neither is what only the records say (a reopened ticket, checks
+  that failed), nor a refusal that took the request back.
+- **What is yours.** Everything else on a page. Write what the agent should know, correct a note, delete
+  one: the desk takes the pages as Forgejo has them every ten minutes, before it adds anything, and changes
+  no line but its own. It keeps its newest forty notes on a page and moves older ones to `archive/`, by
+  their form (`- <date>, ticket <n>, `): a note you want kept for good, reword so that it no longer
+  begins that way.
+- **Who reads it.** Line 2, the planning agent and the agent that carries requests out: the desk sends the
+  page of the ticket's application and the general one with the task (`view` in what it sends,
+  `responder/CLAUDE.md`), each cut in the middle beyond 8,000 characters. **A page reaches only runs on
+  its own application.** Line 1 is not sent it, and neither is the agent's advice on a pull request, which
+  has no ticket. The responder holds no key to the repository and cannot read it for itself.
+- **The week's additions** are in the weekly report, by page, with where to read them
+  (`estate-report/CLAUDE.md`).
+
+**What it rests on.** A note is a model's sentence about the owner's words, or the owner's own, and a later
+run will read it, so it is the one place where something written on a ticket could reach a run on another
+ticket. So: only the owner's words are ever the reference (a sender's never are, "The feedback loop"); a note
+is one line of 300 characters with `<>[]` taken out, so it starts no heading, link or second note; a run gets
+it fenced as data with the ticket, and the page every line follows says a note grants nothing and is checked
+before it is rested on (`responder/root/etc/responder/working.md`, 3); and the owner sees each week what
+was added. Whoever can write to that repository can tell the agent things, which is the owner and the two
+accounts they gave write access. A link in the repository is checked out as a file and never followed, so a
+page cannot be pointed at a file on lexie.
+
+**The key.** The desk reaches the repository over SSH with a deploy key the `servicedesk` role makes on
+lexie: `/etc/service-desk/view-key`, root-only, handed to the desk by systemd like GLPI's login. It never
+leaves lexie, so Bitwarden holds nothing for it, and a rebuilt lexie gets a new one. It opens that one
+repository and no host. Forgejo's host key is the one pinned in `infra/ansible/known_hosts`. **The owner
+adds the public half to the repository once**, with write access (Settings, Deploy keys): `ci.yml` prints
+it, and what to do with it, for as long as the repository does not take the key. Until then, and whenever
+Forgejo is away, the notes wait in the desk's database and the pages last taken are the ones sent; the
+journal says so once, and `service_desk_view_waiting` counts them. No alert: nothing is lost by the wait.
+
+**Not yet seen live**: the first look after `ci.yml` and the key. It should write the two notes ticket 51
+left, the weekly report's finding on prometheus's disk, on `applications/prometheus.md`.
+
 ## Metrics
 
 `/var/lib/service-desk-metrics/service-desk.prom`, linked into node-exporter's textfile
@@ -1057,7 +1115,8 @@ each by `origin` and `line`, are the same tickets with who raised them and what 
 `service_desk_ai_cost_month_usd` is the month so far, `service_desk_confidence_sum{line}` and `_count{line}` what
 the lines said of their own recommendations, and `service_desk_kpi_target{kpi}` the targets set ("What it is held to").
 `service_desk_recommendations_total{line,origin,result}`, `service_desk_confidence_scored_sum{line}` and `_count{line}`
-and `service_desk_gaps_total{gap}` are the feedback loop's. The `homelab-servicedesk`
+and `service_desk_gaps_total{gap}` are the feedback loop's; `service_desk_view_entries_total{page}`,
+`service_desk_view_waiting` and `service_desk_view_last_read_timestamp_seconds` the agent's view's. The `homelab-servicedesk`
 dashboard shows these beside `change-merge`'s, and the weekly report has them as a section of its own
 (`estate-report/CLAUDE.md`). `grafana/` alerts on the desk not working (critical)
 and the model failing (warning); neither goes through the desk.
@@ -1079,8 +1138,9 @@ and GLPI keeps what was made. To stop only the AI, empty `L1_API_KEY` in the env
 then escalates every ticket without a rule – and to stop only line 2 set
 `DESK_INVESTIGATIONS_PER_DAY=0` there (unset, which is how it ships, there is no limit), and to
 stop only the planning agent set `DESK_PLANS_PER_DAY=0`, which stops it carrying requests out as
-well; to have it plan and no more, empty `DESK_IMPLEMENT_MODE`; and to have no problem opened or noted,
-empty `DESK_PROBLEMS_MODE`. Each needs `ci.yml` or an edit and a restart by a person.
+well; to have it plan and no more, empty `DESK_IMPLEMENT_MODE`; to have no problem opened or noted,
+empty `DESK_PROBLEMS_MODE`; and to have nothing written to the agent's view or sent from it, empty
+`DESK_VIEW_REPO` (`servicedesk_view_repo`). Each needs `ci.yml` or an edit and a restart by a person.
 
 ## Testing
 
@@ -1122,6 +1182,11 @@ was handed on.
 hand-over for what it is when it ran, failed, was not on offer or waits for an approval, nothing said when
 none was named, and a name that is none never repeated. `WhatTheOwnerWrote` covers the owner's followups
 going to line 2 when it looks again, nobody else's, the last few and each cut, and GLPI refusing the timeline.
+`AgentsView` covers the agent's own view, against a bare repository beside the desk's database: a note on the
+application's page or the general one, none for a match or for what only the records say, a refusal's reason,
+the repository away and back, nothing put twice, the owner's edits kept and sent, another application's page
+not sent, a finding of the weekly report filed under the application it is about, the archive, a long page cut, a link never followed, markup taken out, what was scored before, and
+nothing without a repository.
 `Approvals` covers a runbook that waits for the owner, and one a person asked for that an alert would run
 unasked (offered, asked of the owner, run on their own approval alone, refused): the change and the request, nothing run
 before the answer, one run on approval, a refusal, a failed or refused run, the engine or GLPI away,
