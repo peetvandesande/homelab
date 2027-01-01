@@ -42,6 +42,32 @@
   when: "'secret' in (item.stdout | from_json)"
   no_log: true
 
+# ---------------------------------------------------- the classic API -----
+
+# GLPI can read an app token back, so the file is only where the tasks below find it.
+- name: Ensure the classic API's client for lexie
+  ansible.builtin.command:
+    argv: "{{ glpi_ensure + ['api-client', '--name=' ~ glpi_classic_client, '--addresses=' ~ (glpi_lexie_addresses | join(','))] }}"
+  register: glpi_classic
+  changed_when: (glpi_classic.stdout | from_json).changed
+  no_log: true
+
+- name: Keep its app token
+  ansible.builtin.copy:
+    content: "{{ {'app_token': (glpi_classic.stdout | from_json).app_token} | to_json }}\n"
+    dest: "/etc/glpi-homelab/apiclient-{{ glpi_classic_client }}.json"
+    owner: root
+    group: root
+    mode: "0600"
+  when: glpi_classic is not skipped
+  no_log: true
+
+- name: Switch off the classic API's client for this host
+  ansible.builtin.command:
+    argv: "{{ glpi_ensure + ['api-client', '--name=' ~ glpi_classic_client_off, '--active=0'] }}"
+  register: glpi_classic_off
+  changed_when: (glpi_classic_off.stdout | from_json).changed
+
 # ---------------------------------------------------------- the token -----
 
 - name: Look for the automation client's secret
@@ -171,9 +197,11 @@
              | map('combine', {'parent': {'id': glpi_change_parent_id | int}}) | list }}
 
     # Kept apart from glpi_category_ids, which the tickets' categories are read from.
-    - name: Keep its id
+    - name: Keep the ids of the ones the lexie side files changes under
       ansible.builtin.set_fact:
         glpi_change_patching_id: "{{ glpi_hl_ids[glpi_change_patching] }}"
+        glpi_change_pull_id: "{{ glpi_hl_ids[glpi_change_pull] }}"
+        glpi_change_runbook_id: "{{ glpi_hl_ids[glpi_change_runbook] }}"
 
     - name: Make the service level
       ansible.builtin.include_tasks: hl-ensure.yml
@@ -221,6 +249,23 @@
              '--groups=' ~ (glpi_service_group_members[glpi_owner] | map('extract', glpi_group_ids) | join(','))] }}
       register: glpi_owner_account
       changed_when: (glpi_owner_account.stdout | from_json).changed
+
+    - name: Make the planning agent's profile
+      ansible.builtin.command:
+        argv: >-
+          {{ glpi_ensure + ['profile', '--name=' ~ glpi_agent_profile.name, '--interface=' ~ glpi_agent_profile.interface,
+             '--rights=' ~ glpi_agent_rights_arg] }}
+      register: glpi_agent_made
+      changed_when: (glpi_agent_made.stdout | from_json).changed
+
+    # GLPI's rules hand a new account Self-Service as well; this leaves it the one profile.
+    - name: Give the planning agent that profile and no other
+      ansible.builtin.command:
+        argv: >-
+          {{ glpi_ensure + ['user', '--name=' ~ glpi_agent_user,
+             '--profile=' ~ (glpi_agent_made.stdout | default('{"id":0}', true) | from_json).id] }}
+      register: glpi_agent_account
+      changed_when: (glpi_agent_account.stdout | from_json).changed
 
     - name: Close solved tickets by themselves
       ansible.builtin.command:
@@ -306,6 +351,15 @@
       register: glpi_service_oauth
       no_log: true
 
+    # Absent on a check run before the first apply, and the file then says so with an
+    # empty token, which the programs read as no classic API.
+    - name: Look for the classic API's app token
+      ansible.builtin.slurp:
+        src: "/etc/glpi-homelab/apiclient-{{ glpi_classic_client }}.json"
+      register: glpi_classic_token
+      failed_when: false
+      no_log: true
+
     # What a program that opens tickets needs to know, in one place: how to log in
     # and the ids of what to file tickets under. Root-only, as it holds secrets.
     - name: Write the service desk's file
@@ -323,11 +377,16 @@
           client_secret: "{{ glpi_service_client.client_secret }}"
           username: "{{ glpi_service_user }}"
           password: "{{ glpi_service_password }}"
+          classic_url: "{{ glpi_classic_api }}"
+          classic_app_token: "{{ (glpi_classic_token.content | b64decode | from_json).app_token if glpi_classic_token.content is defined else '' }}"
           groups: "{{ dict(glpi_service_group_keys.values() | zip(glpi_service_group_keys.keys() | map('extract', glpi_group_ids))) }}"
           category_alert: "{{ glpi_alert_id }}"
           change_category: "{{ glpi_change_patching_id }}"
+          pull_category: "{{ glpi_change_pull_id }}"
+          runbook_category: "{{ glpi_change_runbook_id }}"
           categories: "{{ glpi_category_ids | dict2items | rejectattr('key', 'equalto', glpi_alert_parent) | items2dict }}"
           slas: "{{ glpi_sla_ids }}"
           request_type: "{{ glpi_request_type_ids[glpi_request_types[0].name] }}"
           users: "{{ {glpi_owner: glpi_owner_id.stdout | trim | int} }}"
+          agent_user: "{{ (glpi_agent_account.stdout | default('{\"id\":0}', true) | from_json).id | int }}"
       no_log: true

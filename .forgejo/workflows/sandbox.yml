@@ -1,0 +1,39 @@
+# Checks a commit that nobody has reviewed, in a sandbox on talos, before its change asks the owner
+# for approval. change-merge starts it for a pull request from the agent's fork and reads the status
+# it leaves on the commit. A dispatch names main, so the workflow is always this one, from main: the
+# commit under review is data, and only the sandbox ever runs it.
+name: sandbox
+on:
+  workflow_dispatch:
+    inputs:
+      pull:
+        description: The pull request the commit belongs to
+        required: true
+      sha:
+        description: The commit to check
+        required: true
+jobs:
+  checks:
+    runs-on: talos
+    steps:
+      - name: Check the commit in the sandbox
+        env:
+          TOKEN: ${{ forgejo.token }}
+          PULL: ${{ inputs.pull }}
+          WANTED: ${{ inputs.sha }}
+          STATUSES: ${{ forgejo.server_url }}/api/v1/repos/${{ forgejo.repository }}/statuses
+          RUN_URL: ${{ forgejo.server_url }}/${{ forgejo.repository }}/actions/runs/${{ forgejo.run_number }}
+        run: |
+          set -uo pipefail
+          [[ $PULL =~ ^[0-9]{1,6}$ && $WANTED =~ ^[0-9a-f]{40}$ ]] || { echo "not a pull request and a commit"; exit 2; }
+          homelab-sandbox-checks "$PULL" "$WANTED" | tee sandbox.log
+          code=${PIPESTATUS[0]}
+          said=$(tail -n 1 sandbox.log | sed -n 's/^sandbox: //p' | cut -c1-200)
+          state=failure
+          (( code == 0 )) && state=success
+          (( code == 2 )) && state=error
+          python3 -c 'import json, sys; print(json.dumps({"state": sys.argv[1], "context": "sandbox / checks", "description": sys.argv[2], "target_url": sys.argv[3]}))' \
+            "$state" "${said:-it gave no result}" "$RUN_URL" > status.json
+          printf 'header = "Authorization: token %s"\n' "$TOKEN" | curl -sS -f -o /dev/null -K - \
+            -X POST -H 'Content-Type: application/json' -d @status.json "$STATUSES/$WANTED"
+          exit "$code"

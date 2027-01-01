@@ -27,6 +27,17 @@ The previous Monday-to-Monday week:
 - **Automated actions** – the action log, by actor, action and outcome, the
   runbook engine's shadow decisions included; an action that started and never
   finished is an issue.
+- **Service desk** – from the desk's and `change-merge`'s own counters: tickets opened and
+  solved, the share solved without the owner, the requests the owner withdrew, the mean time to solve by line, what waits
+  for the owner's approval and for how long, what became of the week's changes, and the AI
+  cost in all and for each ticket. Then the measures the desk is held to, each beside its target
+  once the owner has set one: the cost for a solved ticket by who raised it, the month so far, the
+  agent's changes approved as written, how long an approval took, how often each line was right,
+  how sure the models said they were, and the agent's advice on the owner's own pull requests: how much of it, what
+  it said, how often it was borne out and what it cost (`servicedesk/CLAUDE.md`, "What it is held to"). Last, the
+  notes the desk added to the agent's own view that week, by page, with the address of the repository they are
+  read in, and how many still wait to be written there. Only the pages' names and the counts are in the report:
+  the notes themselves stay in their repository. It flags no issue: those faults have alert rules.
 - **Backups** – sally per guest and its restore test, the off-site copy per
   host, its lock renewal, restore test and stored size.
 - **Hosts and services** – Prometheus: every host including ruby and jennie
@@ -53,19 +64,28 @@ Mail, web, disk and off-site storage are compared with the week before.
 Before the mail goes, `follow_up` acts on every issue, then on Claude's concern
 if it saw something the checks did not:
 
-1. **One ticket per section, via the service desk**, at most three per report, in
-   report order, Claude's concern last. A section's issues go together because they
-   often share a cause: one stack down is a scrape job, a probe and a webhook. Each
+1. **One ticket per issue, via the service desk**, however many there are, in
+   report order, Claude's concern last. Until 24 December 2026 a section's issues
+   shared one ticket, which then could not be solved until the last of them was:
+   lenora's reboot, metis's reboot and lexie's pending upgrades were one. Now each
+   is solved by itself, and the desk says on each which others came from the same
+   report, since a stack that is down is a scrape job, a probe and a webhook. The
+   report sets no limit (it had one of three until then): an issue with no ticket
+   is a problem nobody is tracking. The desk investigates every one, one at a
+   time, so a bad week costs up to $0.50 a ticket and one push for each that
+   reaches the owner. Each
    goes to the service desk's `/alert` as an alert named `Weekly report`, its `key`
-   the section and first issue's key (the text with free-standing numbers taken out,
-   so it is the same next week). The desk opens a GLPI ticket for it and works it
+   the section and the issue's key (the text with free-standing numbers taken out,
+   so it is the same next week), with the `instance` and unit `name` where the check
+   has them, so the ticket names its host, and the Grafana rule it corresponds to
+   as `rule`. The desk opens a GLPI ticket for it and works it
    through its lines: a runbook if one fits, the responder's read-only
    investigation, then the owner. Weekly items never resolve, so the desk solves one
    only when line 2 says no action is needed (`servicedesk/CLAUDE.md`). The report
    no longer talks to the runbook engine or the responder itself.
 2. **The mail does not wait.** Each issue shows its status: `with the service desk`,
-   `sent to the service desk <date>`, or `open` with the reason (over the cap, the
-   desk unreachable or declining). The subject counts them:
+   `sent to the service desk <date>`, or `open` with the reason (the desk
+   unreachable or declining). The subject counts them:
    `needs attention (3, 2 with the service desk)`.
 3. **The desk's token** is `DESK_TOKEN` in `report.env`, from `responder/secrets.env`.
 4. **An issue sent in the past six days is not sent again**

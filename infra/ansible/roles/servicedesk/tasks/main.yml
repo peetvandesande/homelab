@@ -13,13 +13,16 @@
       - servicedesk_grafana_url | length > 0
       - servicedesk_grafana_user | length > 0
       - servicedesk_grafana_password | length > 0
+      - servicedesk_change_merge_token | length > 0
     fail_msg: >-
       A service desk secret is empty. DESK_TOKEN, RESPONDER_TOKEN, RUNBOOK_TOKEN and HA_WEBHOOK_ID are in
       homelab-private/responder/secrets.env (vault.py import responder/DESK_TOKEN makes the first), and
       L1_API_KEY is in homelab-private/servicedesk/secrets.env (a key from the first line's capped Console
       workspace, then vault.py import servicedesk/L1_API_KEY). PATCH_KEY is in
       homelab-private/servicedesk-patch/secrets.env (vault.py import servicedesk-patch/PATCH_KEY), and the
-      Grafana admin login in homelab-private/grafana-admin.env.
+      Grafana admin login in homelab-private/grafana-admin.env. CHANGE_MERGE_TOKEN, change-bot's Forgejo token, is in
+      homelab-private/servicedesk/secrets.env (vault.py import servicedesk/CHANGE_MERGE_TOKEN; servicedesk/CLAUDE.md,
+      "Merging on approval").
     quiet: true
 
 - name: Create the account
@@ -143,6 +146,28 @@
     mode: "0644"
   notify: Restart the service desk
 
+# The agent's own view (servicedesk/CLAUDE.md): notes in a repository of their own on Forgejo. The desk
+# reaches it with a deploy key made here, which never leaves lexie, so there is nothing to keep in Bitwarden.
+# The unit hands it over as a credential, so the key is there before the desk is ever restarted.
+- name: Make the key the desk writes the agent's view with
+  ansible.builtin.command:
+    cmd: ssh-keygen -q -t ed25519 -N '' -C service-desk-view@lexie -f /etc/service-desk/view-key
+    creates: /etc/service-desk/view-key
+
+# Forgejo's sshd by the name the repository's address uses, with the key a person pinned for that host.
+- name: Pin the host the view is kept on
+  ansible.builtin.copy:
+    content: |
+      {% for line in servicedesk_pinned if line.split()[0] == hostvars['forgejo'].ansible_host %}
+      {{ servicedesk_view_repo | regex_replace('^.*@([^:]+):.*$', '\1') }} {{ line.split()[1:] | join(' ') }}
+      {% endfor %}
+    dest: /etc/service-desk/view-known-hosts
+    owner: root
+    group: root
+    mode: "0644"
+  when: servicedesk_view_repo | length > 0
+  notify: Restart the service desk
+
 - name: Install its address, token and keys
   ansible.builtin.copy:
     content: |
@@ -155,6 +180,12 @@
       PATCH_KEY={{ servicedesk_patch_key }}
       GRAFANA_URL={{ servicedesk_grafana_url }}
       GRAFANA_SILENCE_TOKEN={{ servicedesk_grafana_token.content | default('') | b64decode | trim }}
+      DESK_IMPLEMENT_MODE={{ servicedesk_implement_mode }}
+      DESK_PROBLEMS_MODE={{ servicedesk_problems_mode }}
+      DESK_KPI_TARGETS='{{ servicedesk_kpi_targets | to_json }}'
+      DESK_FEEDBACK_MODE={{ servicedesk_feedback_mode }}
+      DESK_VIEW_REPO={{ servicedesk_view_repo }}
+      DESK_VIEW_HOSTS=/etc/service-desk/view-known-hosts
     dest: /etc/service-desk/service-desk.env
     owner: root
     group: root
@@ -180,7 +211,9 @@
     group: root
     mode: "0600"
   no_log: true
-  notify: Restart the service desk
+  notify:
+    - Restart the service desk
+    - Restart change-merge
 
 # node-exporter reads the metrics through a link in its textfile directory.
 - name: Create the metrics directory
@@ -204,3 +237,51 @@
     enabled: true
     state: started
     daemon_reload: true
+
+# The key is of no use until the owner has added it to the repository, once. Until then the desk keeps
+# its notes and says so in its journal; this says what to add, and stops saying it once it works.
+# Asked as a push would ask, and ended before anything is sent: a key with read access alone is refused.
+- name: See whether the view's repository takes the key
+  ansible.builtin.command:
+    argv:
+      - ssh
+      - -F
+      - /dev/null
+      - -o
+      - BatchMode=yes
+      - -o
+      - IdentitiesOnly=yes
+      - -o
+      - StrictHostKeyChecking=yes
+      - -o
+      - ConnectTimeout=15
+      - -o
+      - UserKnownHostsFile=/etc/service-desk/view-known-hosts
+      - -i
+      - /etc/service-desk/view-key
+      - "{{ servicedesk_view_repo | regex_replace(':.*$', '') }}"
+      - "git-receive-pack '{{ servicedesk_view_repo | regex_replace('^[^:]*:', '') }}'"
+    stdin: "0000"   # git's flush packet, which ends the exchange with nothing sent
+    stdin_add_newline: false
+  register: servicedesk_view_reach
+  changed_when: false
+  failed_when: false
+  check_mode: false
+  when: servicedesk_view_repo | length > 0
+
+- name: Read the key's public half, if it does not
+  ansible.builtin.slurp:
+    src: /etc/service-desk/view-key.pub
+  register: servicedesk_view_pub
+  when: servicedesk_view_repo | length > 0 and servicedesk_view_reach.rc != 0 and not ansible_check_mode
+
+- name: Say what the owner adds to the repository, once
+  ansible.builtin.debug:
+    msg: >-
+      The agent's view is not reachable yet ({{ servicedesk_view_reach.stderr | default('') | trim | truncate(160) }}).
+      In Forgejo, open {{ servicedesk_view_repo | regex_replace('^.*:(.*?)(\.git)?$', '\1') }}, Settings, Deploy keys, and add
+      this key with write access: {{ servicedesk_view_pub.content | b64decode | trim }}
+  when: servicedesk_view_pub is not skipped
+
+- name: Install change-merge, which merges an approved change's pull request
+  ansible.builtin.import_tasks: change_merge.yml

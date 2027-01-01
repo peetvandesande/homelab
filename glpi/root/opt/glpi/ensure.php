@@ -13,6 +13,11 @@
 //   impact        the impact relations between the objects the role manages (the
 //                 API has no route for them), through ImpactRelation, which
 //                 checks both ends exist and are of an enabled type.
+//   api-client    a client of the classic API by name: the one IPv4 and the one
+//                 IPv6 address it may call from (GLPI holds one of each for a
+//                 client), and an app token of its own,
+//                 which GLPI makes. With --active=0 it switches a client off
+//                 instead, and makes none.
 //
 // It boots GLPI's own kernel, so every write goes through the same classes as
 // the UI: secrets are stored encrypted with glpicrypt.key and caches are cleared.
@@ -22,6 +27,8 @@
 //   php ensure.php profile --name=N --interface=central --rights=ticket=1,task=9
 //   php ensure.php user --name=N [--profile=ID] [--groups=ID,ID]
 //   php ensure.php entity --id=0 --set=autoclose_delay=7
+//   php ensure.php api-client --name=N --addresses=IPV4,IPV6
+//   php ensure.php api-client --name=N --active=0
 //   php ensure.php impact < spec.json
 //       spec: {"objects": [["Appliance", 1], ...], "relations": [["Appliance", 1, "Appliance", 2], ...]}
 //       each relation is source, then impacted: the source's failure reaches the impacted item.
@@ -29,7 +36,8 @@
 // Output: {"changed":bool, ...}. An OAuth client also gives "id" and
 // "identifier", and "secret" only when it was just made or rotated: GLPI never
 // shows a secret again, so the caller keeps it, and asks --rotate-secret for a
-// new one if it lost the old.
+// new one if it lost the old. An active API client gives "app_token" every time:
+// GLPI can read that one back.
 
 if (PHP_SAPI !== 'cli') {
     exit(1);
@@ -248,8 +256,50 @@ switch ($command) {
         $out = ['changed' => $added + $removed > 0, 'added' => $added, 'removed' => $removed];
         break;
 
+    case 'api-client':
+        $need('name');
+        $client = new APIClient();
+        $found  = $client->getFromDBByCrit(['name' => $opts['name']]);
+        if (($opts['active'] ?? '1') === '0') {
+            $changed = $found && (int) $client->fields['is_active'] === 1;
+            if ($changed) {
+                $client->update(['id' => $client->getID(), 'is_active' => 0]) || $fail('Could not switch the client off.');
+            }
+            $out = ['changed' => $changed];
+            break;
+        }
+        $need('addresses');
+        $v4 = array_values(array_filter($list($opts['addresses']), static fn($a) => filter_var($a, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4) !== false));
+        $v6 = array_values(array_filter($list($opts['addresses']), static fn($a) => filter_var($a, FILTER_VALIDATE_IP, FILTER_FLAG_IPV6) !== false));
+        (count($v4) === 1 && count($v6) === 1 && count($list($opts['addresses'])) === 2) || $fail('Give one IPv4 and one IPv6 address.');
+        $ipv4 = ip2long($v4[0]);
+        // APIClient dates a new token from the session's clock, which a command-line run may not have.
+        $_SESSION['glpi_currenttime'] ??= date('Y-m-d H:i:s');
+        // GLPI compares the IPv6 address as text, so it is kept as nginx reports it: compressed, lower case.
+        // Every call is written to GLPI's api.log.
+        $input = ['name' => $opts['name'], 'is_active' => 1, 'ipv4_range_start' => $v4[0],
+            'ipv4_range_end' => $v4[0], 'ipv6' => $v6[0], 'dolog_method' => APIClient::DOLOG_LOGS];
+        if (!$found) {
+            // prepareInputForAdd makes the token and encrypts it.
+            $client->add($input + ['_reset_app_token' => 1]) || $fail('Could not create the client.');
+            $changed = true;
+        } else {
+            $f       = $client->fields;
+            $tokened = (string) $f['app_token'] !== '';
+            $changed = !$tokened || !$f['is_active'] || (int) $f['ipv4_range_start'] !== $ipv4
+                || (int) $f['ipv4_range_end'] !== $ipv4 || (string) $f['ipv6'] !== $v6[0]
+                || (int) $f['dolog_method'] !== APIClient::DOLOG_LOGS;
+            if ($changed) {
+                $client->update(['id' => $f['id']] + $input + ($tokened ? [] : ['_reset_app_token' => 1]))
+                    || $fail('Could not update the client.');
+            }
+        }
+        $client->getFromDB($client->getID()) || $fail('The client cannot be read back.');
+        $out = ['changed' => $changed, 'app_token' => (new GLPIKey())->decrypt($client->fields['app_token'])];
+        break;
+
     default:
-        $fail('Usage: ensure.php oauth-client|profile|user|entity|impact ...');
+        $fail('Usage: ensure.php oauth-client|profile|user|entity|impact|api-client ...');
 }
 
 if ($command === 'oauth-client') {

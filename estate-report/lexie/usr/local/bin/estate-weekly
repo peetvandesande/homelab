@@ -13,8 +13,8 @@ issue. Claude then reads a summary of them, never addresses, client IPs or
 message details, and writes the interpretation at the top. It has no tools. If
 it cannot be reached the report still goes, with the issues and a note.
 
-"Needs attention" is followed up before the mail goes (follow_up): up to
-INVESTIGATE_MAX groups go to the service desk, which opens a ticket for each and
+"Needs attention" is followed up before the mail goes (follow_up): every
+issue goes to the service desk, which opens a ticket for each and
 works it through its three lines (the runbook engine, the responder, the owner).
 The mail gives each issue its status and does not wait for the results.
 
@@ -78,9 +78,9 @@ CONF = {
 ENV_FILES = [os.environ.get("ESTATE_REPORT_ENV", "/etc/estate-report/report.env"),
              "/etc/responder/responder.env"]
 
-INVESTIGATE_MAX = 3      # investigations per report, one per section, in report order
 REPEAT_SECONDS = 6 * 86400   # an issue sent this recently is not sent again
 INVESTIGATION = "Weekly report"   # the alert name the service desk knows them by
+VIEW_URL = "https://git.sogode.com/peet/homelab-agent"   # where the agent's own view is read (servicedesk/CLAUDE.md)
 
 issues = []    # {"text", "key", "section", "alert", "labels", "status"}
 section = ""   # the section being built, which groups issues for investigation
@@ -95,7 +95,8 @@ def issue_key(text):
 
 def issue(text, alert=None, labels=None):
     """A problem the checks found. `alert` and `labels` name the Grafana rule it
-    corresponds to, where one exists, so a runbook for that rule can match."""
+    corresponds to, where one exists; they go on its ticket, which is how the
+    service desk knows the host."""
     issues.append({"text": text, "key": issue_key(text), "section": section, "alert": alert,
                    "labels": labels or {}, "status": "open"})
 
@@ -331,6 +332,112 @@ def actions_section(since, until):
     for (actor, act, outcome), c in sorted(rows.items()):
         note(f"  action: {act} by {actor}: {outcome} {c}x")
     return out
+
+
+# ---------------------------------------------------------------- the service desk
+
+def span(seconds):
+    """A duration in the largest unit that reads well."""
+    for size, unit in ((86400, "days"), (3600, "h"), (60, "min")):
+        if seconds >= size:
+            return f"{seconds / size:.1f} {unit}"
+    return f"{seconds:.0f} s"
+
+
+def desk_section(prom, window):
+    """What the service desk, the agent and change-merge did with the week, from their own
+    counters: how much was solved without the owner, how long it took, what waits for the
+    owner now, what became of the changes, and what the models cost. It flags no issue: the
+    desk's faults have alert rules of their own."""
+    W = f"{int(window)}s"
+
+    def one(expr, now=False):
+        rows = prom.q(expr, now=now)
+        return rows[0][1] if rows else 0.0
+
+    opened = one(f"sum(increase(service_desk_tickets_opened_total[{W}]))")
+    solved = one(f"sum(increase(service_desk_tickets_solved_total[{W}]))")
+    alone = one(f'sum(increase(service_desk_tickets_solved_total{{line!="3"}}[{W}]))')
+    rows = [["Tickets opened", n(round(opened))],
+            ["Tickets solved", n(round(solved))],
+            ["  without the owner", f"{n(round(alone))} ({100 * alone / solved:.0f}%)" if solved >= 0.5 else "–"]]
+    withdrawn = one(f"sum(increase(service_desk_tickets_withdrawn_total[{W}]))")
+    if withdrawn >= 0.5:
+        rows.append(["Requests the owner withdrew", n(round(withdrawn))])
+    took = prom.q(f"sum by (line) (increase(service_desk_solve_seconds_sum[{W}]))"
+                  f" / sum by (line) (increase(service_desk_solve_seconds_count[{W}]) > 0)")
+    for m, v in sorted(took, key=lambda x: x[0].get("line", "")):
+        rows.append([f"  mean time to solve, line {m.get('line', '?')}", span(v)])
+    waiting = one("sum(change_merge_awaiting_approval)", now=True) + one("sum(service_desk_approvals_waiting)", now=True)
+    oldest = max(one("max(change_merge_oldest_awaiting_seconds)", now=True),
+                 one("max(service_desk_approvals_oldest_seconds)", now=True))
+    rows.append(["Waiting for the owner's approval now",
+                 f"{n(round(waiting))}, the oldest for {span(oldest)}" if waiting >= 0.5 else "none"])
+    changes = [(label, round(one(f"sum(increase(change_merge_{name}_total[{W}]))"))) for name, label in (
+        ("changes_opened", "opened"), ("merged", "merged on approval"), ("closed", "closed on evidence"),
+        ("promoted", "carried over from the agent's fork"), ("turned_down", "refused"),
+        ("dropped", "failed their checks"), ("unapplied", "not shown applied"),
+        ("pre_authorised", "went ahead as a kind approved beforehand"), ("sandbox_dropped", "closed when their checks failed before anyone was asked"),
+        ("standard_barred", "called standard and were not"))]
+    rows.append(["Changes for pull requests", ", ".join(f"{n(v)} {label}" for label, v in changes if v) or "none"])
+    cost = one(f"sum(increase(service_desk_ai_cost_usd_total[{W}]))")
+    rows.append(["AI cost", f"${cost:.2f}" + (f", ${cost / opened:.2f} a ticket" if opened >= 0.5 else "")])
+    # The measures the desk is held to, each beside its target once the owner has set one.
+    targets = {m.get("kpi", ""): v for m, v in prom.q("service_desk_kpi_target", now=True)}
+
+    def against(kpi, shown):
+        return f", target {shown(targets[kpi])}" if kpi in targets else ""
+    each = prom.q(f"sum by (origin) (increase(service_desk_solved_cost_usd_total[{W}]))"
+                  f" / sum by (origin) (increase(service_desk_solved_tickets_total[{W}]) > 0)")
+    for m, v in sorted(each, key=lambda x: x[0].get("origin", "")):
+        whose = "a person" if m.get("origin") == "person" else "an alert"
+        rows.append([f"  for a solved ticket from {whose}", f"${v:.2f}" + against("cost_per_ticket_usd", lambda t: f"${t:.2f}")])
+    # change-merge pays for the agent's advice on the owner's own pull requests: the month is both together.
+    month = one("max(service_desk_ai_cost_month_usd)", now=True) + one("max(change_merge_advice_cost_month_usd)", now=True)
+    rows.append(["  this month so far", f"${month:.2f}" + against("cost_month_usd", lambda t: f"${t:.2f}")])
+    carried = one(f"sum(increase(change_merge_promoted_total[{W}]))")
+    refused = one(f"sum(increase(change_merge_turned_down_total[{W}]))")
+    if carried + refused >= 0.5:
+        rows.append(["The agent's changes approved as written", f"{n(round(carried))} of {n(round(carried + refused))}"
+                     + against("first_time_approval", lambda t: f"{100 * t:.0f}%")])
+    approvals = one(f"sum(increase(change_merge_approvals_total[{W}]))")
+    if approvals >= 0.5:
+        rows.append(["Time you took to approve", span(one(f"sum(increase(change_merge_approval_seconds_total[{W}]))") / approvals)])
+    sure = prom.q(f"sum by (line) (increase(service_desk_confidence_sum[{W}]))"
+                  f" / sum by (line) (increase(service_desk_confidence_count[{W}]) > 0)")
+    scored = 'result=~"match|partial|miss"'
+    right = {m.get("line", "?"): v for m, v in prom.q(f'sum by (line) (increase(service_desk_recommendations_total{{result="match"}}[{W}]))')}
+    compared = prom.q(f"sum by (line) (increase(service_desk_recommendations_total{{{scored}}}[{W}]) > 0)")
+    if compared:
+        rows.append(["How often each line was right",
+                     ", ".join(f"line {m.get('line', '?')} {100 * right.get(m.get('line', '?'), 0) / v:.0f}% of {n(round(v))}"
+                               for m, v in sorted(compared, key=lambda x: x[0].get("line", ""))) + against("match_rate", lambda t: f"{100 * t:.0f}%")])
+    bare = one(f'sum(increase(service_desk_recommendations_total{{result="no-reference"}}[{W}]))')
+    if bare >= 0.5:
+        rows.append(["  with nothing to compare against", n(round(bare))])
+    # The agent's advice on pull requests it did not write: what it said, and how that compared with
+    # the way each diff ended (change-merge's own counters).
+    advice = {m.get("verdict", "?"): round(v) for m, v in prom.q(f"sum by (verdict) (increase(change_merge_advice_total[{W}]))")}
+    if sum(advice.values()):
+        held = {m.get("result", "?"): round(v) for m, v in prom.q(f"sum by (result) (increase(change_merge_advice_scored_total[{W}]))")}
+        compared_advice = held.get("match", 0) + held.get("miss", 0)
+        rows.append(["The agent's advice on your pull requests",
+                     ", ".join(f"{n(advice[k])} {label}" for k, label in (("sound", "sound"), ("concerns", "with concerns"), ("cannot", "could not judge"),
+                                                                          ("none", "that did not come")) if advice.get(k))
+                     + (f"; right {n(held.get('match', 0))} of {n(compared_advice)} compared" if compared_advice else "")
+                     + f"; ${one(f'sum(increase(change_merge_advice_cost_usd_total[{W}]))'):.2f}"])
+    # The agent's own view: the notes the desk added this week, by page, for the owner to read where they are kept.
+    learned = {m.get("page", "?"): round(v) for m, v in prom.q(f"sum by (page) (increase(service_desk_view_entries_total[{W}]))") if round(v)}
+    if learned:
+        rows.append(["Notes added to the agent's view", ", ".join(f"{n(v)} on {page}" for page, v in sorted(learned.items())) + f" – {VIEW_URL}"])
+    unwritten = one("max(service_desk_view_waiting)", now=True)
+    if unwritten >= 0.5:
+        rows.append(["Notes not yet written to the agent's view", n(round(unwritten))])
+    if sure:
+        rows.append(["How sure the models said they were",
+                     ", ".join(f"line {m.get('line', '?')} {v:.0f}%" for m, v in sorted(sure, key=lambda x: x[0].get("line", "")))])
+    note("Service desk: " + "; ".join(f"{r[0].strip()}: {r[1]}" for r in rows))
+    return ["SERVICE DESK (its own counters)", ""] + table(rows, ["", "This week"])
 
 
 # ---------------------------------------------------------------- backups
@@ -1026,51 +1133,45 @@ def save_state(path, state):
 def follow_up(items, now, send=True):
     """Give every item a status, and act on it unless send is False.
 
-    The items are grouped by section, so that symptoms of one cause (a stack
-    down: its scrape jobs, its probes) are one ticket, and up to INVESTIGATE_MAX
-    groups go to the service desk, which finds a runbook for them, asks the
-    responder, or hands them to the owner. An item sent within REPEAT_SECONDS is
-    not sent again, so a resend after a failed mail does not open a second
-    ticket."""
+    Each item is one ticket, with no limit to how many: every one goes to the
+    service desk, which asks the responder about each or hands it to the owner.
+    Two items are two tickets even when they look alike, since each is solved by
+    itself; the desk says on each which others came with it. An item sent within
+    REPEAT_SECONDS is not sent again, so a resend after a failed mail does not
+    open a second ticket."""
     state = load_state(CONF["STATE"])
     state = {k: v for k, v in state.items() if now - v < 30 * 86400}
-    groups = {}
     for i in items:
         last = state.get(i["key"])
         if last and now - last < REPEAT_SECONDS:
             when = dt.datetime.fromtimestamp(last, ZoneInfo(CONF["REPORT_TZ"])).strftime("%a %-d %b %H:%M")
             i["status"] = (f"with the service desk since {when}" if now - last < 12 * 3600
                            else f"sent to the service desk {when}")
+            continue
+        if not send:
+            i["status"] = "open – would go to the service desk"
         else:
-            groups.setdefault(i.get("section") or "other", []).append(i)
-    for n_group, (name, group) in enumerate(groups.items()):
-        key = f"{name}: {group[0]['key']}" + (f" and {len(group) - 1} more" if len(group) > 1 else "")
-        together = f" (with {len(group) - 1} more from {name})" if len(group) > 1 else ""
-        if n_group >= INVESTIGATE_MAX:
-            status = f"open – over this report's {INVESTIGATE_MAX} tickets"
-        elif not send:
-            status = "open – would go to the service desk" + together
-        else:
+            # What the checks know about where it is: the desk reads the host from `instance`.
+            where = {k: v for k, v in i.get("labels", {}).items() if k in ("instance", "name")}
+            rule = {"rule": i["alert"]} if i.get("alert") else {}
             alert = {
-                "labels": {"alertname": INVESTIGATION, "key": key, "severity": "warning"},
+                "labels": {**where, **rule, "alertname": INVESTIGATION, "severity": "warning",
+                           "key": f"{i.get('section') or 'other'}: {i['key']}"},
                 "annotations": {
-                    "summary": "\n".join(f"- {i['text']}" for i in group),
+                    "summary": i["text"],
                     "description": "Raised by the weekly estate report, not by a Grafana rule: "
-                                   "the problems may be days old, or already gone, and may "
-                                   "share one cause.",
+                                   "the problem may be days old, or already gone.",
                 },
-                "fingerprint": fingerprint("|".join(i["key"] for i in group)),
+                "fingerprint": fingerprint(i["key"]),
             }
             try:
                 if post_alert(CONF["DESK_URL"], CONF["DESK_TOKEN"], alert):
-                    status = "with the service desk" + together
-                    state.update({i["key"]: now for i in group})
+                    i["status"] = "with the service desk"
+                    state[i["key"]] = now
                 else:
-                    status = "open – the service desk did not take it"
+                    i["status"] = "open – the service desk did not take it"
             except Exception as e:
-                status = f"open – the service desk was not reached ({type(e).__name__})"
-        for i in group:
-            i["status"] = status
+                i["status"] = f"open – the service desk was not reached ({type(e).__name__})"
     if send:
         save_state(CONF["STATE"], state)
     return items
@@ -1125,6 +1226,7 @@ def main():
     for name, fn in (
         ("incidents", lambda: incident_section(since, until)),
         ("actions", lambda: actions_section(since, until)),
+        ("service desk", lambda: desk_section(prom, until - since)),
         ("backups", lambda: backup_section(prom)),
         ("hosts", lambda: lab_section(prom, until - since, planned, patch_text)),
         ("mail", mail),

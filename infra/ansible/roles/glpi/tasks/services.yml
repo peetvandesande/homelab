@@ -80,6 +80,7 @@
 
 # A name can be in GLPI twice: a hand-made asset and the agent's, when its report has
 # both a serial and a UUID (glpi/CLAUDE.md, "Services"). The agent's is the one to link.
+# The API lists what is in the bin too, and a binned asset is not the host.
 - name: Work out which hosts GLPI has
   ansible.builtin.set_fact:
     glpi_hosts: "{{ glpi_hosts_json | from_json }}"
@@ -87,10 +88,11 @@
     glpi_hosts_json: >-
       {%- set out = {} -%}
       {%- for r in glpi_host_found.results -%}
-        {%- if r.json | length > 0 and r.item.0.name not in out -%}
-          {%- set dynamic = r.json | selectattr('is_dynamic', 'defined') | selectattr('is_dynamic') | list -%}
-          {%- set row = (dynamic + r.json) | first -%}
-          {%- set _ = out.update({r.item.0.name: {'itemtype': r.item.1, 'id': row.id, 'copies': r.json | length}}) -%}
+        {%- set rows = r.json | rejectattr('is_deleted', 'equalto', true) | list -%}
+        {%- if rows | length > 0 and r.item.0.name not in out -%}
+          {%- set dynamic = rows | selectattr('is_dynamic', 'defined') | selectattr('is_dynamic') | list -%}
+          {%- set row = (dynamic + rows) | first -%}
+          {%- set _ = out.update({r.item.0.name: {'itemtype': r.item.1, 'id': row.id, 'copies': rows | length}}) -%}
         {%- endif -%}
       {%- endfor -%}
       {{ out | to_json }}

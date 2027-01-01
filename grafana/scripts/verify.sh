@@ -56,7 +56,7 @@ echo "== provisioned dashboards"
 # nothing. Grafana 13 keeps dashboards in unified storage - the `resource`
 # table, one JSON document per object - not the legacy `dashboard` table,
 # which stays empty.
-DASHBOARD_UIDS=(homelab-dns homelab-fleet homelab-router homelab-actions homelab-visits)
+DASHBOARD_UIDS=(homelab-dns homelab-fleet homelab-router homelab-actions homelab-visits homelab-servicedesk)
 for uid in ${DASHBOARD_UIDS[@]+"${DASHBOARD_UIDS[@]}"}; do
   title=$(ssh -o BatchMode=yes root@$HOST 'python3 -c "
 import sqlite3, json
@@ -105,6 +105,10 @@ RULE_UIDS=(
   # homelab.yaml, group fleet
   disk-low host-down mailcow-container-down memory-low service-target-down
   systemd-unit-activating systemd-unit-failed textfile-collector-error
+  # change-merge.yaml
+  change-merge-stuck
+  change-merge-unrecorded
+  change-merge-unapplied
   # backup.yaml
   backup-restore-test-stale backup-stale ovh-backup-stale sally-certificate-expiring
   sally-pool-unhealthy sally-tasks-failed sally-on-too-long

@@ -117,26 +117,36 @@ class FollowUp(unittest.TestCase):
         self.assertEqual(weekly.issue_key("scrape job n8n: up 94.7% of the week"),
                          "scrape job n8n: up N% of the week")
 
-    def test_at_most_three_are_investigated_in_order(self):
-        items = weekly.follow_up(self.items("a", "b", "c", "d"), now=1000)
-        self.assertEqual([i["status"] for i in items][:3], ["with the service desk"] * 3)
-        self.assertTrue(items[3]["status"].startswith("open – over"))
-        self.assertEqual([a["annotations"]["summary"] for _, a in self.posted], ["- a", "- b", "- c"])
+    def test_every_issue_becomes_a_ticket_however_many_there_are(self):
+        texts = [f"problem {chr(97 + n)}" for n in range(12)]
+        items = weekly.follow_up(self.items(*texts), now=1000)
+        self.assertEqual([i["status"] for i in items], ["with the service desk"] * 12)
+        self.assertEqual([a["annotations"]["summary"] for _, a in self.posted], texts)
+        self.assertEqual(len({a["fingerprint"] for _, a in self.posted}), 12)
 
-    def test_one_section_is_one_investigation(self):
-        items = weekly.follow_up(self.items("n8n down", "probe n8n failing", section="hosts"), now=1000)
-        self.assertEqual([i["status"] for i in items], ["with the service desk (with 1 more from hosts)"] * 2)
-        (_, alert), = self.posted
-        self.assertEqual(alert["annotations"]["summary"], "- n8n down\n- probe n8n failing")
-        self.assertEqual(alert["labels"]["key"], "hosts: n8n down and 1 more")
+    def test_each_issue_of_a_section_is_its_own_ticket(self):
+        items = weekly.follow_up(self.items("lenora: reboot required", "metis: reboot required", section="hosts"), now=1000)
+        self.assertEqual([i["status"] for i in items], ["with the service desk"] * 2)
+        first, second = (a for _, a in self.posted)
+        self.assertEqual((first["annotations"]["summary"], second["annotations"]["summary"]),
+                         ("lenora: reboot required", "metis: reboot required"))
+        self.assertEqual((first["labels"]["key"], second["labels"]["key"]),
+                         ("hosts: lenora: reboot required", "hosts: metis: reboot required"))
+        self.assertNotEqual(first["fingerprint"], second["fingerprint"])
 
-    def test_each_group_goes_to_the_desk_as_a_weekly_report_alert(self):
+    def test_each_issue_goes_to_the_desk_as_a_weekly_report_alert_naming_its_host_and_rule(self):
         (i,) = weekly.follow_up(self.items("moby: root filesystem 91% full", alert="Root filesystem nearly full",
-                                           labels={"instance": "moby.home:9100"}), now=1000)
+                                           labels={"instance": "moby.home:9100", "alertname": "x", "severity": "critical"}), now=1000)
         self.assertEqual(i["status"], "with the service desk")
         (url, alert), = self.posted
         self.assertEqual(url, "desk")
-        self.assertEqual(alert["labels"], {"alertname": "Weekly report", "key": f"s0: {i['key']}", "severity": "warning"})
+        self.assertEqual(alert["labels"], {"alertname": "Weekly report", "key": f"s0: {i['key']}", "severity": "warning",
+                                           "instance": "moby.home:9100", "rule": "Root filesystem nearly full"})
+        self.assertEqual(alert["fingerprint"], weekly.fingerprint(i["key"]))
+
+    def test_an_issue_with_no_rule_carries_only_its_key(self):
+        weekly.follow_up(self.items("a"), now=1000)
+        self.assertEqual(self.posted[0][1]["labels"], {"alertname": "Weekly report", "key": "s0: a", "severity": "warning"})
 
     def test_one_sent_recently_is_not_sent_again(self):
         weekly.follow_up(self.items("a"), now=1000)
@@ -159,13 +169,98 @@ class FollowUp(unittest.TestCase):
     def test_a_shared_status_is_written_once(self):
         items = weekly.follow_up(self.items("a", "b", section="hosts") + [], now=1000)
         self.assertEqual(weekly.issue_lines(items),
-                         ["  ✗ a", "  ✗ b", "      → with the service desk (with 1 more from hosts)"])
+                         ["  ✗ a", "  ✗ b", "      → with the service desk"])
 
     def test_a_dry_run_sends_nothing_and_remembers_nothing(self):
         (i,) = weekly.follow_up(self.items("a"), now=1000, send=False)
         self.assertEqual(i["status"], "open – would go to the service desk")
         self.assertEqual(self.posted, [])
         self.assertFalse(os.path.exists(weekly.CONF["STATE"]))
+
+
+class Answers:
+    """A Prometheus that answers by what the query contains, first match first."""
+    def __init__(self, *pairs):
+        self.pairs, self.asked = pairs, []
+
+    def q(self, expr, now=False, at=None):
+        self.asked.append((expr, now))
+        for part, rows in self.pairs:
+            if part in expr:
+                return rows if isinstance(rows, list) else [({}, rows)]
+        return []
+
+
+class ServiceDesk(unittest.TestCase):
+    def setUp(self):
+        self.summary, self.issues = list(weekly.summary), list(weekly.issues)
+        self.addCleanup(lambda: (weekly.summary.__setitem__(slice(None), self.summary), weekly.issues.__setitem__(slice(None), self.issues)))
+
+    def test_the_week_in_figures(self):
+        prom = Answers(('solved_total{line!="3"}', 6.0), ("tickets_solved_total", 8.0), ("tickets_opened_total", 10.0), ("tickets_withdrawn_total", 1.0),
+                       ("solve_seconds", [({"line": "0"}, 120.0), ({"line": "3"}, 90000.0)]),
+                       ("change_merge_awaiting_approval", 1.0), ("approvals_waiting", 1.0),
+                       ("oldest_awaiting", 7200.0), ("approvals_oldest", 300.0),
+                       ("changes_opened_total", 12.2), ("merged_total", 9.0), ("closed_total", 9.0), ("promoted_total", 1.0),
+                       ("ai_cost_usd_total", 1.5))
+        text = "\n".join(weekly.desk_section(prom, 7 * 86400))
+        for part in ("Tickets opened", "10", "without the owner", "6 (75%)", "mean time to solve, line 0", "2.0 min",
+                     "mean time to solve, line 3", "1.0 days", "2, the oldest for 2.0 h",
+                     "12 opened, 9 merged on approval, 9 closed on evidence, 1 carried over from the agent's fork",
+                     "$1.50, $0.15 a ticket", "Requests the owner withdrew"):
+            self.assertIn(part, text)
+        self.assertNotIn("refused", text)                    # nothing was, so it is not listed
+        self.assertTrue(any(line.startswith("Service desk: ") and "without the owner: 6 (75%)" in line for line in weekly.summary))
+        self.assertEqual(len(weekly.issues), len(self.issues))   # the desk's faults have alert rules of their own
+        self.assertTrue(all("[604800s]" in expr for expr, now in prom.asked if not now))
+
+    def test_the_measures_stand_beside_their_targets(self):
+        prom = Answers(("kpi_target", [({"kpi": "cost_per_ticket_usd"}, 0.5), ({"kpi": "first_time_approval"}, 0.8)]),
+                       ("solved_cost_usd_total", [({"origin": "alert"}, 0.02), ({"origin": "person"}, 0.91)]),
+                       ("ai_cost_month_usd", 7.25), ("promoted_total", 3.0), ("turned_down_total", 1.0),
+                       ("approval_seconds_total", 5400.0), ("approvals_total", 3.0),
+                       ("confidence_sum", [({"line": "1"}, 82.4), ({"line": "plan"}, 91.0)]))
+        text = "\n".join(weekly.desk_section(prom, 7 * 86400))
+        for part in ("for a solved ticket from an alert", "$0.02, target $0.50", "for a solved ticket from a person", "$0.91, target $0.50",
+                     "this month so far", "$7.25", "The agent's changes approved as written", "3 of 4, target 80%",
+                     "Time you took to approve", "30.0 min", "How sure the models said they were", "line 1 82%, line plan 91%"):
+            self.assertIn(part, text)
+        self.assertNotIn("$7.25, target", text)               # no target was set for the month, so none is shown
+
+    def test_how_often_each_line_was_right(self):
+        prom = Answers(("kpi_target", [({"kpi": "match_rate"}, 0.7)]),
+                       ('result="match"', [({"line": "1"}, 8.0), ({"line": "plan"}, 1.0)]),
+                       ('result=~"match|partial|miss"', [({"line": "1"}, 10.0), ({"line": "2"}, 3.0), ({"line": "plan"}, 2.0)]),
+                       ('result="no-reference"', 4.0))
+        text = "\n".join(weekly.desk_section(prom, 7 * 86400))
+        self.assertIn("line 1 80% of 10, line 2 0% of 3, line plan 50% of 2, target 70%", text)
+        self.assertIn("with nothing to compare against", text)
+
+    def test_the_agents_advice_on_the_owners_pull_requests(self):
+        prom = Answers(("advice_total", [({"verdict": "sound"}, 4.0), ({"verdict": "concerns"}, 1.0), ({"verdict": "none"}, 1.0), ({"verdict": "cannot"}, 0.0)]),
+                       ("advice_scored_total", [({"result": "match"}, 3.0), ({"result": "miss"}, 1.0), ({"result": "no-reference"}, 1.0)]),
+                       ("advice_cost_usd_total", 0.84), ("ai_cost_month_usd", 7.25), ("advice_cost_month_usd", 0.84))
+        text = "\n".join(weekly.desk_section(prom, 7 * 86400))
+        self.assertIn("The agent's advice on your pull requests", text)
+        self.assertIn("4 sound, 1 with concerns, 1 that did not come; right 3 of 4 compared; $0.84", text)
+        self.assertIn("$8.09", text)                          # the month is the desk's and the advice together
+        self.assertNotIn("advice", "\n".join(weekly.desk_section(Answers(), 7 * 86400)))   # none given, none listed
+
+    def test_the_notes_added_to_the_agents_view_are_listed_by_page_with_where_to_read_them(self):
+        prom = Answers(("view_entries_total", [({"page": "applications/prometheus.md"}, 2.0), ({"page": "general.md"}, 1.0), ({"page": "applications/dns.md"}, 0.0)]),
+                       ("view_waiting", 3.0))
+        text = "\n".join(weekly.desk_section(prom, 7 * 86400))
+        self.assertIn("2 on applications/prometheus.md, 1 on general.md – https://git.sogode.com/peet/homelab-agent", text)
+        self.assertNotIn("dns.md", text)
+        self.assertIn("Notes not yet written to the agent's view", text)
+        self.assertNotIn("agent's view", "\n".join(weekly.desk_section(Answers(), 7 * 86400)))   # none added, none listed
+
+    def test_a_week_with_nothing_divides_by_nothing(self):
+        text = "\n".join(weekly.desk_section(Answers(), 7 * 86400))
+        self.assertIn("–", text)
+        self.assertIn("none", text)
+        self.assertIn("$0.00", text)
+        self.assertNotIn("a ticket", text)
 
 
 class LokiPaging(unittest.TestCase):

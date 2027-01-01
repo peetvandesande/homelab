@@ -30,6 +30,29 @@ Success means all four of these:
 | Desired state | Changes only through Git and CI; runbooks do operational acts live and log each one |
 | Runbooks go live together | On 16 December 2026 the owner decided every listed runbook acts from day one, overriding shadow-first and one at a time. Safeguards instead: exact allowlists, a forced command and exact sudoers on each host, at most three runs per runbook, host and unit in 24 hours, the action log first, and `mode = "shadow"` to switch one off – `runbooks/CLAUDE.md` |
 | Merging | The agent merges its own changes when checks pass |
+| Every pull request has a change | `change-merge` on lexie opens one in GLPI for any pull request that names none. A change that is not material is a standard change, marked `Change type: standard` in the pull request: no approval, merged by whoever opened it once its checks pass. Any other waits for the owner's approval there (decided 24 December 2026) – `servicedesk/CLAUDE.md`, "Every pull request has a change" |
+| A change's plans are in GLPI's own fields | Impacts, Deployment plan, Backup plan and Checklist, with the reason left in the description, whoever opens the change. Only GLPI's classic API can write them, so it is on again, for lexie alone and for that one write (decided 24 December 2026) – `servicedesk/CLAUDE.md`, "The plans of a change"; `glpi/CLAUDE.md`, invariant 3 |
+| A request can be planned by an agent | A ticket assigned to `homelab-agent` in GLPI gets an implementation plan, written read-only by the responder at $0.50 a run and filed as a change linked to the ticket. It asks on the ticket when it cannot plan, and carries nothing out (decided 25 December 2026) – `servicedesk/CLAUDE.md`, "Planning a request" |
+| A request is carried out by the agent | Where the desk is set to it, a ticket line 1 reads as a request goes to the agent, which writes the change in a scratch copy of the repository; the responder takes the patch and a pull request follows from responder-bot's fork, naming the ticket. Nothing is merged or applied without the owner's approval. It ships in shadow, where the change is only shown on the ticket (decided 25 December 2026) – `servicedesk/CLAUDE.md`, "Carrying a request out" |
+| The agent looks before it asks | The agent cannot read GLPI or Forgejo, so the desk sends it what GLPI holds for the tickets, changes and pull requests the owner names on a ticket, a number as a ticket and as a change; only the owner's own words are followed. It searches the repository and reads main's history through `lab`, since Claude Code no longer has a search tool (27 December 2026, after ticket 32 was answered with questions the records could answer) – `servicedesk/CLAUDE.md`, "What a ticket refers to" |
+| A missed backup does not wake anyone | A guest's backup to sally, OVH's of ruby and jennie, and the off-site copy each alert as a warning when a night is missed, and become a Medium ticket. A pool at risk on sally is still critical (decided 25 December 2026) – `grafana/CLAUDE.md`, "Alerting" |
+| A merged change is closed on evidence | `change-merge` follows a merge in the action log: applied by the runner with nothing left, the change is closed; left for a person, it is in review until the log shows their playbook run from a checkout that has the merge; failed or never seen, it stays in review and alerts. A pull request names the tickets it settles (`Ticket: 17`), and a ticket someone raised is solved once its changes are closed (decided 25 December 2026) – `servicedesk/CLAUDE.md`, "Closing on evidence" |
+| A change that waits for the owner | Is approved in GLPI: the change lists the pull request, the pull request names the change, and the owner's approval merges it, through `change-merge` on lexie (decided 24 December 2026) – `servicedesk/CLAUDE.md`, "Merging on approval" |
+| A pull request written by AI is approved, then checked | One from responder-bot's fork has never been run by CI. The owner approves its diff on its change in GLPI; only then does `change-merge` push that commit to origin, where talos checks it, and merge it once it passes (decided 25 December 2026) – `servicedesk/CLAUDE.md`, "Carried over on approval" |
+| A pull request written by AI is checked before the owner is asked | Its commit runs the checks on talos in a sandbox with no network and no credentials, started by `change-merge` from a workflow that is main's own. The owner is asked once the checks have passed, and a failure goes back to the agent without anyone being asked; it was live from the start, with no shadow period. The checks with talos's reach still wait for the approval (decided 27 December 2026) – `servicedesk/CLAUDE.md`, "Checked before you are asked", and `talos/CLAUDE.md` invariant 5 |
+| Standard changes come from a catalogue | `servicedesk/standard-changes.toml`, read from main by `change-merge`. It lists what is never a standard change, whoever says so, and the kinds of change the agent may carry through with nobody asked: worked out from the diff, for a ticket the owner raised, once its checks have passed in the sandbox. Changing the catalogue is never a standard change. One kind to begin with, a dashboard, and no shadow period (decided 27 December 2026) – `servicedesk/CLAUDE.md`, "Standard changes, by the catalogue" |
+| A refusal is the agent's to answer | The owner refuses the approval of a change the agent wrote and says why: `change-merge` closes the pull request and ends the change, and the desk gives the ticket back to the agent with those words. The agent amends the change it wrote, which becomes a new pull request and a new change. Three runs for a ticket; no reason, no run (decided 25 December 2026). A refusal that takes the request back ends it instead: line 1's model sorts the owner's words, the ticket is solved as withdrawn, nothing more is run and no line is scored for it (27 December 2026, after ticket 44) – `servicedesk/CLAUDE.md`, "Refused with a reason" |
+| An alert that keeps coming back is a problem | Three tickets solved for one alert on one target in thirty days: the service desk opens a problem in GLPI, ties the tickets to it and opens a ticket asking the agent for a lasting fix; the problem is solved once that ticket is and thirty days pass without the alert being solved again. In shadow, where it starts, it only writes to its journal what it would open (decided 25 December 2026). A gap is a problem too: three tickets on one application whose lines fell short for want of the same kind of thing, as the feedback loop scored them, open one that lists them and asks nothing of the agent, since what to do about a gap is the owner's to decide (decided 27 December 2026) – `servicedesk/CLAUDE.md`, "Problems" |
+| A ticket can wait on a third party | Line 2 may find that only someone outside the lab can clear an alert. The ticket is then the owner's and pending in GLPI, with one push, and its resolve solves it; "still firing" is said once a day on a ticket the owner has, not at every repeat (decided 25 December 2026) – `servicedesk/CLAUDE.md`, "Waiting on a third party" |
+| A container is rebooted on the owner's approval | `reboot-guest` is an engine rule that waits for an approval, as `restart-core-unit` does: line 2 proposes it, the change asks the owner, and the engine reboots the guest once and proves it came back, with its alerts paused meanwhile. The eleven containers the runner reaches; never lexie, the VMs, the CA, the hypervisor or the hosts outside (decided 25 December 2026) – `runbooks/CLAUDE.md`, "Rules that wait for an approval" |
+| A runbook that acts is a standard change | The owner approved the engine's list beforehand, so the service desk records each run that acted as a change in GLPI once it has run: tied to its ticket, closed if it worked, in review with the owner if it failed (decided 25 December 2026) – `servicedesk/CLAUDE.md`, "Runbooks under changes" |
+| A runbook that should not run unasked waits for an approval | A rule in `approval` mode is matched by no alert. It runs only under a change in GLPI that begins with exactly that run and that the owner approved within a day, once; the engine reads that in GLPI itself and takes nobody's word for it (decided 25 December 2026). First rule: `restart-core-unit` – `runbooks/CLAUDE.md`, "Rules that wait for an approval" |
+| Data sent to a model | One supplier, under its commercial terms. What each caller sends, what does not leave and the choices made on purpose are written down as the lab's data contract, and a new caller adds its row in the same change (decided 27 December 2026) – "Data and the model" below |
+| The desk's measures are agreed beforehand | Seven measures, cost among them, are named in the `servicedesk` role with a target each. A target still to be found is written down as such and published as none. What the models cost is kept by ticket, and every measure says whether a person or an alert raised the ticket (decided 27 December 2026) – `servicedesk/CLAUDE.md`, "What it is held to" |
+| What a line recommended is compared with how the ticket ended | Once a ticket has stayed solved, the service desk scores what each line said on it: from the records where they say, and against the owner's own words where they do not. Nothing to compare with is a result too. It is the measure the lines are held to, and it changes nothing but the desk's own records (decided 27 December 2026) – `servicedesk/CLAUDE.md`, "The feedback loop" |
+| How a ticket is worked is written once | One page, `responder/root/etc/responder/working.md`, which the program puts into the instructions of line 2, the planning agent and the agent that carries requests out, and which a person follows too. A prompt says only who the agent is, what is its in particular and the form of its answer. A miss is traced to what the line lacked first, and a prompt changes only when the gap was the agent's own (decided 27 December 2026) – `responder/CLAUDE.md`, "How a ticket is worked: one page" |
+| The agent keeps what it learns | What the owner's words showed a line lacked on a ticket becomes a dated note on the page of that ticket's application, in `peet/homelab-agent`: a private repository on Forgejo, mirrored nowhere. The service desk writes the notes, the owner edits the pages as they like, and the page goes with each later task on that application, as data. The responder holds no key to it. Live from the start, with no shadow period, by the owner's standing choice (decided 27 December 2026) – `servicedesk/CLAUDE.md`, "The agent's own view" |
+| The agent advises where changes are approved | A pull request the agent did not write is read by it, read-only, before the owner is asked, and what it says goes on the change as "Advice from the agent – not an approval". The request for approval is held for it, half an hour at the longest (since 29 December 2026), so it is the last thing on the change. Nothing is asked, merged or refused on what it says, and it is compared afterwards with how the diff ended. Live from the start, with no shadow period, by the owner's standing choice (decided 27 December 2026) – `servicedesk/CLAUDE.md`, "Advice from the agent" |
 | Git home | Forgejo primary, mirrored to GitHub, with a separate deploy runner acting only on `main` |
 | Restarts | Staggered service restarts by runbook, DNS hosts one at a time |
 | Reboots | lenora, ruby and jennie may reboot unattended only for security updates, after a successful backup, before 06:00, with the reason recorded and service restoration verified afterwards (decided 10 November 2026) |
@@ -63,6 +86,27 @@ that is up to date with `main`. No approval is required, so automation can merge
 own work. A change that exposes a service or touches an outward-facing path still
 waits for a person, even when the checks pass.
 
+That person need not open Forgejo. A change in GLPI that lists the pull request, on a pull
+request that names the change, is merged by `change-merge` on lexie as soon as the owner
+approves the change there and the checks have passed – `servicedesk/CLAUDE.md`, "Merging on
+approval". The owner's approval in GLPI is the person; the protection of `main` is unchanged.
+A pull request from the responder's fork, which no check has run on, is pushed to origin by
+`change-merge` on that same approval and merged once its checks pass ("Carried over on approval"
+there).
+
+Every pull request has a change in GLPI: `change-merge` opens one within a minute and writes its
+address into the pull request's description. A change that need not wait for a person is a standard
+change, and says so with a line of its own in that description, `Change type: standard`; nobody is
+asked. That line holds only for a diff that touches nothing in the `never` list of the catalogue,
+`servicedesk/standard-changes.toml` on main; one that does is a normal change whatever it says. The
+agent's pull requests cannot say it at all: `change-merge` works out from the diff whether one is of a
+kind the catalogue lets the agent carry ("Standard changes, by the catalogue" there).
+Without that line the owner is asked for approval on the change, and the approval merges it.
+Either kind is closed by `change-merge` once the action log shows the merge applied, and waits in
+review while a person still has a playbook to run for it – `servicedesk/CLAUDE.md`, "Closing on
+evidence". A line `Ticket: <number>` in the description ties the change to the ticket it settles, and
+the headings `## Impact`, `## Rollout`, `## Backout` and `## Checklist` there fill the change's plans.
+
 ## Landing a change
 
 Every change, to a guest or anything else, follows these steps. Push to Forgejo
@@ -91,11 +135,14 @@ Then, in the Forgejo web UI at `https://git.sogode.com/peet/homelab`:
 1. Open **Pull requests**, then **New pull request**, with `main` as the base and your
    branch as the compare. Forgejo also offers a link right after the push.
 2. Give it a title and a short description: what changed and what the runner will do
-   on merge.
+   on merge. Unless the change exposes a service or touches an outward-facing path, add
+   the line `Change type: standard`. If it settles a ticket, add `Ticket: <number>` on a
+   line of its own.
 3. Wait for `checks / checks (push)` to pass. If the branch is behind `main`, use
    **Update branch** and wait for the checks again.
 4. Merge with **Rebase and merge**, and tick **Delete branch after merge**. If the
-   change exposes a service or touches an outward-facing path, wait for the owner.
+   change exposes a service or touches an outward-facing path, wait for the owner, who
+   is asked for approval on its change in GLPI.
 
 Or do the same from the terminal, through Forgejo's API. Create an access token in
 Forgejo (Settings, Applications) with the `write:repository` scope, and put it in
@@ -157,7 +204,12 @@ by `ansible-playbook deploy-access.yml`. See what a merge would do without apply
 
 It can only reach the services whose roles are safe to run unattended. `pistis`,
 `lenora`, `talos`, `lexie`, `ruby` and `jennie` are out of its reach, and a change to
-any of them is printed for a person.
+any of them is printed for a person, with the playbook and the hosts to run it for. The
+same list goes into the action log as the merge's own entry, `apply:merge`, and each
+person-run playbook records its run there too: that is what closes the merge's change in
+GLPI (`servicedesk/CLAUDE.md`, "Closing on evidence"). A new directory or role the runner
+does not reach needs a row in `apply.sh`'s `person_rows`, or its changes wait for a
+person to close them.
 
 A change to `FLEET` runs `enrol.yml`, which re-issues any reachable host whose
 certificate names differ, through talos's restricted key on pistis. pistis allows
@@ -179,6 +231,60 @@ an action that died halfway. If the entry cannot be written, the action does not
 
 The `homelab-actions` dashboard shows it, Loki keeps it for a year, and
 `infra/scripts/verify-action-log.sh`, run on `talos`, proves the path end to end.
+
+## Data and the model
+
+The lab sends data to one supplier of language models, Anthropic, over its API. This is the
+lab's data contract: where the six questions about data that leaves stand, what each caller
+sends, and the choices made on purpose. The supplier's terms are as read on 27 December 2026.
+A line marked **TBC** is for the owner to settle, and stays marked until it is.
+
+| Question | Where it stands |
+|---|---|
+| Who owns the data and what is derived from it | The customer keeps its rights to what it sends and owns what comes back, and the supplier may not train models on either (Commercial Terms, section B). What the lab learns stays in the lab's own records: GLPI, this repository and the reports on lexie. |
+| Where it lives and how it is used | In the lab: GLPI, Loki, Prometheus and this repository. At the supplier: what is sent and what comes back is deleted within 30 days by default, and what its usage policy flags is kept for up to two years. The pages read name no region where it is processed, so the terms do not fix one. For this lab it does not matter where that is: the owner's choice, 27 December 2026. |
+| The parties, and who is not one | The owner, as the customer of the Console workspaces whose keys the lab uses. Anthropic, PBC, which is who the owner's account is with (the terms name Anthropic Ireland, Limited for a customer in the EEA, Switzerland or the UK, and Anthropic, PBC otherwise). Its sub-processors, listed at `anthropic.com/subprocessors`. Not a party: whoever mails the helpdesk, and whoever a log line names. |
+| The terms it rests on | Anthropic's Commercial Terms of Service (effective 17 June 2025) and its Data Processing Addendum (effective 24 February 2025), which makes the customer the controller and Anthropic the processor. They came with the Console account; the lab has negotiated none of its own. |
+| Which takes precedence | The addendum over the Commercial Terms where they conflict, and the standard contractual clauses over both. Nothing of the lab's overrides them: this section records what the lab does within them. |
+| What happens at the end | Either side may end it. Within 30 days the supplier returns customer data on request and deletes its copies, apart from what the law makes it keep. Nothing the lab needs is held only there, so closing a workspace loses no record. |
+
+### What each caller sends
+
+| Caller | Model | What goes to the supplier |
+|---|---|---|
+| The service desk's line 1 (`servicedesk/`) | `claude-haiku-5-5`, the Messages API directly, no tools | The alert or the ticket's text, the runbooks allowed on that host, up to five past solutions of the same title and the last 30 journal lines from Loki |
+| The responder: line 2, the planning agent and the implementing agent (`responder/`) | `claude-sonnet-5-5` through `claude -p --bare` | The ticket's text and line 1's notes, what the owner wrote on it, what GLPI holds for the numbers the owner names, the agent's own notes on the ticket's application (the pages of `peet/homelab-agent`: what earlier tickets taught, and what the owner wrote there), and whatever the run reads through `lab`: command output from fleet hosts, Prometheus and Loki queries, DNS answers, and this repository with its history |
+| The responder's advice on a pull request (`responder/`, asked by `change-merge`) | `claude-sonnet-5-5` through `claude -p --bare` | The title, description and diff of a pull request that waits for the owner's approval, before it is merged and so before it is published, and whatever the run reads through `lab` as above |
+| The service desk's feedback loop (`servicedesk/`) | `claude-haiku-5-5`, the Messages API directly, no tools | The ticket's title and text, what line 2 or the agent recommended, and what the owner wrote about how it ended |
+| The weekly report (`estate-report/`) | `claude-haiku-5-5` through `claude -p --bare` | A summary of the week's figures and the issues the checks flagged |
+| Claude Code, in a session with the owner | The owner's Max plan | Whatever the session reads: this repository, hosts, GLPI. Max is a consumer plan, so the account's own setting decides: kept 30 days with training off, five years with it on. That setting is off and always was (the owner, 28 December 2026), so these sessions are not trained on and are kept 30 days. The lab's own callers above use API keys under the commercial terms instead: nothing is trained on and it is kept 30 days. |
+
+Each of the lab's own callers has a key of a Console workspace with a spend cap, so a stolen key
+spends that and no more.
+
+### What does not leave
+
+- **Secrets.** This repository holds none, and the checks scan its whole history. The responder's key and
+  every `RESPONDER_*` variable are dropped before `lab` starts a child, and `lab ssh` refuses lexie,
+  where the key is.
+- **What the `responder` account cannot read.** On a fleet host a run is that unprivileged account,
+  so it sends what that account may read there and nothing else. That is a limit, not a filter:
+  nothing removes a name or an address from what it does read.
+
+### Choices made on purpose
+
+1. **Mail from outside senders reaches the model.** A ticket from the helpdesk mailbox is read by
+   line 1 like any other, fenced as data, so the sender's address and words go to the supplier. The
+   same holds for a log line that names a correspondent, such as ruby's mail log in Loki, when a run
+   queries it. Accepted while the helpdesk has few outside senders (27 December 2026); it is to be
+   looked at again before customers are pointed at it.
+2. **The supplier's API directly, and not a model rented inside a cloud the lab already uses.** What ties
+   the lab to this supplier is the two programs that call it: the Messages API
+   in `service-desk` and the `claude` command line in the responder and the weekly report. The
+   prompts, the records and everything learned are plain text in the lab's own systems, so another
+   supplier means changing those callers and nothing else (27 December 2026).
+
+A new caller, a new supplier or a new kind of data gets its row here in the change that adds it.
 
 ## Kept out of the automation
 
@@ -210,7 +316,40 @@ after the table was numbered.
   has the order and the person-run steps between them.
 - **GLPI agent**, outside the task list: on every `FLEET` host by `fleet.yml`
   (7 December 2026). pistis, lenora, talos and lexie need a person's
-  `fleet.yml --limit`, and ruby and jennie `outside.yml` – `glpi-agent/CLAUDE.md`.
+  `fleet.yml --limit`, ruby and jennie `outside.yml`, and sally `sally.yml`
+  – `glpi-agent/CLAUDE.md`.
+- **Planning agent**, outside the task list: a ticket assigned to `homelab-agent`
+  gets a plan as a GLPI change (25 December 2026). The `glpi` role makes the
+  account on merge; the desk and the responder need a person's `ci.yml --limit lexie`
+  – `servicedesk/CLAUDE.md`, "Planning a request".
+- **The agent carries requests out**, outside the task list: live since 26 December 2026,
+  after a shadow run that wrote a file. A request becomes a pull request from
+  responder-bot's fork, and the owner's approval of its change has it checked on talos and
+  merged. `servicedesk_implement_mode: shadow` and a person's `ci.yml --limit lexie` take
+  it back – `servicedesk/CLAUDE.md`, "Carrying a request out".
+- **Problems on recurrence**, outside the task list: in shadow since its merge
+  (26 December 2026), and on a gap the lines keep falling into since 28 December 2026,
+  under the same switch. Going live is one line, `servicedesk_problems_mode: live`, and a
+  person's `ci.yml --limit lexie`, after the calls have been tried against the real GLPI –
+  `servicedesk/CLAUDE.md`, "Problems".
+- **A runbook can be asked for by a ticket** (29 December 2026): line 2 may propose any rule the
+  engine runs, the desk asks the owner under a change and has it run on their approval. A ticket
+  from the weekly report gets the runbook line 2 names, as an alert's does, and line 2 is given
+  what the owner wrote on a ticket. All three came from reading the first judged scores, on
+  ticket 51 – `servicedesk/CLAUDE.md`, "Asking for a runbook yourself".
+- **The agent's own view**, outside the task list (29 December 2026): the notes of
+  `peet/homelab-agent`, written by the service desk from what the feedback loop finds a line
+  lacked, edited by the owner, and sent with each task on that application. It needs
+  `ci.yml --limit lexie`, and then the deploy key that run prints added to the repository once,
+  with write access. Not yet seen live. `servicedesk_view_repo` empty and that playbook take
+  it back – `servicedesk/CLAUDE.md`, "The agent's own view".
+- **The agent's advice on pull requests**, outside the task list: live from its merge, with
+  no shadow period. A normal change gets the agent's reading of its diff as a followup, and
+  nothing is asked, merged or refused on it. First seen on #178, on 28 December 2026, where
+  the owner was asked a minute before the advice came; since 29 December 2026 the owner is
+  asked after it, and in a later second, since GLPI showed #181's request above advice written
+  in the same one. Not yet seen: `concerns`. `servicedesk_change_merge_advice` empty and
+  that playbook take it back – `servicedesk/CLAUDE.md`, "Advice from the agent".
 - **shortproxy**, outside the task list: a stack on moby that takes Shorts out
   of YouTube (1 January 2027). Two PRs with a person's signing between them –
   the stack, left stopped; `ca/scripts/make-proxy-ca.sh shortproxy`; then the
@@ -265,7 +404,7 @@ after the table was numbered.
 | 15 | Runbook engine in shadow mode | Done: shadowed until 16 December 2026, then taken live with task 16 |
 | 16 | Runbooks go live | Live since 17 December 2026, all at once by the owner's decision (not one at a time): live rules, `/run` and `/runbooks` for the service desk, the `runbook_target` role on each host a rule names. `runbooks/CLAUDE.md` |
 | 17 | The responder gains authority to act | Live since 17 December 2026 as a service desk (`servicedesk/CLAUDE.md`): every alert becomes a GLPI ticket and goes line 1 (exact runbook rule, or a small model choosing among the engine's runbooks for that host), line 2 (the responder, which may name a runbook) and line 3 (the owner, pushed to the phone). Grafana sends it every alert. lexie's half is person-run, `ci.yml --limit lexie` |
-| 18 | Weekly email | Done 11 Nov 2026: on lexie, interpreted by Claude; "needs attention" goes to the service desk as tickets (at most three a week) – `estate-report/CLAUDE.md`. A fix the responder proposes becomes a PR from responder-bot's fork, which CI never runs until a person pushes it to origin – `responder/CLAUDE.md` invariant 9. The old ruby report is retired after a week in parallel |
+| 18 | Weekly email | Done 11 Nov 2026: on lexie, interpreted by Claude; "needs attention" goes to the service desk as tickets (one per issue) – `estate-report/CLAUDE.md`. A fix the responder proposes becomes a PR from responder-bot's fork, which CI never runs until a person pushes it to origin – `responder/CLAUDE.md` invariant 9. The old ruby report is retired after a week in parallel |
 | 19 | Off-site copy of critical backups | Done: restic to Hetzner, first run 10 November 2026, `offsite/CLAUDE.md` |
 | 20 | Hands-off soak period: 30 days; each unplanned intervention adds 7; material changes approved by the owner do not count against it | Planned, starts after 16, 17, 18 and 22 |
 | 21 | Human takeover drill | |

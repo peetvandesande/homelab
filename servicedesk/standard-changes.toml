@@ -1,0 +1,63 @@
+# The catalogue of standard changes: what the owner approved beforehand, so that nobody is asked.
+#
+# change-merge reads this file from main, never from the pull request it is asked about, and reads
+# it again on every pass. So a change to this file is what changes the rules, and it is itself
+# never a standard change: it waits for the owner's approval like any other.
+#
+# A path pattern: ** is any depth, * and ? stay inside one directory.
+
+# What is never a standard change, whoever opened the pull request and whatever it says of itself.
+# A pull request that carries "Change type: standard" and touches one of these is treated as a
+# normal change: the change says so, and the owner is asked.
+never = [
+  # The rules themselves, and what decides what the runners run and how sessions work.
+  "servicedesk/standard-changes.toml",
+  ".forgejo/**",
+  ".claude/**",
+  "infra/scripts/**",
+  # ruby and jennie, and everything that faces outwards through them.
+  "outside/**",
+  "**/ruby/**",
+  "**/jennie/**",
+  "wireguard/**",
+  "infra/ansible/outside.yml",
+  "infra/ansible/inventory/outside.yml",
+  "infra/ansible/roles/outside_host/**",
+  # The router and what runs on it.
+  "router/**",
+  "wan-watchdog/**",
+  "wifi-watchdog/**",
+  "router-metrics/**",
+  "appletv-uk/**",
+  # What reboots, restarts or acts by itself: patching, the runbook engine, the desk, the responder.
+  "apt/**",
+  "runbooks/**",
+  "servicedesk/root/**",
+  "responder/root/**",
+  "talos/root/**",
+  "infra/ansible/roles/apt_security/**",
+  "infra/ansible/roles/runbook/**",
+  "infra/ansible/roles/runbook_target/**",
+  "infra/ansible/roles/servicedesk/**",
+  "infra/ansible/roles/responder/**",
+  "infra/ansible/roles/responder_target/**",
+  "infra/ansible/roles/talos/**",
+]
+
+# The kinds of change the agent may carry through with nobody asked. All of these must hold:
+#   - every file it changes is one of the kind's paths, changed and not added, removed or renamed;
+#   - it is within the kind's limits, and touches nothing in "never";
+#   - its checks passed in the sandbox;
+#   - its pull request names one ticket, and the owner raised that ticket.
+# A kind is the agent's only with agent = true, and only if every path is a data file (.json):
+# something the checks read and never run. Anything else is ignored for the agent.
+
+[[kind]]
+name = "dashboard"
+says = "A Grafana dashboard's text, its panels or their layout."
+paths = ["grafana/root/var/lib/grafana/dashboards/*.json"]
+max_files = 1
+# Ten lines until 28 December 2026. The two requests there had been by then changed 28 and 56, so the
+# kind had never applied: moving a row is two lines for each panel it moves.
+max_lines = 100
+agent = true

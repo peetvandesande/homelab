@@ -13,10 +13,19 @@ destination and the options are fixed, and only the query text varies.
   lab prom <promql> [--range 6h]   query Prometheus (instant, or over a range)
   lab loki <logql> [--since 1h] [--limit 200]
   lab dig <name> [type]
+  lab grep <pattern> [path]        search the repository's files (extended regex, case ignored)
+  lab find <pattern> [path]        the files whose name or path matches a shell pattern
+  lab ls [path]                    what a directory of the repository holds
+  lab git log [path] [--grep text] [--limit 20]
+  lab git show <commit> [path]     a commit of main: its message and its diff
+
+The repository is main as published, or the working copy of a request when lab is
+started in one; history is always main's. A path is one inside the repository.
 
 The environment is scrubbed of the API key and the responder's own settings
 before anything is started, so no child can hand them on.
 """
+import fnmatch
 import ipaddress
 import json
 import os
@@ -39,6 +48,12 @@ MAX_WINDOW = 14 * 86400
 RECORD_TYPES = {"A", "AAAA", "CNAME", "MX", "NS", "PTR", "SOA", "SRV", "TXT", "CAA", "DS", "DNSKEY"}
 MAX_OUTPUT = 12000
 TIMEOUT = 60
+REPO = "/var/lib/responder/repo"           # main as published; its .git holds the only history
+SCRATCH = "/var/lib/responder/implement"   # the working copy of a request is a directory in here
+COMMIT = re.compile(r"[0-9a-f]{7,40}")
+MAX_LINES = 200    # of a search or a listing
+MAX_LINE = 300     # characters of one matching line: a dashboard's JSON can be one line
+USAGE = "usage: lab ssh|prom|loki|dig|grep|find|ls|git ..."
 
 
 class Refused(Exception):
@@ -198,10 +213,141 @@ def loki(args):
     return cap("\n".join(out) or "no lines")
 
 
-def run(argv, timeout=TIMEOUT):
+def repo_root(cwd=None):
+    """The repository a search reads: the working copy of a request when lab is started
+    inside one, and main as published otherwise. Nothing else, wherever it is started."""
+    here, base = os.path.realpath(cwd or os.getcwd()), os.path.realpath(SCRATCH)
+    if here.startswith(base + os.sep):
+        return os.path.join(base, here[len(base) + 1:].split(os.sep)[0])
+    return os.path.realpath(REPO)
+
+
+def repo_path(root, given):
+    """A path of the repository as it is written from its root. One that leaves the
+    repository, by `..`, an absolute path or a link, is refused, and so is git's own directory."""
+    if not given or given.startswith("-") or "\0" in given:
+        raise Refused("a path is a file or directory of the repository, such as grafana/CLAUDE.md, and never an option")
+    root = os.path.realpath(root)
+    full = os.path.realpath(os.path.join(root, given))
+    if full != root and not full.startswith(root + os.sep):
+        raise Refused("the path must be inside the repository")
+    rel = os.path.relpath(full, root)
+    if rel.split(os.sep)[0] == ".git":
+        raise Refused("git's own directory is not searched; use `lab git log` and `lab git show`")
+    return rel
+
+
+def shown(lines, what):
+    out = [line[:MAX_LINE] for line in lines[:MAX_LINES]]
+    if len(lines) > MAX_LINES:
+        out.append(f"[{len(lines) - MAX_LINES} more {what} not shown; narrow the pattern or the path]")
+    return cap("\n".join(out))
+
+
+def grep(args, root=None):
+    if not 1 <= len(args) <= 2 or not args[0]:
+        raise Refused("usage: lab grep <pattern> [path] – an extended regular expression, case ignored, "
+                      "in every file under the path (the whole repository without one)")
+    root = os.path.realpath(root or repo_root())
+    rel = repo_path(root, args[1] if len(args) == 2 else ".")
+    # -e and -- fix what is the pattern and what is the path; -r does not follow links.
+    argv = ["grep", "-rnHIi", "-E", "--exclude-dir=.git", "-e", args[0], "--", rel]
     try:
-        r = subprocess.run(argv, capture_output=True, text=True, timeout=timeout,
-                           stdin=subprocess.DEVNULL, env=clean_env())
+        r = subprocess.run(argv, capture_output=True, text=True, errors="replace", timeout=TIMEOUT,
+                           stdin=subprocess.DEVNULL, env=clean_env(), cwd=root)
+    except subprocess.TimeoutExpired:
+        raise Refused(f"timed out after {TIMEOUT}s")
+    if r.returncode > 1:
+        raise Refused(f"grep: {' '.join(r.stderr.split())[:300]}")
+    return shown(r.stdout.splitlines(), "matching lines") or "no matches"
+
+
+def walk(root, rel):
+    """Every file under a directory of the repository, by its path from the root. Links are
+    listed and not followed."""
+    for where, dirs, files in os.walk(os.path.join(root, rel)):
+        dirs[:] = sorted(d for d in dirs if d != ".git")
+        for name in sorted(files):
+            yield os.path.relpath(os.path.join(where, name), root)
+
+
+def find(args, root=None):
+    if not 1 <= len(args) <= 2 or not args[0] or args[0].startswith("-"):
+        raise Refused("usage: lab find <pattern> [path] – a shell pattern such as '*.toml' or 'grafana/*alert*', "
+                      "matched against each file's name, and against its path when the pattern has a /")
+    root = os.path.realpath(root or repo_root())
+    rel = repo_path(root, args[1] if len(args) == 2 else ".")
+    pattern = args[0]
+    by_path = "/" in pattern
+    found = [p for p in walk(root, rel)
+             if (fnmatch.fnmatch(p, pattern) or fnmatch.fnmatch(p, "*/" + pattern) if by_path
+                 else fnmatch.fnmatch(os.path.basename(p), pattern))]
+    return shown(found, "files") or "no files match"
+
+
+def ls(args, root=None):
+    if len(args) > 1:
+        raise Refused("usage: lab ls [path]")
+    root = os.path.realpath(root or repo_root())
+    rel = repo_path(root, args[0] if args else ".")
+    full = os.path.join(root, rel)
+    if not os.path.isdir(full):
+        return rel if os.path.exists(full) else f"no such file or directory: {rel}"
+    names = sorted(n for n in os.listdir(full) if n != ".git")
+    return shown([n + "/" if os.path.isdir(os.path.join(full, n)) else n for n in names], "entries") or "empty"
+
+
+def history_path(given):
+    """A path as git knows it, from the root of main. It need not exist any more."""
+    for base in (os.path.realpath(REPO), repo_root()):
+        if given.startswith(base + os.sep):
+            given = given[len(base) + 1:]
+    path = os.path.normpath(given)
+    if not given or given.startswith("-") or "\0" in given or path.startswith(("/", "..")) or path.split(os.sep)[0] == ".git":
+        raise Refused("a path is a file or directory of the repository, such as grafana/CLAUDE.md, and never an option")
+    return path
+
+
+def git_argv(args):
+    """Read-only git on main's history. The subcommand and its options are fixed; what varies is
+    a commit that is only hex digits, a path after `--`, and text given as `--grep=<text>`, none
+    of which git can read as an option. No pager, no external diff, no text conversion."""
+    base = ["git", "--no-pager", "--git-dir", os.path.join(REPO, ".git"), "-c", "core.hooksPath=/dev/null",
+            "-c", "core.fsmonitor=false", "-c", "core.attributesFile=/dev/null"]
+    usage = "usage: lab git log [path] [--grep text] [--limit 20] | lab git show <commit> [path]"
+    if not args or args[0] not in ("log", "show"):
+        raise Refused(usage + " – history is read with these two and nothing else")
+    pos, opts = options(args[1:], {"--grep", "--limit"} if args[0] == "log" else set())
+    if args[0] == "log":
+        if len(pos) > 1:
+            raise Refused(usage)
+        try:
+            limit = int(opts.get("--limit", "20"))
+        except ValueError:
+            limit = 0
+        if not 1 <= limit <= 100:
+            raise Refused("--limit must be a number from 1 to 100")
+        argv = base + ["log", f"--max-count={limit}", "--no-decorate", "--date=short", "--format=%h %ad %s"]
+        if "--grep" in opts:
+            argv += ["-i", "--fixed-strings", f"--grep={opts['--grep']}"]
+        return argv + ["--"] + [history_path(p) for p in pos]
+    if not 1 <= len(pos) <= 2 or not COMMIT.fullmatch(pos[0]):
+        raise Refused(usage + " – the commit is its hash, seven hex digits or more, as `lab git log` prints it")
+    return base + ["show", "--no-ext-diff", "--no-textconv", "--stat", "--patch", "--date=short",
+                   "--format=%h %ad %an%n%s%n%n%b", pos[0], "--"] + [history_path(p) for p in pos[1:]]
+
+
+def git_env(env=None):
+    """Nothing in the environment, and no file outside the repository, chooses how git behaves."""
+    env = {k: v for k, v in clean_env(env).items() if not k.startswith("GIT_")}
+    env.update(GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL="/dev/null", GIT_TERMINAL_PROMPT="0")
+    return env
+
+
+def run(argv, timeout=TIMEOUT, env=None):
+    try:
+        r = subprocess.run(argv, capture_output=True, text=True, errors="replace", timeout=timeout,
+                           stdin=subprocess.DEVNULL, env=clean_env() if env is None else env)
     except subprocess.TimeoutExpired:
         raise Refused(f"timed out after {timeout}s")
     out = r.stdout + (f"\n[stderr] {r.stderr.strip()}" if r.stderr.strip() else "")
@@ -214,7 +360,7 @@ def main(argv):
         if k == "ANTHROPIC_API_KEY" or k.startswith("RESPONDER_"):
             del os.environ[k]
     if not argv:
-        raise Refused("usage: lab ssh|prom|loki|dig ...")
+        raise Refused(USAGE)
     cmd, args = argv[0], argv[1:]
     if cmd == "ssh":
         return run(ssh_argv(args))
@@ -224,7 +370,15 @@ def main(argv):
         return prom(args)
     if cmd == "loki":
         return loki(args)
-    raise Refused(f"unknown command {cmd!r}; use ssh, prom, loki or dig")
+    if cmd == "grep":
+        return grep(args)
+    if cmd == "find":
+        return find(args)
+    if cmd == "ls":
+        return ls(args)
+    if cmd == "git":
+        return run(git_argv(args), env=git_env())
+    raise Refused(f"unknown command {cmd!r}; {USAGE}")
 
 
 if __name__ == "__main__":

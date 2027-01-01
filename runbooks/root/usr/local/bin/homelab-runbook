@@ -2,7 +2,7 @@
 """Forced command for the runbook engine's key. Managed from homelab/runbooks.
 
 sshd puts what the engine asked for in SSH_ORIGINAL_COMMAND. It has to match one of
-five forms exactly and be listed in /etc/homelab-runbook/allowed, which the
+seven forms exactly and be listed in /etc/homelab-runbook/allowed, which the
 runbook_target role writes for this host. Nothing is passed to a shell: the command
 is rebuilt from fixed strings and run through sudo, whose rules name the same ones.
 """
@@ -17,7 +17,9 @@ SYSTEMCTL = "/usr/bin/systemctl"
 PROGRAMS = {"restart-services": "/usr/local/sbin/homelab-restart-patched",
             "free-disk": "/usr/local/sbin/homelab-free-disk"}
 UNIT = r"[A-Za-z0-9][A-Za-z0-9_.@-]{0,99}\.service"
-FORM = re.compile(rf"(restart-unit|rerun-job) ({UNIT})|(restart-services|free-disk|noop)", re.ASCII)
+FORM = re.compile(rf"(restart-unit|rerun-job) ({UNIT})|(restart-services|free-disk|noop|reboot|booted)", re.ASCII)
+# In five seconds and not now, so that this command ends and the engine has its answer first.
+REBOOT = ["/usr/bin/systemd-run", "--on-active=5", SYSTEMCTL, "reboot"]
 
 
 def refuse(why):
@@ -31,6 +33,17 @@ def parse(command, allowed):
     if found is None or command not in allowed:
         return None
     return (found[1], found[2]) if found[1] else (found[3], "")
+
+
+def booted():
+    """What tells one start of this machine from the next: the boot id, which a kernel makes anew
+    when a VM starts and LXC when a container does, and beside it when the first process began.
+    Anyone may read both."""
+    with open("/proc/sys/kernel/random/boot_id") as f:
+        boot = f.read().strip()
+    with open("/proc/1/stat") as f:
+        start = f.read().rsplit(")", 1)[1].split()[19]
+    return f"{boot}:{start}"
 
 
 def systemctl(*args):
@@ -50,6 +63,15 @@ def main():
     verb, unit = parsed
     if verb == "noop":
         print("noop")
+        return
+    if verb == "booted":
+        print(booted())
+        return
+    if verb == "reboot":
+        if subprocess.run(SUDO + REBOOT, check=False).returncode:
+            print("the reboot could not be scheduled", file=sys.stderr)
+            sys.exit(1)
+        print("rebooting in 5 seconds")
         return
     if verb in PROGRAMS:
         os.execv(SUDO[0], SUDO + [PROGRAMS[verb]])

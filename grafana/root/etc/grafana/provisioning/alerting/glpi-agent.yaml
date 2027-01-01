@@ -32,10 +32,11 @@ groups:
               from: 600
               to: 0
             datasourceUid: "@@PROM_DS_UID@@"
-            # The age, not the stamp, so the threshold reads as a duration.
+            # The age, not the stamp, so the threshold reads as a duration. sally is off
+            # for most of the day, so its last figure from the past two days counts.
             model:
               editorMode: code
-              expr: 'time() - glpi_agent_last_success_timestamp_seconds{job=~"node|outside-node"}'
+              expr: 'time() - (glpi_agent_last_success_timestamp_seconds{job=~"node|outside-node"} or max_over_time(glpi_agent_last_success_timestamp_seconds{job="sally"}[2d]))'
               instant: true
               intervalMs: 1000
               maxDataPoints: 43200

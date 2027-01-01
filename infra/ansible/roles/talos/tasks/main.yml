@@ -1,7 +1,7 @@
 ---
 - name: Install the packages
   ansible.builtin.apt:
-    name: [git, curl, unzip, openssl, python3-venv, python3-packaging, shellcheck]
+    name: [git, curl, unzip, openssl, python3-venv, python3-packaging, shellcheck, bubblewrap]
     state: present
     install_recommends: false
     update_cache: true
@@ -93,6 +93,25 @@
 - name: Create the key directory
   ansible.builtin.file:
     path: "{{ talos_home }}/.ssh"
+    state: directory
+    owner: forgejo-runner
+    group: forgejo-runner
+    mode: "0700"
+
+# Where a commit nobody has reviewed is checked before its change asks for approval: under
+# bubblewrap, with no network and none of this account's keys. The directory holds a run's clone
+# while it lasts, and a copy of OpenTofu's providers, which cannot be downloaded in there.
+- name: Install the sandbox checks
+  ansible.builtin.copy:
+    src: "{{ talos_repo }}/talos/root/usr/local/bin/homelab-sandbox-checks"
+    dest: /usr/local/bin/homelab-sandbox-checks
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Create the sandbox's directory
+  ansible.builtin.file:
+    path: "{{ talos_home }}/sandbox"
     state: directory
     owner: forgejo-runner
     group: forgejo-runner

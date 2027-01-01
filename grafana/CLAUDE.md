@@ -77,7 +77,7 @@ and keep the `uid` - the uid is the URL (`/d/<uid>`).
    the file being on disk proves nothing, so `verify.sh` lists each uid it
    expects to find.
 
-Five are provisioned:
+Six are provisioned:
 
 | uid | Title | Covers |
 |---|---|---|
@@ -86,6 +86,7 @@ Five are provisioned:
 | `homelab-router` | Router and ONT | ONT optics, PLOAM and line errors; WAN, IPv6 prefix, tunnels; Wi-Fi clients, signal and disconnects; the router itself |
 | `homelab-actions` | Actions | the audit trail of automated actions |
 | `homelab-visits` | Visitors | visitors to the public sites by day, week and month, beside the year before (`web-visits/`) |
+| `homelab-servicedesk` | Service desk | what waits for the owner's approval, the share of tickets solved without them, time to solve by line, what became of the changes, the agent's runs and what the models cost, and the measures the desk is held to beside their targets (`servicedesk/CLAUDE.md`, "Metrics" and "What it is held to") |
 
 `homelab-router` is the first to use `${loki}`: its Wi-Fi disconnect panels
 are LogQL over the router's syslog (`router/README.md`, "Logs"), split by the
@@ -143,6 +144,18 @@ alert tries again.
 unit is not active (NoData alerts too), and `service-desk-ai-failing`, a warning at three
 failed first-line model calls in a row. Neither is sent to the desk.
 
+`change-merge.yaml` has three rules. `change-merge-stuck` is a warning when a change approved in
+GLPI has waited two hours for its pull request to merge, or `change-merge` on lexie has not read
+both GLPI and Forgejo for fifteen minutes (`servicedesk/CLAUDE.md`, "Merging on approval"). The two
+conditions are added, not joined with `or`: both carry the same labels, and `or` keeps the left
+side alone. NoData is OK, because the rule is provisioned before a person has installed the program.
+`change-merge-unrecorded` is a warning when a pull request has been open for fifteen minutes with no
+open change in GLPI that lists it ("Every pull request has a change" there); it is multiplied by
+`change_merge_live`, so shadow mode, which opens no change on purpose, is quiet.
+`change-merge-unapplied` is a warning while a merged change is in review because the action log did
+not show its merge applied: a playbook failed on the runner, the run failed afterwards, or no apply
+was seen in two hours ("Closing on evidence" there). It resolves when a person has closed the change.
+
 `backup.yaml` covers the backups to sally (`sally/CLAUDE.md`): its two staleness
 rules treat NoData as alerting, so it must follow the first backup job.
 `sally-on-too-long` fires when sally has been on for 7 hours on end, two past
@@ -154,7 +167,16 @@ stale backup, overdue lock renewal or restore test, a lock running short,
 storage near the included 1 TB, and a night that changed over a tenth of a
 host's data, which is what mass encryption looks like.
 
-Seventy-two rules in all, and **a new one goes in `verify.sh`'s `RULE_UIDS`** — the
+**A missed backup is a warning, not a critical** – `backup-stale`, `ovh-backup-stale`
+and `offsite-backup-stale` – by the owner's decision of 25 December 2026, after OVH
+skipped two of ruby's nights and the critical was pushed through Do Not Disturb every
+four hours for something nobody could fix before morning. The service desk files each as a Medium
+ticket, which needs the alert's service to be of high criticality
+(`servicedesk/tests/test_alerts.py` checks both), and the phone hears once the
+ticket needs a person. `sally-pool-unhealthy` stays critical: that is the backups
+themselves at risk, not one night missed.
+
+Seventy-four rules in all, and **a new one goes in `verify.sh`'s `RULE_UIDS`** — the
 same requirement as `DASHBOARD_UIDS`, and for the same reason: a rule absent
 from the list is not asserted, so a provisioning error would drop it silently.
 `verify.sh` cross-checks the list against the uids in the provisioned files, so
@@ -321,7 +343,8 @@ The service desk pauses a host's alerts while it patches it: one silence per lab
 is `alertname =~ ".+"` on its own silence, for every guest. The desk makes these with its own service
 account, `service-desk` (Editor), which the `servicedesk` role creates in Grafana's API the first time
 and keeps the token for in `/etc/service-desk`. Nothing here provisions the account. `servicedesk/CLAUDE.md`,
-"Patch windows", has the matching rules.
+"Patch windows", has the matching rules. The desk pauses a guest the same way for a reboot the owner approved
+("A runbook that waits for your approval" there), ten minutes at most.
 
 ## Retiring an alert rule
 

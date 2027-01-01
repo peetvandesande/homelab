@@ -19,7 +19,7 @@ is the mailbox `helpdesk@itsm.sogode.com` on ruby.
 ```
 /opt/glpi/glpi-<version>/        each release, root-owned; current -> the one in use
 /etc/glpi/                       config_db.php, glpicrypt.key, local_define.php
-/etc/glpi-homelab/               generated passwords, OAuth client secrets, service-desk.json, applied-settings hashes
+/etc/glpi-homelab/               generated passwords, OAuth client secrets, the classic API's app token, service-desk.json, applied-settings hashes
 /var/backups/glpi/               the database as it was before the service desk change
 /var/lib/glpi/files/             documents, sessions, cache (GLPI_VAR_DIR)
 /var/lib/glpi/marketplace/       plugins (GLPI_MARKETPLACE_DIR)
@@ -76,18 +76,31 @@ Never as root: files it creates become unwritable to php-fpm.
    the default for `peet` and `homelab-automation`, or a login starts in the
    simple interface and the API lacks its rights.
 
-3. **The high-level API (`/api.php`) answers this host and lexie only.** The
-   classic REST API is off – the owner turned it off in the UI on 20 November
-   2026, and the role now keeps it off (`enable_api` and
-   `enable_api_login_credentials` are 0, `enable_hlapi` 1). Everything the role
+3. **The high-level API (`/api.php`) answers this host and lexie only, and the
+   classic API lexie only.** Everything the role
    does through GLPI goes through `/api.php` as `homelab-automation`, a Super-Admin,
    over `https://127.0.0.1`; the alert programs on lexie use it as `service-desk`
    (below). Two locks, both required: nginx admits `/api.php` from 127.0.0.1, ::1
    and lexie's two addresses only, and each OAuth client lists its own addresses
    (`allowed_ips`, compared as exact strings – no clients with an empty list).
-   `/apirest.php` stays behind nginx for localhost alone. It has to be HTTPS:
+   It has to be HTTPS:
    GLPI's session cookies are secure-only. GLPI's own pages never call `/api.php`;
    only its Swagger page (`/api.php/doc`) does, and so works from those hosts only.
+
+   **The classic REST API is on for one thing**: a change's Impacts, Deployment plan,
+   Backup plan and Checklist, which the high-level API has no property for
+   (`servicedesk/CLAUDE.md`, "The plans of a change"). The owner turned it off in the
+   UI on 20 November 2026 and chose on 24 December 2026 to have it back for this,
+   for lexie alone. It answers under the same path, as `/api.php/v1`, so nginx's rule
+   covers it, and GLPI admits a call by its address and the app token of the client
+   that address belongs to: the role keeps one client, `lexie`, with lexie's two
+   addresses and a token GLPI made (`ensure.php api-client`,
+   `/etc/glpi-homelab/apiclient-lexie.json`), and switches off the client GLPI ships
+   for this host, so the role itself cannot use it. The login is `service-desk`'s name
+   and password (`enable_api_login_credentials`), whose profile limits it as it does
+   in the other API; user tokens are off. Every call is written to
+   `/var/log/glpi/api.log`. `/apirest.php`, the classic API's own path, stays behind
+   nginx for localhost alone, where no client is active.
 
    An API client needs a login, and GLPI can only make one in the UI or in PHP,
    so `/opt/glpi/ensure.php` makes the two, with the password grant and the `api`
@@ -138,22 +151,25 @@ through the high-level API as `service-desk`; the role only makes what it needs.
 All of it is declared in the role's vars and made through the API by
 `tasks/hl-ensure.yml` (look up by name, create what is missing, patch what
 differs), except what the API cannot reach, which `ensure.php` does: the profile's
-rights, the account's profile and groups, and the entity's autoclose.
+rights, the account's profile and groups, the entity's autoclose, and the classic
+API's client.
 
 | | |
 |---|---|
 | Groups | `Line 1 – Triage`, `Line 2 – Investigation` (the `service-desk` account), `Line 3 – Owner` (`peet`) |
-| Profile `Service desk` | Central interface. Tickets: create, update (which is also solve), see all, assign; changes: see all, create, update, so the desk can open and close a patching change; followups and tasks, public and private; computers, network equipment, appliances and software read-only; knowledge base read; put a service level on a ticket; **nothing** in setup or administration. |
+| Profile `Service desk` | Central interface. Tickets: create, update (which is also solve), see all, assign; changes: see all, create, update, so the desk can open and close a patching change, and ask for an approval, as `change-merge` does of the owner on a change it opens, which is also the least right that shows it the approvals (it cannot answer one); problems: see all, create, update, for an alert that keeps coming back (`servicedesk/CLAUDE.md`, "Problems"); followups and tasks, public and private; computers, network equipment, appliances and software read-only; knowledge base read; put a service level on a ticket; **nothing** in setup or administration. |
 | Account `service-desk` | That profile alone and by default – GLPI's rules add Self-Service to every new account, and `ensure.php` takes it off. Password generated once into `/etc/glpi-homelab/service-desk-password`. |
-| Categories | `Alert` with ten children (Availability, Capacity, Certificates, Backups, DNS, Network, Security and patching, Monitoring, Mail, Application). `Standard change` (changes only) with one child, `Security patching`, which the owner has pre-approved, so a change in it needs no approval step. The owner's own categories are not touched. |
+| Account `homelab-agent` | The planning agent: an account to assign a ticket to, and nothing more. Its password is made at creation and kept nowhere, so nothing logs in as it. Its profile, `Planning agent`, has one right, to be assigned a ticket, in the central interface: that is what puts it in GLPI's list of people a ticket can be given to. The desk on lexie sees the assignment and does the work as `service-desk` – `servicedesk/CLAUDE.md`, "Planning a request". |
+| Categories | `Alert` with ten children (Availability, Capacity, Certificates, Backups, DNS, Network, Security and patching, Monitoring, Mail, Application). `Standard change` (changes only) with three children, `Security patching`, `Routine repository change` and `Runbook action`, kinds the owner has pre-approved, so a change in either needs no approval step. The owner's own categories are not touched. |
 | Request type | `Monitoring` |
 | SLM `Lab` | Time to resolve: Critical 4 h, High 24 h, Medium 3 days, Low 14 days. The service desk may put one on a ticket (without that right the API accepts the field and ignores it). |
 | Entity | A solved ticket closes itself after 7 days. |
 
 `/etc/glpi-homelab/service-desk.json` (root, 0600) is what the lexie side reads:
-the URL, the client id and secret, the account's login, and the ids of the
-groups (`line1`..`line3`), the categories (by name, plus `category_alert` and `change_category`), the
-SLAs (by name), the request type and the owner's user. It is rewritten when an id
+the URL, the client id and secret, the account's login, the classic API's address
+and app token (`classic_url`, `classic_app_token`), and the ids of the
+groups (`line1`..`line3`), the categories (by name, plus `category_alert`, `change_category`, `pull_category` and `runbook_category`), the
+SLAs (by name), the request type, the owner's user and the planning agent's (`agent_user`). It is rewritten when an id
 changes, so it never needs reading from GLPI at run time.
 
 **Mail.** The owner is mailed only when a ticket is assigned to them or to

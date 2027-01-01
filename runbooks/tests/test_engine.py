@@ -1,4 +1,5 @@
 """Tests for the runbook engine's matching. Run: python3 -m unittest discover -s runbooks/tests"""
+import datetime
 import importlib.machinery
 import importlib.util
 import json
@@ -25,10 +26,31 @@ def failed_unit(instance="delphi.home:9100", name="rpz-update.service"):
 
 
 class ShippedRules(unittest.TestCase):
-    def test_every_rule_is_live(self):
+    def test_every_rule_an_alert_matches_is_live(self):
         # The owner decided on 16 December 2026 that all of them act from day one.
         self.assertTrue(RULES)
-        self.assertEqual({rule["mode"] for rule in RULES}, {"live"})
+        self.assertEqual({rule["mode"] for rule in RULES if "alert" in rule}, {"live"})
+
+    def test_the_rest_wait_for_an_approval_and_say_what_they_risk(self):
+        waiting = [rule for rule in RULES if "alert" not in rule]
+        self.assertEqual([rule["name"] for rule in waiting], ["restart-core-unit", "reboot-guest"])
+        for rule in waiting:
+            self.assertEqual(rule["mode"], "approval")
+            self.assertTrue(all(rule[field].strip() for field in ("impact", "backout", "checks")))
+
+    def test_no_daemon_a_service_is_restarts_unasked(self):
+        core = next(r for r in RULES if r["name"] == "restart-core-unit")["units"]
+        unasked = next(r for r in RULES if r["name"] == "restart-failed-unit")["units"]
+        for host, units in core.items():
+            self.assertFalse(set(units) & set(unasked.get(host, [])), host)
+
+    def test_a_reboot_is_for_the_containers_the_runner_reaches_and_never_for_where_the_engine_runs(self):
+        rule = next(r for r in RULES if r["name"] == "reboot-guest")
+        self.assertEqual((rule["runbook"], rule["mode"]), ("reboot", "approval"))
+        self.assertEqual(set(rule["hosts"]), {"themis", "delphi", "pythia", "prometheus", "grafana", "loki", "moby",
+                                              "jellyfin", "navidrome", "forgejo", "glpi"})
+        self.assertFalse(set(rule["hosts"]) & {"lexie", "talos", "metis", "hermes", "pistis", "lenora", "ruby", "jennie"})
+        self.assertEqual([r["name"] for r in RULES if r["runbook"] == "reboot"], ["reboot-guest"])
 
     def test_every_rule_has_a_one_line_description(self):
         for rule in RULES:
@@ -132,6 +154,25 @@ class Validation(unittest.TestCase):
     def test_shadow_and_live_are_accepted(self):
         engine.validate([self.rule(mode="shadow")])
         engine.validate([self.rule(mode="live")])
+
+    def test_a_rule_that_waits_for_an_approval(self):
+        waits = dict(self.rule(mode="approval", impact="i", backout="b", checks="c"))
+        del waits["alert"]
+        engine.validate([waits, dict(waits, name="other")])      # no alert, so two cannot clash over one
+        for bad in (dict(waits, alert="b"), {k: v for k, v in waits.items() if k != "impact"},
+                    dict(waits, backout=""), dict(waits, checks="two\nlines")):
+            with self.assertRaises(ValueError, msg=bad):
+                engine.validate([bad])
+        with self.assertRaises(ValueError):                      # a rule an alert matches needs its alert
+            engine.validate([{k: v for k, v in self.rule().items() if k != "alert"}])
+
+    def test_a_reboot_always_waits_for_an_approval(self):
+        waits = dict(self.rule(mode="approval", runbook="reboot", impact="i", backout="b", checks="c"))
+        del waits["alert"]
+        engine.validate([waits])
+        for mode in ("live", "shadow"):
+            with self.assertRaises(ValueError, msg=mode):
+                engine.validate([self.rule(mode=mode, runbook="reboot")])
 
     def test_any_other_mode_is_refused(self):
         for mode in ("Live", "off", "", None, True):
@@ -270,6 +311,68 @@ class Live(Sandbox):
         for _ in range(5):
             engine.perform(self.decision(mode="shadow"), "t")
         self.assertEqual(engine.perform(self.decision(), "t")[0], "succeeded")
+
+
+class Reboot(Sandbox):
+    """A reboot is asked of the guest, which only schedules it; a new start time is the proof."""
+
+    A, B = "8f1c2d3e-0000-4000-8000-aaaaaaaaaaaa:4242", "8f1c2d3e-0000-4000-8000-aaaaaaaaaaaa:99999"
+
+    def setUp(self):
+        super().setUp()
+        self.answers, self.asked, self.now = [], [], 0.0
+
+        def once(address, command, timeout):
+            self.asked.append((address, command, timeout))
+            return self.answers.pop(0) if self.answers else (255, "ssh: connect to host: Connection refused")
+        patcher = mock.patch.object(engine, "ssh_once", once)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def sleep(self, seconds):
+        self.now += seconds
+
+    def reboot(self):
+        return engine.reboot_remote("192.168.8.60", sleep=self.sleep, clock=lambda: self.now)
+
+    def test_it_is_back_when_it_names_another_start(self):
+        self.answers = [(0, self.A), (0, "rebooting in 5 seconds"), (255, "Connection refused"), (0, self.A), (0, self.B)]
+        self.assertEqual(self.reboot(), ("succeeded", "rebooted, and back 30 seconds after it was asked"))
+        self.assertEqual([c for _, c, _ in self.asked], ["booted", "reboot", "booted", "booted", "booted"])
+        self.assertEqual({a for a, _, _ in self.asked}, {"192.168.8.60"})
+
+    def test_one_that_does_not_come_back_has_failed_after_four_minutes(self):
+        self.answers = [(0, self.A), (0, "rebooting in 5 seconds")]
+        self.assertEqual(self.reboot(), ("failed", "not back 4 minutes after its reboot was asked for"))
+        self.assertEqual(self.now, 240)
+
+    def test_one_that_answers_with_the_same_start_never_rebooted(self):
+        self.answers = [(0, self.A), (0, "rebooting in 5 seconds")] + [(0, self.A)] * 30
+        self.assertEqual(self.reboot()[0], "failed")
+
+    def test_one_that_cannot_say_when_it_started_is_not_rebooted(self):
+        for answer in ((2, "refused: not an allowed command"), (0, "yesterday"), (None, "no result after 30 seconds")):
+            self.answers, self.asked = [answer], []
+            outcome, detail = self.reboot()
+            self.assertEqual((outcome, [c for _, c, _ in self.asked]), ("failed", ["booted"]), answer)
+            self.assertIn("so it was not rebooted", detail)
+
+    def test_a_reboot_the_guest_refuses_is_a_failure_and_nothing_is_waited_for(self):
+        self.answers = [(0, self.A), (1, "the reboot could not be scheduled")]
+        self.assertEqual(self.reboot(), ("failed", "exit 1: the reboot could not be scheduled"))
+        self.assertEqual(self.now, 0)
+
+    def test_what_the_guest_prints_cannot_pass_for_a_start(self):
+        self.answers = [(0, self.A), (0, "ok"), (0, self.B + " $(id)"), (0, "x" * 500)]
+        self.assertEqual(self.reboot()[0], "failed")
+
+    def test_the_engine_reboots_for_the_rule_and_nothing_else(self):
+        (self.dir / "addresses").write_text("moby 192.168.8.27\n")
+        rule = dict(self.rule("reboot-guest"))
+        self.answers = [(0, self.A), (0, "rebooting in 5 seconds"), (0, self.B)]
+        with mock.patch.object(engine.time, "sleep", lambda s: None):
+            self.assertEqual(engine.run_remote(rule, "moby", "")[0], "succeeded")
+        self.assertEqual(engine.command_for(rule, ""), "reboot")
 
 
 class DailyLimit(Sandbox):
@@ -429,11 +532,186 @@ class RunEndpoint(Sandbox):
 RULES_LIVE = RULES
 
 
+class Approval(RunEndpoint):
+    """A rule in approval mode runs only under a change the engine itself reads as approved by the owner."""
+
+    def setUp(self):
+        super().setUp()
+        (self.dir / "addresses").write_text("themis 192.168.8.50\ndelphi 192.168.8.51\n")
+        patcher = mock.patch.object(engine, "USED", str(self.dir / "used.json"))
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.now = time.time()
+        self.change = {"id": 31, "is_deleted": False, "status": {"id": 1, "name": "New"}, "global_validation": 3,
+                       "content": "<p>Runbook: restart-core-unit on themis (dnsdist.service).</p><p>Reason: DNS answers nothing.</p>"}
+        self.approvals = [self.approval()]
+        self.reads, self.unreadable = [], None
+
+        def read(change):
+            self.reads.append(change)
+            if self.unreadable:
+                raise self.unreadable
+            return self.change, [{"type": "Validation", "item": v} for v in self.approvals], {7}
+        patcher = mock.patch.object(engine, "glpi_read", read)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def approval(self, ago=600, **changes):
+        when = datetime.datetime.fromtimestamp(self.now - ago, datetime.timezone.utc).isoformat(timespec="seconds")
+        return dict({"id": 9, "requested_approver_type": "User", "requested_approver_id": 7, "status": 3,
+                     "approval_date": when, "approver": {"id": 7, "name": "peet"}}, **changes)
+
+    def ask(self, **changes):
+        return self.run_it(self.request(**dict({"rule": "restart-core-unit", "host": "themis", "unit": "dnsdist.service",
+                                                "line": "2", "change": "31"}, **changes)))[1]
+
+    def refused(self, why, **changes):
+        body = self.ask(**changes)
+        self.assertEqual(body["outcome"], "refused", body)
+        self.assertIn(why, body["detail"])
+        self.assertEqual(self.ssh, [])
+
+    def test_an_approved_change_that_begins_with_the_run_runs_it_once(self):
+        body = self.ask()
+        self.assertEqual(body["outcome"], "succeeded")
+        self.assertEqual(self.ssh[0][-2:], ["runbook-run@192.168.8.50", "restart-unit dnsdist.service"])
+        self.assertIn("service desk ticket 42 line 2 change 31", self.records.read_text())
+        self.assertEqual(self.reads, ["31"])
+        body = self.ask()                                         # the same change again
+        self.assertEqual((body["outcome"], len(self.ssh)), ("refused", 1))
+        self.assertIn("has already been used", body["detail"])
+
+    def test_a_failed_run_has_used_its_approval_too(self):
+        self.code = 1
+        self.assertEqual(self.ask()["outcome"], "failed")
+        self.code = 0
+        self.assertEqual((self.ask()["outcome"], len(self.ssh)), ("refused", 1))
+
+    def test_no_change_no_run(self):
+        self.refused("none was named", change="")
+        body = self.run_it({k: v for k, v in self.request(rule="restart-core-unit", host="themis", unit="dnsdist.service").items()})[1]
+        self.assertEqual((body["outcome"], self.ssh, self.reads), ("refused", [], []))
+
+    def test_the_change_must_begin_with_exactly_this_run(self):
+        for content in ("<p>Runbook: restart-core-unit on delphi (pdns-recursor.service).</p>",
+                        "<p>Runbook: restart-core-unit on themis (dnsdist.service)</p><p>no full stop</p>",
+                        "<p>Runbook: restart-core-unit on themis.</p>",
+                        "<p>Runbook: free-disk on themis (dnsdist.service).</p>",
+                        "<p>Please read this.</p><p>Runbook: restart-core-unit on themis (dnsdist.service).</p>",
+                        "<p>Pull request: https://git.example/peet/homelab/pulls/1</p>", "", None):
+            with self.subTest(content=content):
+                self.change["content"] = content
+                self.refused("does not begin with this run")
+
+    def test_the_line_reads_the_same_however_glpi_kept_the_markup(self):
+        self.change["content"] = "&lt;p&gt;Runbook: restart-core-unit on themis (dnsdist.service).&lt;/p&gt;&lt;p&gt;Reason&lt;/p&gt;"
+        self.assertEqual(self.ask()["outcome"], "succeeded")
+
+    def test_only_the_owners_own_approval_counts(self):
+        cases = {"is not approved": [self.approval(status=2)],
+                 "is not approved ": [self.approval(), self.approval(id=10, status=4)],
+                 "is not approved  ": [],
+                 "asked of the owner and given by them": [self.approval(requested_approver_type="Group", requested_approver_id=3)],
+                 "asked of the owner and given by them ": [self.approval(requested_approver_id=9, approver={"id": 9, "name": "service-desk"})],
+                 "asked of the owner and given by them  ": [self.approval(approver={"id": 9, "name": "service-desk"})],
+                 "more than a day old": [self.approval(ago=90000)],
+                 "more than a day old ": [self.approval(approval_date=None)]}
+        for why, approvals in cases.items():
+            with self.subTest(why=why, approvals=approvals):
+                self.approvals = approvals
+                self.refused(why.strip())
+        self.approvals = [self.approval()]
+        self.change["global_validation"] = 2                      # GLPI's own verdict must agree
+        self.refused("is not approved")
+
+    def test_a_change_that_has_ended_runs_nothing(self):
+        for status in (5, 6, 8, 13, 14):
+            self.change["status"] = {"id": status}
+            self.refused("is not open")
+        self.change.update(status={"id": 1}, is_deleted=True)
+        self.refused("is not open")
+
+    def test_glpi_unread_is_a_refusal(self):
+        gone = lambda code: engine.urllib.error.HTTPError("https://itsm.example", code, "x", {}, None)
+        for error in (OSError("down"), ValueError("not JSON"), KeyError("url"), TypeError("x"), gone(500), gone(401)):
+            self.unreadable = error
+            self.refused("could not be read from GLPI")
+        self.unreadable = gone(404)
+        self.refused("change 31 is not there")
+
+    def test_the_target_must_still_be_on_the_rules_list(self):
+        self.change["content"] = "<p>Runbook: restart-core-unit on themis (sshd.service).</p>"
+        body = self.ask(unit="sshd.service")
+        self.assertEqual((body["outcome"], self.ssh, self.reads), ("refused", [], []))
+
+    def test_the_daily_limit_holds_under_an_approval(self):
+        for number in ("31", "32", "33"):
+            self.assertEqual(self.ask(change=number)["outcome"], "succeeded")
+        body = self.ask(change="34")
+        self.assertIn("already run 3 times", body["detail"])
+        self.assertNotIn("34", json.loads((self.dir / "used.json").read_text()))   # refused by the limit: the approval is not spent
+
+    def test_an_alert_never_matches_it(self):
+        self.assertIsNone(engine.decide(RULES, {"alertname": "", "instance": "themis.home:9100", "name": "dnsdist.service"}))
+        self.assertEqual(engine.accept(RULES, [{"status": "firing", "fingerprint": "ab", "labels": {
+            "alertname": "restart-core-unit", "instance": "themis.home:9100", "name": "dnsdist.service"}}]), 0)
+
+    def test_the_change_number_is_digits(self):
+        for bad in ("31; id", "x", "1" * 11, 31, None, "-1"):
+            self.assertIsNone(engine.parse_run(self.request(change=bad)), bad)
+        self.assertIsNotNone(engine.parse_run(self.request(change="")))
+
+    def test_a_live_rule_takes_no_notice_of_a_change(self):
+        body = self.run_it(self.request(change="31"))[1]
+        self.assertEqual((body["outcome"], self.reads), ("succeeded", []))
+
+
+class ReadingGlpi(unittest.TestCase):
+    """The engine's own read of a change and its approvals, against a local server."""
+
+    def test_it_logs_in_and_reads_both(self):
+        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+        seen = []
+
+        class Glpi(BaseHTTPRequestHandler):
+            def answer(self):
+                size = int(self.headers.get("Content-Length") or 0)
+                seen.append((self.command, self.path, self.rfile.read(size).decode(), self.headers.get("Authorization")))
+                body = {"/token": {"access_token": "tok"}, "/Assistance/Change/31": {"id": 31},
+                        "/Assistance/Change/31/Timeline/Validation": [{"item": {"id": 9}}]}.get(self.path)
+                data = json.dumps(body).encode()
+                self.send_response(200 if body is not None else 404)
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+            do_GET = do_POST = answer
+
+            def log_message(self, *args):
+                pass
+        httpd = ThreadingHTTPServer(("127.0.0.1", 0), Glpi)
+        threading.Thread(target=httpd.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True).start()
+        self.addCleanup(httpd.server_close)
+        self.addCleanup(httpd.shutdown)
+        with tempfile.TemporaryDirectory() as directory:
+            pathlib.Path(directory, "glpi.json").write_text(json.dumps({
+                "url": f"http://127.0.0.1:{httpd.server_address[1]}", "client_id": "c", "client_secret": "s",
+                "username": "service-desk", "password": "p", "users": {"peet": 7}}))
+            with mock.patch.dict(engine.os.environ, {"CREDENTIALS_DIRECTORY": directory}):
+                self.assertEqual(engine.glpi_read("31"), ({"id": 31}, [{"item": {"id": 9}}], {7}))
+            with mock.patch.dict(engine.os.environ, {"CREDENTIALS_DIRECTORY": directory + "/none"}):
+                with self.assertRaises(OSError):
+                    engine.glpi_read("31")
+        self.assertIn("grant_type=password", seen[0][2])
+        self.assertEqual([(s[0], s[1], s[3]) for s in seen[1:]], [("GET", "/Assistance/Change/31", "Bearer tok"),
+                                                                 ("GET", "/Assistance/Change/31/Timeline/Validation", "Bearer tok")])
+
+
 class Describe(unittest.TestCase):
     def test_every_rule_is_described(self):
         for rule in RULES:
             info = engine.describe(rule)
-            self.assertEqual(set(info), {"name", "alert", "runbook", "mode", "description", "hosts", "units"})
+            plan = {"impact", "backout", "checks"} if rule["mode"] == "approval" else set()
+            self.assertEqual(set(info), {"name", "alert", "runbook", "mode", "description", "hosts", "units"} | plan)
             json.dumps(info)
 
     def test_hosts_and_units(self):

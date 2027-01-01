@@ -88,7 +88,8 @@ gitignored `secrets.env` files, those copies live in `~/projects/homelab-private
 WireGuard keys and filled configs, the Orange WAN credentials, and the mail
 passwords for Forgejo and both n8n stacks, Grafana's and the responder's alerting
 secrets, and the CA's passphrases – each in `<service>/secrets.env` there,
-read by that service's deploy script.
+read by that service's deploy script. Jellyfin's API key is there too, for use by hand
+(`jellyfin/CLAUDE.md`, "API key").
 
 ## Autonomy programme
 
@@ -242,7 +243,19 @@ Three things to be aware of:
   **Lexie also runs the service desk** (`servicedesk/CLAUDE.md`), as a `service-desk`
 account on :9097: it turns Grafana alerts into GLPI tickets and works each through the
 runbook engine, a small model, the responder and then the owner. Built but not yet
-receiving Grafana's alerts.
+receiving Grafana's alerts. A ticket assigned to `homelab-agent` in GLPI gets an
+implementation plan instead, written read-only and filed as a change – "Planning a request" there.
+Where the desk is set to it, a request goes to that agent by itself and comes back as a pull
+request for the owner to approve – "Carrying a request out". An alert solved three times in thirty days
+for one target is a problem, and so are three tickets on one application whose lines fell short for want of
+the same kind of thing; both are noted in shadow for now – "Problems". What the owner's words showed a line lacked is kept as a note
+for the next run on that application, in a private repository of the agent's own – "The agent's own view".
+
+**Lexie also runs `change-merge`**, as its own `change-merge` account: it opens a GLPI change for every
+  pull request, merges the pull request once the owner has approved its change, closes the change once the
+  action log shows the merge applied, and holds the one Forgejo token on lexie that can write to this
+  repository. For a pull request the agent did not write it asks the responder to read the diff, and puts
+  what it says on the change as advice, which approves nothing. `servicedesk/CLAUDE.md`, "Merging on approval".
 
 **Lexie also runs the runbook engine**, as a `runbook` account that matches
   alerts against exact rules and, in shadow mode, only records what it would do.
@@ -462,9 +475,9 @@ See `metis/CLAUDE.md`.
 ## Monitoring
 
 Prometheus (`prometheus.home`) is used for **all** monitoring; Grafana
-(`grafana.home`) for dashboards and alerting. Five dashboards are provisioned
-from `grafana/` — `homelab-dns`, `homelab-fleet`, `homelab-router`, `homelab-actions` and
-`homelab-visits` — with
+(`grafana.home`) for dashboards and alerting. Six dashboards are provisioned
+from `grafana/` — `homelab-dns`, `homelab-fleet`, `homelab-router`, `homelab-actions`,
+`homelab-visits` and `homelab-servicedesk` — with
 the alert rules in groups `dns`, `fleet` and one per concern beside them. The
 router and the ONT in it cannot run node-exporter, so lenora collects both into
 its textfile collector – `router-metrics/`. Alerts are delivered to

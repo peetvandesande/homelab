@@ -30,3 +30,26 @@ here.
    `::` as well as `0.0.0.0`, so `jellyfin.home` answers over either family,
    still plain HTTP. Jellyfin rewrites `network.xml` from its own UI, so this
    is one of the settings the warning at the top is about.
+
+## API key
+
+The key for homelab operations is named `homelab` in Jellyfin (Dashboard, API Keys).
+It is `API_KEY` in `homelab-private/jellyfin/secrets.env`, from Bitwarden's
+`homelab-restricted` project. Nothing on any host uses it.
+
+Jellyfin takes it only in the `Authorization` header, because legacy authorisation
+(`X-Emby-Token`, `?api_key=`) is off. From the repo root, with the key kept out of the
+process list:
+
+```sh
+( . ../homelab-private/jellyfin/secrets.env
+  printf 'header = "Authorization: MediaBrowser Token=\\"%s\\""\n' "$API_KEY" |
+    curl -sS --fail -K - http://jellyfin.home:8096/System/Info )
+```
+
+- **It has full administrator rights**; Jellyfin has no narrower kind. It cannot
+  delete media, which is mounted read-only.
+- **It crosses the LAN unencrypted**, as `:8096` is plain HTTP (invariant 1). Use it
+  from the LAN or the VPN only.
+- **To replace it**, create a new key in Jellyfin, put it in the file, run
+  `infra/scripts/vault.py import jellyfin/API_KEY`, then delete the old key.

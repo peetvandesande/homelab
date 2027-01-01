@@ -92,15 +92,22 @@ glpi_settings:
 # secret and the hash above would hide a change made in the UI:
 #   - the native inventory, which every lab host's glpi-agent posts to
 #     (homelab/glpi-agent);
-#   - the APIs. The classic REST API (apirest.php) is off: the owner turned it
-#     off in the UI on 20 November 2026 and the role used to turn it back on.
-#     Automation uses the high-level API at /api.php, which needs OAuth clients
-#     (below) and no login by password.
+#   - the APIs. Automation uses the high-level API at /api.php, which needs OAuth
+#     clients (below). The classic REST API is on for lexie alone: the owner turned
+#     it off in the UI on 20 November 2026, and on 24 December 2026 chose to have it
+#     back for one thing, a change's plans (deployment, backup, checklist, impacts),
+#     which the high-level API has no property for. It takes a login and password,
+#     which the service desk's account has; user tokens stay off, as nothing has one;
+#   - vm_as_computer: off, or every VM and container an agent sees becomes a
+#     computer of its own. The guests report themselves, so each was in twice, and
+#     a recreated container left its old record behind.
 glpi_checked_settings:
   - { context: inventory, name: enabled_inventory, value: "1" }
+  - { context: inventory, name: vm_as_computer, value: "0" }
   - { context: core, name: enable_hlapi, value: "1" }
-  - { context: core, name: enable_api, value: "0" }
-  - { context: core, name: enable_api_login_credentials, value: "0" }
+  - { context: core, name: enable_api, value: "1" }
+  - { context: core, name: enable_api_login_credentials, value: "1" }
+  - { context: core, name: enable_api_login_external_token, value: "0" }
 
 # The one mail collector: IMAPS on ruby. Tickets are opened from what arrives,
 # and the processed mail is filed in the folders named here. Field names are the
@@ -135,6 +142,14 @@ glpi_oauth_clients:
   - { name: homelab-automation, allowed_ips: ["127.0.0.1", "::1"] }
   - { name: "{{ glpi_service_user }}", allowed_ips: "{{ glpi_lexie_addresses }}" }
 
+# The classic API is reached under the high-level one's path, so nginx's rule for
+# /api.php covers it. GLPI admits a classic call by the caller's address and the app
+# token of the client that address belongs to: one client, for lexie, and the client
+# GLPI ships for this host switched off, so nothing else on the estate can use it.
+glpi_classic_api: "https://{{ glpi_api_name }}/api.php/v1"
+glpi_classic_client: lexie
+glpi_classic_client_off: full access from localhost
+
 # ---------------------------------------------------- the service desk -----
 
 # What the alert tickets need, and no more. Rights are GLPI's bit values.
@@ -144,6 +159,8 @@ glpi_service_profile:
   rights:
     ticket: 271367       # create, update, see mine and all, assign, new tickets
     change: 1030         # see all, create, update: the desk opens and closes a patching change
+    changevalidation: 4  # ask for an approval, the least that lets the API show them; it cannot answer one (1024)
+    problem: 1030        # see all, create, update: the desk opens a problem for an alert that keeps coming back
     followup: 12295      # public and private, add to all, update own
     task: 12295
     computer: 1          # read only
@@ -170,6 +187,18 @@ glpi_service_group_members:
   service-desk: ["Line 1 – Triage", "Line 2 – Investigation"]
   peet: ["Line 3 – Owner"]
 
+# The planning agent: an account to assign a ticket to, for an implementation plan. Nothing
+# logs in as it. The desk on lexie sees the assignment and does the work as service-desk. Its
+# profile has one right, to be assigned a ticket (32768), in the standard interface: that is
+# what puts it in GLPI's list of people a ticket can be given to.
+glpi_agent_user: homelab-agent
+glpi_agent_profile:
+  name: Planning agent
+  interface: central
+  rights:
+    ticket: 32768
+glpi_agent_rights_arg: "{% for k, v in glpi_agent_profile.rights.items() %}{{ k }}={{ v }}{{ ',' if not loop.last }}{% endfor %}"
+
 glpi_alert_parent: Alert
 glpi_alert_categories:
   - { name: Availability }
@@ -187,8 +216,16 @@ glpi_alert_categories:
 # pre-approved that kind, so the child carries no approval step (apt/CLAUDE.md).
 glpi_change_parent: Standard change
 glpi_change_patching: Security patching
+# A pull request that is not material is the other standard change: change-merge on lexie files the
+# change it opens for one here, and asks nobody for approval (servicedesk/CLAUDE.md).
+glpi_change_pull: Routine repository change
+# A runbook from the engine's list, run by the service desk for a ticket, is the third: the desk records
+# each run that acted as a change here, once it has run (servicedesk/CLAUDE.md, "Runbooks under changes").
+glpi_change_runbook: Runbook action
 glpi_change_categories:
   - { name: "{{ glpi_change_patching }}", comment: "Pre-approved by the owner on 17 December 2026 under apt/CLAUDE.md, so no approval step" }
+  - { name: "{{ glpi_change_pull }}", comment: "Pre-approved by the owner under infra/README.md, Changing main: not material, so no approval step" }
+  - { name: "{{ glpi_change_runbook }}", comment: "Pre-approved by the owner on 25 December 2026: a runbook on the engine's list, recorded once it has run" }
 # A change, not a ticket or a request: the tickets keep their own categories.
 glpi_change_visibility:
   is_change_visible: true

@@ -1,0 +1,27 @@
+---
+# sally, the backup server. Always run by a person, and never from CI: nothing
+# automated may reach the backups. Only what is safe there is here; the proxy's
+# certificate, the power schedule and the backup set-up stay with sally/scripts.
+#
+# sally must be on, and Bitwarden asks for approval once per run. From infra/ansible:
+#
+#   ansible-playbook -i inventory/sally.yml sally.yml --check --diff
+#   ansible-playbook -i inventory/sally.yml sally.yml
+- name: The backup server
+  hosts: backup
+  gather_facts: false
+  force_handlers: true
+  roles:
+    # The GLPI agent, as on the fleet: inventory to glpi.home.
+    - glpi_agent
+
+# Last, on each host that got this far: change-merge closes a merged change in GLPI on
+# this entry, where the runner could not apply the merge itself.
+- name: Record the run
+  hosts: backup
+  gather_facts: false
+  tasks:
+    - name: Record this run for the changes that wait for it
+      ansible.builtin.import_tasks: tasks/record-run.yml
+      vars:
+        record_run_playbook: sally

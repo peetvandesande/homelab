@@ -11,3 +11,5 @@ responder_api_key: >-
 # responder-bot's, for opening pull requests from its fork.
 responder_forgejo_token: >-
   {{ responder_secrets | regex_search("(?m)^FORGEJO_TOKEN='?(.*?)'?$", '\1') | first }}
+# The host keys a person pinned, one line each: an address, a key type and the key.
+responder_pinned: "{{ lookup('ansible.builtin.file', role_path ~ '/../../known_hosts').splitlines() | reject('match', '^\\s*(#|$)') | list }}"

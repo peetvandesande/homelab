@@ -28,6 +28,10 @@ PrivateTmp=yes
 # the metrics directory is what node-exporter's textfile collector reads, through
 # a symlink, since this account cannot write to the collector's own directory.
 ReadWritePaths=/var/lib/responder /var/spool/responder-pr /var/lib/responder-metrics
+# Its ssh key, settings and known hosts are read here and never written: a run that
+# carries a request out may write files, and one written here could make `lab ssh`
+# run a command on lexie itself. The role writes them, as root, from outside.
+ReadOnlyPaths=-/var/lib/responder/.ssh
 
 [Install]
 WantedBy=multi-user.target

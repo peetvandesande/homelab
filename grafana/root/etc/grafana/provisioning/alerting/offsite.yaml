@@ -12,8 +12,10 @@ groups:
         title: "Off-site backup is stale"
         condition: B
         for: 5m
+        # A warning, not a critical, by the owner's decision of 25 December 2026: a host that missed its off-site copy is not worth
+        # waking anyone for. The service desk makes it a ticket, and the phone hears once that needs a person.
         labels:
-          severity: critical
+          severity: warning
         annotations:
           summary: "{{ $labels.instance }} has not copied off-site in over 48h"
           description: >-

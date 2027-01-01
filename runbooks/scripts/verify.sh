@@ -30,6 +30,13 @@ o=$(run '{"rule":"restart-failed-unit","host":"delphi","unit":"sshd.service","ti
 [[ $o == refused ]] && pass "/run refuses an unlisted unit" || bad "/run refuses an unlisted unit" "${o:-nothing}"
 o=$(run '{"rule":"engine-test","host":"lexie","unit":"","ticket":"","line":"rule"}')
 [[ $o == succeeded ]] && pass "/run noop on lexie succeeds, over SSH" || bad "/run noop on lexie succeeds" "${o:-nothing}"
+# A rule that waits for an approval: with no change named, and with a change that is no approval of it.
+o=$(run '{"rule":"restart-core-unit","host":"themis","unit":"dnsdist.service","ticket":"","line":"2"}')
+[[ $o == refused ]] && pass "/run refuses an approval rule with no change" || bad "/run refuses an approval rule with no change" "${o:-nothing}"
+d=$(call -X POST -d '{"rule":"restart-core-unit","host":"themis","unit":"dnsdist.service","ticket":"","line":"2","change":"1"}' "https://$HOST:9096/run" \
+  | python3 -I -c 'import json,sys; d=json.load(sys.stdin); print(d["outcome"], d["detail"])')
+[[ $d == refused* && $d != *"could not be read"* ]] && pass "the engine reads GLPI itself, and refuses a change that is no approval of the run" \
+  || bad "the engine reads GLPI itself, and refuses a change that is no approval of the run" "${d:-nothing}"
 
 echo "== end to end"
 fp=$(openssl rand -hex 8)

@@ -109,6 +109,18 @@ so this depends on wg1 like the public side does. The password lives in
 `homelab-private/forgejo/secrets.env` (`SMTP_PASSWD=`) and in the mailbox; change both
 together, then `apps.yml`. Not hermes: it delivers nothing outside the labs.
 
+**`change-bot`** is the account `change-merge` on lexie merges with, when the owner approves a
+change in GLPI, and writes the address of the change it opens for a pull request into that pull
+request's description. It is a collaborator on `peet/homelab` with Write, which both need, and a person
+makes it and its token – `servicedesk/CLAUDE.md`, "Merging on approval". Like `homelab-bot` below,
+its address does not exist and the role turns its notification mail off. The role also clears "must
+change password" on both: a new account has it set, and Forgejo then answers that account's tokens
+with 403, which stopped `change-merge` on 24 December 2026.
+
+**`homelab-bot` gets no notification mail.** Its address, `homelab-bot@noreply.home`,
+does not exist, so each one bounced on ruby. The `forgejo` role turns them off in
+Forgejo's database, as there is no API for it; other accounts keep their own setting.
+
 ## Actions
 
 Forgejo Actions is on (Forgejo's default; `app.ini` says nothing). The one

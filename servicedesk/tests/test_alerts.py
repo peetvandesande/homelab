@@ -7,6 +7,9 @@ alert it does not know how to file. The heartbeat rule is left out: it goes to
 Healthchecks.io, not to the phone, and is never filed. The rule is found by its
 heartbeat label, not by its title. Two alerts that are not Grafana rules are
 required as well.
+
+A missed backup is a warning that files as a Medium ticket, by the owner's decision
+of 25 December 2026: the three rules are checked for their severity and their service.
 """
 import json
 import pathlib
@@ -25,6 +28,8 @@ CATEGORIES = {
     "Security and patching", "Monitoring", "Mail", "Application",
 }
 ENTRY_KEYS = {"category", "service"}
+# A backup that did not happen: to sally, at OVH, and off-site.
+MISSED_BACKUP = {"Guest has no recent backup", "OVH has no recent backup of a server", "Off-site backup is stale"}
 
 
 def grafana_rules():
@@ -39,6 +44,18 @@ def grafana_rules():
             heartbeat = re.search(r'^\s*heartbeat:\s*"true"\s*$', block, re.M) is not None
             rules.append((title.group(1), heartbeat))
     return rules
+
+
+def severities():
+    """{title: severity} for every rule that carries one."""
+    found = {}
+    for path in sorted(ALERTING.glob("*.yaml")):
+        for block in re.split(r"^\s*- uid:", path.read_text(), flags=re.M)[1:]:
+            title = re.search(r'^\s*title:\s*"([^"]+)"\s*$', block, re.M)
+            severity = re.search(r"^\s*severity:\s*(\w+)\s*$", block, re.M)
+            if title and severity:
+                found[title.group(1)] = severity.group(1)
+    return found
 
 
 def expected_titles():
@@ -86,6 +103,22 @@ class AlertMapTest(unittest.TestCase):
         heartbeats = [title for title, heartbeat in grafana_rules() if heartbeat]
         self.assertEqual(len(heartbeats), 1, "exactly one rule carries the heartbeat label")
         self.assertNotIn(heartbeats[0], self.alerts)
+
+
+class MissedBackupTest(unittest.TestCase):
+    """The desk files a critical as Critical whatever its service, and a warning as Medium only
+    on a service of high criticality, so both halves have to hold."""
+
+    def test_a_missed_backup_is_a_warning(self):
+        found = severities()
+        self.assertEqual({title: found.get(title) for title in MISSED_BACKUP},
+                         {title: "warning" for title in MISSED_BACKUP})
+
+    def test_its_ticket_is_medium(self):
+        criticality = {s["key"]: s["criticality"] for s in json.loads(SERVICES.read_text())["services"]}
+        alerts = load_alerts()
+        self.assertEqual({title: criticality.get(alerts[title].get("service")) for title in MISSED_BACKUP},
+                         {title: "high" for title in MISSED_BACKUP})
 
 
 if __name__ == "__main__":

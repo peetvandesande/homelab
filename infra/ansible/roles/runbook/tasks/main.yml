@@ -102,6 +102,26 @@
   no_log: true
   notify: Restart the runbook engine
 
+# The engine reads an approval from GLPI itself and takes nobody's word for it. The role on glpi
+# wrote this file for the lexie side; the engine gets the address, the login and the owner's id, no more.
+- name: Read GLPI's login
+  ansible.builtin.slurp:
+    src: /etc/glpi-homelab/service-desk.json
+  delegate_to: glpi
+  register: runbook_glpi
+  no_log: true
+  check_mode: false
+
+- name: Install what the engine needs of it, root-only, for systemd to hand over
+  ansible.builtin.copy:
+    content: "{{ runbook_glpi_login | to_json }}\n"
+    dest: /etc/runbook/glpi.json
+    owner: root
+    group: root
+    mode: "0600"
+  no_log: true
+  notify: Restart the runbook engine
+
 # Pinned by address, and only the hosts a rule can reach.
 - name: Check every host it may reach has a pinned key
   ansible.builtin.assert:

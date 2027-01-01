@@ -1,13 +1,13 @@
 # glpi-agent
 
-The **GLPI agent** on every enrolled host and on ruby and jennie, sending its inventory – hardware,
+The **GLPI agent** on every enrolled host and on ruby, jennie and sally, sending its inventory – hardware,
 packages, network, storage – to GLPI at `https://glpi.home/front/inventory.php`
 once a day.
 One directory for every host, like `node-exporter/` and `apt/`.
 
 | | |
 |---|---|
-| Role | `infra/ansible/roles/glpi_agent`, in `fleet.yml` (applied on merge) and `outside.yml` (by a person) |
+| Role | `infra/ansible/roles/glpi_agent`, in `fleet.yml` (applied on merge) and `outside.yml` and `sally.yml` (by a person) |
 | Version | `glpi_agent_version` and `glpi_agent_sha256` in the role's `vars/main.yml` |
 | Package | `glpi-agent_<version>-1_all.deb` from the GitHub release, inventory task only |
 | Files | `root/` mirrors the host |
@@ -33,8 +33,12 @@ installed version differs, and the merge sends a fresh inventory.
 
 **Which hosts:** the `fleet` group – everything in `FLEET`. The runner reaches
 all but pistis, lenora, talos, lexie and hermes; a person runs
-`fleet.yml --limit` for those. sally is outside `FLEET` by design and has no
-agent; the router, the ONT and Home Assistant OS cannot run one.
+`fleet.yml --limit` for those. The router, the ONT and Home Assistant OS cannot
+run one.
+
+**sally** is outside `FLEET` by design and gets it from `sally.yml`, run by a
+person while it is on. A daily run missed while it was off is sent at the next
+boot.
 
 **ruby and jennie** get it from `outside.yml`, run by a person. They resolve
 `glpi.home` through the tunnels' DNS to glpi's ULA and reach it over the

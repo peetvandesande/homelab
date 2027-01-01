@@ -9,6 +9,9 @@ Group=runbook
 # Reads the host key, which is root:tlscert 0640.
 SupplementaryGroups=tlscert
 EnvironmentFile=/etc/runbook/runbook.env
+# GLPI's address and a login, root-only on disk, for one thing: reading whether the owner approved
+# the change a rule in approval mode is asked to run under.
+LoadCredential=glpi.json:/etc/runbook/glpi.json
 # In an LXC with ifupdown network-online.target comes before eth0 has its address,
 # and this binds to it. "+" runs outside the sandbox below, which blocks the netlink
 # socket "ip" needs.

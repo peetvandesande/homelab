@@ -1,4 +1,5 @@
 """Local stand-ins for everything the service desk talks to, and a clock the tests move by hand."""
+import base64
 import importlib.machinery
 import importlib.util
 import json
@@ -59,7 +60,7 @@ class Server:
                 self.end_headers()
                 self.wfile.write(data)
 
-            do_GET = do_POST = do_PATCH = do_DELETE = handle_any
+            do_GET = do_POST = do_PATCH = do_PUT = do_DELETE = handle_any
 
             def log_message(self, *args):
                 pass
@@ -87,6 +88,13 @@ class FakeGlpi(Server):
         self.token_n = 1       # `expire_tokens()` makes every earlier token invalid, as an expired one is
         # GLPI's numbers are its own: never the same as the desk's row ids, so a mix-up shows
         self.changes, self.refuse_change, self.next_change = {}, False, 500
+        self.sessions, self.classic_reply = 0, None   # classic sessions open now; a (status, body) to refuse an update with
+        self.links, self.refuse_link = [], False       # (change, ticket) pairs tied through the classic API
+        self.stuck = set()                             # (type, id) of members GLPI will not remove
+        self.refuse_ask = False                        # whether an approval can be asked for
+        self.refuse_tied = False                       # whether a ticket's changes can be read
+        self.problems, self.refuse_problem, self.next_problem = {}, False, 900
+        self.problem_links, self.refuse_problem_link = [], False   # (problem, ticket) pairs tied through the classic API
 
     def add(self, name, content="", external_id=None, team=()):
         """A ticket somebody else opened."""
@@ -106,9 +114,62 @@ class FakeGlpi(Server):
         t["followups"].append({"content": content, "is_private": private, "user": user, "user_id": 9 if user == "service-desk" else 7})
 
     def view(self, t):
-        return {k: v for k, v in t.items() if k not in ("followups", "solutions")}
+        return {k: v for k, v in t.items() if k not in ("followups", "solutions", "validations")}
+
+    def answer_approval(self, number, accepted=True):
+        """The owner answers every approval asked on a change."""
+        change = self.changes[number]
+        for v in change["validations"]:
+            v["status"] = 3 if accepted else 4
+        change["global_validation"] = 3 if accepted else 4
+
+    def classic(self, method, path, body, headers):
+        """GLPI's classic API, as far as it is used: a session, one update of a change, the session's end."""
+        head = {k.lower(): v for k, v in headers.items()}
+        if head.get("app-token") != "app":
+            return 400, ["ERROR_WRONG_APP_TOKEN_PARAMETER", "parameter app_token seems wrong"]
+        if path == "/initSession":
+            if head.get("authorization") != "Basic " + base64.b64encode(b"service-desk:p").decode():
+                return 401, ["ERROR_GLPI_LOGIN", "Incorrect username or password"]
+            self.sessions += 1
+            return 200, {"session_token": "sess"}
+        if head.get("session-token") != "sess":
+            return 401, ["ERROR_SESSION_TOKEN_INVALID", "session_token seems invalid"]
+        if path == "/killSession":
+            self.sessions -= 1
+            return 200, True
+        if path == "/Change_Ticket" and method == "POST":
+            pair = (body["input"]["changes_id"], body["input"]["tickets_id"])
+            if self.refuse_link or pair[0] not in self.changes or pair[1] not in self.tickets:
+                return 400, ["ERROR_GLPI_ADD", "You don't have permission to perform this action."]
+            self.links.append(pair)
+            return 201, {"id": len(self.links), "message": ""}
+        if path == "/Problem_Ticket" and method == "POST":
+            pair = (body["input"]["problems_id"], body["input"]["tickets_id"])
+            if self.refuse_problem_link or pair[0] not in self.problems or pair[1] not in self.tickets:
+                return 400, ["ERROR_GLPI_ADD", "You don't have permission to perform this action."]
+            self.problem_links.append(pair)
+            return 201, {"id": len(self.problem_links), "message": ""}
+        tied = re.fullmatch(r"/Ticket/(\d+)/Change_Ticket", path)
+        if tied and method == "GET" and self.refuse_tied:
+            return 400, ["ERROR", "no"]
+        if tied and method == "GET":
+            return 200, [{"id": n, "changes_id": change, "tickets_id": ticket}
+                         for n, (change, ticket) in enumerate(self.links, 1) if ticket == int(tied.group(1))]
+        found = re.fullmatch(r"/Change/(\d+)", path)
+        if not found or method != "PUT":
+            return 404, None
+        if self.classic_reply:
+            return self.classic_reply
+        change = self.changes.get(int(found.group(1)))
+        if change is None:
+            return 400, ["ERROR_GLPI_UPDATE", "Item not found"]
+        change.update(body["input"])
+        return 200, [{found.group(1): True, "message": ""}]
 
     def answer(self, method, path, query, body, raw_query):
+        if path.startswith("/v1/"):
+            return self.classic(method, path[3:], body, self.headers)
         if path == "/token":
             # a refused login is a 400 invalid_grant in GLPI 11.0.13
             return (200, {"access_token": f"t{self.token_n}", "expires_in": 3600}) if self.login_status == 200 else (self.login_status, {"error": "invalid_grant"})
@@ -119,13 +180,29 @@ class FakeGlpi(Server):
                 return 400, {"title": "Bad request"}
             number, self.next_change = self.next_change, self.next_change + 1
             self.changes[number] = {"id": number, "name": body["name"], "content": body["content"], "external_id": None,
+                                    "global_validation": 1, "validations": [], "is_deleted": False,
                                     "status": {"id": body.get("status", 1)}, "team": [], "followups": [], "solutions": [],
                                     "sla_ttr": None, "category": body.get("category"), "fields": body}
             return 201, {"id": number}
+        if path == "/Assistance/Change" and method == "GET":   # filter=content=like=*text*, as the desk asks for a pull request's change
+            wanted = re.fullmatch(r"content=like=\*(.*)\*", query.get("filter", ""))
+            return 200, [self.view(c) for c in self.changes.values() if wanted and wanted.group(1) in str(c.get("content"))]
         found_change = re.fullmatch(r"/Assistance/Change/(\d+)(/.*)?", path)
         if found_change:
             t = self.changes.get(int(found_change.group(1)))
             return (404, None) if t is None else self.item(method, t, found_change.group(2) or "", body)
+        if path == "/Assistance/Problem" and method == "POST":
+            if self.refuse_problem:
+                return 400, {"title": "Bad request"}
+            number, self.next_problem = self.next_problem, self.next_problem + 1
+            self.problems[number] = {"id": number, "name": body["name"], "content": body["content"], "external_id": None, "is_deleted": False,
+                                     "status": {"id": 1}, "team": [], "followups": [], "solutions": [], "sla_ttr": None,
+                                     "category": body.get("category"), "fields": body}
+            return 201, {"id": number}
+        found_problem = re.fullmatch(r"/Assistance/Problem/(\d+)(/.*)?", path)
+        if found_problem:
+            t = self.problems.get(int(found_problem.group(1)))
+            return (404, None) if t is None else self.item(method, t, found_problem.group(2) or "", body)
         if path == "/Assistance/Ticket" and method == "POST":
             if self.refuse_create:
                 return 400, {"title": "Bad request"}
@@ -159,7 +236,18 @@ class FakeGlpi(Server):
             # GLPI 11.0.13: each entry is {"type", "item": {..., "user": {"id", "name"}}}, in time order
             return 200, [{"type": "Followup", "item": {"id": n, "itemtype": "Ticket", "items_id": t["id"], "content": f["content"],
                                                         "is_private": f["is_private"], "user": {"id": f["user_id"], "name": f["user"]}}}
-                         for n, f in enumerate(t["followups"], 1)]
+                         for n, f in enumerate(t["followups"], 1)] \
+                + [{"type": "Solution", "item": {"id": n, "content": s.get("content"),   # the owner's own carries "user"
+                                                 "user": {"id": 7 if s.get("user") else 9, "name": s.get("user") or "service-desk"}}}
+                   for n, s in enumerate(t["solutions"], 1)]
+        if tail == "/Timeline/Validation" and method == "GET":
+            return 200, [{"type": "Validation", "item": dict(v)} for v in t.get("validations", [])]
+        if tail == "/Timeline/Validation" and method == "POST":   # an approval is asked: GLPI's own verdict becomes "waiting"
+            if self.refuse_ask:
+                return 400, {"title": "Bad request"}
+            t["validations"].append(dict(body, status=2))
+            t["global_validation"] = 2
+            return 201, {"id": len(t["validations"])}
         if tail == "/Timeline/Solution" and method == "POST":
             t["solutions"].append(body)
             t["status"] = {"id": 5}
@@ -171,12 +259,15 @@ class FakeGlpi(Server):
         if method == "GET":
             return 200, [dict(m, name="x", href="/x") for m in t["team"]]
         if method == "POST":
-            if any((m["type"], m["id"]) == (member["type"], member["id"]) for m in t["team"]):
-                return 400, {"status": "ERROR_INVALID_PARAMETER"}     # GLPI refuses a member twice
+            if member in t["team"]:
+                return 400, {"status": "ERROR_INVALID_PARAMETER"}     # GLPI refuses a member twice in one role
             t["team"].append(member)
-            t["status"] = {"id": 2}
+            if member["role"] == "assigned":
+                t["status"] = {"id": 2}
         else:
-            t["team"] = [m for m in t["team"] if (m["type"], m["id"]) != (member["type"], member["id"])]
+            if (member["type"], member["id"]) in self.stuck:
+                return 400, {"status": "ERROR_INVALID_PARAMETER"}
+            t["team"] = [m for m in t["team"] if m != member]
         return (201 if method == "POST" else 200), None
 
     def matches(self, t, expression):
@@ -191,6 +282,10 @@ class FakeGlpi(Server):
 
     def groups(self, number):
         return sorted(m["id"] for m in self.tickets[number]["team"] if m["type"] == "Group")
+
+    def users(self, number):
+        """The users a ticket is assigned to."""
+        return sorted(m["id"] for m in self.tickets[number]["team"] if m["type"] == "User" and m["role"] == "assigned")
 
 
 class FakeGrafana(Server):
@@ -243,17 +338,26 @@ class FakeEngine(Server):
          "description": "Does nothing.", "hosts": ["lexie"], "units": {}},
         {"name": "restart-patched-services", "alert": "Patched but not running the patch", "runbook": "restart-services",
          "mode": "live", "description": "Restart what apt patched.", "hosts": ["moby", "themis", "lexie"], "units": {}},
+        {"name": "restart-core-unit", "alert": "", "runbook": "restart-unit", "mode": "approval",
+         "description": "Restart a core daemon, once approved.", "impact": "i", "backout": "b", "checks": "c",
+         "hosts": ["themis", "moby"], "units": {"themis": ["dnsdist.service"], "moby": ["docker.service"]}},
+        {"name": "reboot-guest", "alert": "", "runbook": "reboot", "mode": "approval",
+         "description": "Reboot a container, once approved.", "impact": "i", "backout": "b", "checks": "c",
+         "hosts": ["themis", "moby"], "units": {}},
     ]
 
     def __init__(self):
         super().__init__()
         self.outcome = "succeeded"
         self.by_host = {}
+        self.on_run = None     # called as a run arrives, to see what the desk had done by then
 
     def answer(self, method, path, query, body, raw_query):
         if path == "/runbooks":
             return 200, {"runbooks": self.RUNBOOKS}
         if path == "/run":
+            if self.on_run:
+                self.on_run()
             return 200, {"outcome": self.by_host.get((body or {}).get("host"), self.outcome), "detail": "done", "id": "x"}
         return 404, None
 
@@ -261,13 +365,32 @@ class FakeEngine(Server):
         return [c[3] for c in self.to("/run")]
 
 
+PLAN = {"verdict": "plan", "summary": "Make the backup alerts warnings.", "impact": "Fewer pushes at night.",
+        "rollout": "1. Edit `grafana/alerts.yml`.\n2. Open a pull request; the runner applies it.",
+        "backout": "Revert the pull request.", "checklist": "- The rule says warning.\n- A test alert is medium.",
+        "files": "grafana/alerts.yml", "questions": "None.", "cost": 0.31, "file": "p.md"}
+
+
 class FakeResponder(Server):
     def __init__(self):
         super().__init__()
         self.reply = {"verdict": "unsure", "report": "Nothing obvious.", "runbook": None, "cost": 0.05,
                       "file": "r.md", "proposed": False}
+        self.plan = dict(PLAN)        # what /plan answers; None is a responder that refuses
+        # What /implement answers: the plan's sections with a change beside them. `patch` is what the agent
+        # changed, and `hands_over` whether responder-pr took it when the desk asked for a pull request.
+        self.change = dict(PLAN, verdict="change", summary="The backup alerts are now warnings.", cost=0.9, stat="1 file(s), +1 -1")
+        self.patch, self.hands_over = "--- a/grafana/alerts.yml\n+++ b/grafana/alerts.yml\n-severity: critical\n+severity: <warning>\n", True
 
     def answer(self, method, path, query, body, raw_query):
+        if path == "/implement":
+            if self.change is None:
+                return 503, {"error": "the responder is busy"}
+            wrote = self.change.get("verdict") == "change"
+            return 200, dict(self.change, proposed=wrote and body["propose"] and self.hands_over,
+                             diff=self.patch if wrote and not body["propose"] else "")
+        if path == "/plan":
+            return (503, {"error": "the responder is busy"}) if self.plan is None else (200, self.plan)
         return (200, self.reply) if path == "/investigate" else (404, None)
 
 
@@ -325,9 +448,9 @@ SERVICES = {
 ALERTS = {"systemd unit failed": {"category": "Availability"}, "Host down": {"category": "Availability"},
           "Disk": {"category": "Capacity", "service": "web"}}
 CRED = {"url": "", "client_id": "c", "client_secret": "s", "username": "service-desk", "password": "p",
-        "groups": {"line1": 1, "line2": 2, "line3": 3}, "users": {"peet": 7}, "category_alert": 9,
+        "groups": {"line1": 1, "line2": 2, "line3": 3}, "users": {"peet": 7}, "agent_user": 8, "category_alert": 9,
         "categories": {"Monitoring": 10, "Availability": 11, "Capacity": 12, "Application": 13, "Network": 14},
-        "change_category": 15,
+        "change_category": 15, "runbook_category": 16,
         "slas": {"Critical": 21, "High": 22, "Medium": 23, "Low": 24}, "request_type": 5}
 
 
@@ -350,7 +473,7 @@ def default_series():
 class World:
     """One desk with every peer faked."""
 
-    def __init__(self, path=None, clock=None, cap=6):
+    def __init__(self, path=None, clock=None, cap=None, plans=None):
         self.glpi, self.engine, self.responder = FakeGlpi(), FakeEngine(), FakeResponder()
         self.anthropic, self.home, self.loki = FakeAnthropic(), FakeHome(), FakeLoki()
         self.grafana, self.prometheus = FakeGrafana(), FakePrometheus()
@@ -358,7 +481,7 @@ class World:
         self.clock = clock or Clock()
         self.dir = tempfile.TemporaryDirectory()
         self.path = path or f"{self.dir.name}/desk.db"
-        self.cap = cap
+        self.cap, self.plans = cap, plans
         self.desk = self.new_desk()
 
     def config(self):
@@ -368,6 +491,8 @@ class World:
                 "responder_token": "r", "anthropic_url": self.anthropic.url, "l1_key": "k",
                 "loki_url": self.loki.url, "ha_url": self.home.url + "/hook",
                 "ticket_url": "https://itsm.example/front/ticket.form.php?id={id}", "investigations_per_day": self.cap,
+                "change_url": "https://itsm.example/front/change.form.php?id={id}", "plans_per_day": self.plans,
+                "problem_url": "https://itsm.example/front/problem.form.php?id={id}",
                 "patch_key": PATCH_KEY, "grafana_url": self.grafana.url, "grafana_token": "gt",
                 "prometheus_url": self.prometheus.url}
 
@@ -396,7 +521,7 @@ class World:
     def settle(self):
         for _ in range(40):
             self.desk.tick()
-            busy = self.desk.work("l1", self.desk.line1) | self.desk.work("l2", self.desk.line2)
+            busy = self.desk.work("l1", self.desk.line1) | self.desk.work("l2", self.desk.line2) | self.desk.work("plan", self.desk.plan_step)
             self.desk.tick()
             if not busy:
                 break

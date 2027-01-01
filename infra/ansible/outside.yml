@@ -101,3 +101,14 @@
       tags: admin_keys
       vars:
         admin_keys_path: /home/peet/.ssh/authorized_keys
+
+# Last, on each host that got this far: change-merge closes a merged change in GLPI on
+# this entry, where the runner could not apply the merge itself.
+- name: Record the run
+  hosts: outside
+  gather_facts: false
+  tasks:
+    - name: Record this run for the changes that wait for it
+      ansible.builtin.import_tasks: tasks/record-run.yml
+      vars:
+        record_run_playbook: outside
