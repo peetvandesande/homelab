@@ -162,6 +162,12 @@ the rest came out of putting the stack behind the lab CA.
    NTA is needed: Delphi never sees these two queries, and everything else
    under the domain still validates.
 
+   **`static.adsafeprotected.com` is answered by Themis too**, with moby's
+   addresses, and with an empty answer for every other type: a stand-in there
+   lets TF1's ad-blocker check pass while the name stays blocked in effect
+   (`../moby/CLAUDE.md`, "The ad-check stand-in"). It is the one place Themis
+   overrides a name Delphi blocks; do not grow it into a second allowlist.
+
 6. **No PowerDNS component here can serve TLS on its own webserver, so nginx
    fronts all three.** The authoritative server and the recursor have no
    certificate settings at all. dnsdist is worse than that: `setWebserverConfig`

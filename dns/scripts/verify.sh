@@ -76,6 +76,12 @@ for n in sogode.com www.sogode.com; do
   check_eq "$n answers with ruby's tunnel ULA" \
     "fd33:5692:1834:254::254" "$($DIG $n AAAA +short)"
 done
+# static.adsafeprotected.com is answered by Themis with moby's addresses, where
+# a stand-in lets TF1's ad-blocker check pass; the rest of the domain stays blocked.
+check_eq "static.adsafeprotected.com answers with moby's address" \
+  "192.168.8.27" "$($DIG static.adsafeprotected.com A +short)"
+check_eq "static.adsafeprotected.com answers with moby's ULA" \
+  "fd33:5692:1834:1000:be24:11ff:fe13:54b8" "$($DIG static.adsafeprotected.com AAAA +short)"
 check_eq "sogode.com keeps its public MX" \
   "0 sogode-com.mail.protection.outlook.com." "$($DIG sogode.com MX +short)"
 # Scoping: the NTA must cover the one name and nothing more, so the parent

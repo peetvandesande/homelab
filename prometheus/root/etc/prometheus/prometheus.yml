@@ -330,6 +330,9 @@ scrape_configs:
       # PostfixAdmin on ruby, also over the tunnel.
       - targets: ['https://ruby.peetvandesande.com/postfixadmin/login.php']
         labels: {kind: service, service: postfixadmin, __param_module: http_postfixadmin }
+      # The stand-in on moby that lets TF1's ad-blocker check pass.
+      - targets: ['https://static.adsafeprotected.com/favicon.ico']
+        labels: {kind: service, service: adcheck, __param_module: http_adcheck }
       # shortproxy on moby: its PAC file, and the Shorts redirect through the
       # proxy itself.
       - targets: ['https://shortproxy.home/proxy.pac']

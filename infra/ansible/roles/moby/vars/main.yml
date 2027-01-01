@@ -1,7 +1,7 @@
 ---
 moby_source: "{{ role_path }}/../../../../moby/root"
 moby_private: "{{ lookup('ansible.builtin.env', 'HOMELAB_PRIVATE') | default(lookup('ansible.builtin.env', 'HOME') ~ '/projects/homelab-private', true) }}"
-moby_sites: [metrics, n8n, n8n-sogode, ntfy-sogode, shortproxy]
+moby_sites: [metrics, n8n, n8n-sogode, ntfy-sogode, shortproxy, adcheck]
 # In dependency order: each jobsearch stack joins an n8n stack's network, and
 # nextcloud, traefik and xwiki came from the old moby and are not repo-owned.
 moby_n8n_stacks: [n8n, n8n-sogode]

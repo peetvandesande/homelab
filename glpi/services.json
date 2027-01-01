@@ -397,6 +397,19 @@
       "docs": "moby/CLAUDE.md"
     },
     {
+      "key": "adcheck",
+      "name": "Ad-check stand-in",
+      "type": "Application",
+      "criticality": "low",
+      "summary": "Answers as static.adsafeprotected.com on the home network with an empty reply, so TF1's ad-blocker check passes while the real host stays blocked.",
+      "hosts": ["moby", "themis"],
+      "depends_on": ["dns", "ca"],
+      "jobs": [],
+      "probes": ["adcheck"],
+      "units": [],
+      "docs": "moby/CLAUDE.md"
+    },
+    {
       "key": "shortproxy",
       "name": "shortproxy",
       "type": "Application",

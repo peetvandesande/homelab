@@ -235,6 +235,28 @@ certificate, so nothing here reaches them.
 - **kidsproxy** is planned as a second stack of the same shape with its own
   CA, name and rules; `make-proxy-ca.sh` takes the name.
 
+## The ad-check stand-in
+
+`etc/nginx/sites-available/adcheck.conf` answers as
+**`static.adsafeprotected.com`** with an empty 204 for every request (built
+1 January 2027). TF1's site fetches `https://static.adsafeprotected.com/favicon.ico`
+and refuses to play when the fetch fails, taking it for an ad blocker; Delphi's
+`ads` feed blocks the name, so it always failed.
+
+- **Three pieces, all needed**: Themis answers that one name with moby's two
+  addresses (`dns/themis/etc/dnsdist/dnsdist.conf`, "A stand-in for one blocked
+  name"); moby's certificate carries the name (`FLEET`); and this site.
+- **Chosen over an allowlist entry on Delphi** (the owner, 1 January 2027): the
+  real host serves Integral Ad Science's verification scripts, which an
+  allowlist entry would let every device load. Here they get an empty answer.
+- **Only for devices that trust the lab root.** Another device gets a
+  certificate error, which to TF1 is the failed fetch it had before.
+- **TF1 names the URL in its page configuration** (`adblock.checkUrl`, in the
+  page's embedded data) and can change it. When TF1 complains again, look there
+  first; its code's fallback is `https://ads.stickyadstv.com/`.
+- **Not logged**, on purpose. The probe `kind="service", service="adcheck"`
+  asks for the name from prometheus and wants a 204 under the lab root.
+
 ## Job search stacks
 
 Three stacks for the job search pipelines, whose workflows run in the two n8n

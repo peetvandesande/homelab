@@ -94,6 +94,21 @@ modules:
       valid_status_codes: [200]
       fail_if_body_not_matches_regexp: ['"task":"login"']
 
+  # The stand-in on moby for static.adsafeprotected.com, by that name: Themis
+  # must answer it with moby, and moby's nginx must answer 204 under a lab
+  # certificate that carries the name. A 200 or a public certificate here
+  # would mean the real host is being reached.
+  http_adcheck:
+    prober: http
+    timeout: 10s
+    http:
+      preferred_ip_protocol: ip4
+      fail_if_not_ssl: true
+      no_follow_redirects: true
+      valid_status_codes: [204]
+      tls_config:
+        ca_file: /etc/homelab-tls/root_ca.crt
+
   # shortproxy's PAC file on moby: the file must be served, under moby's lab
   # certificate, and still send YouTube to the proxy.
   http_shortproxy_pac:
