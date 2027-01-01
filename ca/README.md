@@ -19,9 +19,10 @@ leaf certificates                          ACME (auto) or JWK (by hand)
 
 **The root key never touches a host, and is kept only in Bitwarden** – since
 9 November 2026 there is no copy on the workstation. It is passphrase-protected
-and is used exactly twice in normal life: to sign a new intermediate, and to
-regenerate the root CRL. Both are workstation-side scripts that prompt for the
-passphrase and never store it, and both expect the key at
+and is used for exactly three things: to sign a new intermediate, to
+regenerate the root CRL, and to sign the CA of a TLS-inspection proxy
+(`scripts/make-proxy-ca.sh`; shortproxy on moby is the first). All are workstation-side scripts that prompt for the
+passphrase and never store it, and all expect the key at
 `rootca/private/root.key`: put it there from Bitwarden with mode 0400, run the
 script and delete it again. Pistis holds only the G3 key. See "Losing pistis is
 a restore, not a rebuild" and `CLAUDE.md` invariant 1.
@@ -35,6 +36,7 @@ on pistis**, edit `pistis/` here and run `infra/ansible/ca.yml`.
 |---|---|---|
 | `scripts/bootstrap.sh` | the Proxmox host | Creates CT 101 and installs step-ca/step-cli. Idempotent. |
 | `scripts/make-intermediate.sh` | workstation | Mints the G3 key and CSR, signs it with the root, regenerates the root CRL. **Prompts for the root passphrase.** |
+| `scripts/make-proxy-ca.sh <name>` | workstation | Signs the CA of a TLS-inspection proxy on moby from the request the moby role generated there, and writes the certificate into the stack's directory for a pull request. **Prompts for the root passphrase.** |
 | `scripts/root-crl.sh` | workstation | Regenerates the root CRL on its own. Run after any `openssl ca -revoke`. |
 | `infra/ansible/ca.yml` | workstation | Pushes `pistis/`, installs CA material, brings step-ca and nginx up. Idempotent. |
 | `scripts/install-ruby.sh` | **ruby**, from `~/homelab` | Installs the public `ca.peetvandesande.com` vhost that proxies `/g2/` and `/g3/` back to pistis. Idempotent. |

@@ -1,0 +1,104 @@
+---
+# shortproxy: mitmproxy on :3128, taking Shorts out of YouTube for the browsers
+# that opt in (moby/CLAUDE.md, "shortproxy"). Apart from the other stacks because
+# it cannot start until the lab root has signed its CA, which takes a person.
+- name: Create shortproxy's directories
+  ansible.builtin.file:
+    path: "/opt/stacks/shortproxy{{ item.path }}"
+    state: directory
+    owner: "{{ item.owner }}"
+    group: "{{ item.owner }}"
+    mode: "{{ item.mode }}"
+  loop:
+    - { path: "", owner: root, mode: "0755" }
+    - { path: /addon, owner: root, mode: "0755" }
+    - { path: /ca, owner: root, mode: "0700" }
+    - { path: /confdir, owner: "{{ moby_shortproxy_uid }}", mode: "0700" }
+  loop_control:
+    label: "/opt/stacks/shortproxy{{ item.path }}"
+
+- name: Install shortproxy's files
+  ansible.builtin.copy:
+    src: "{{ moby_source }}/opt/stacks/shortproxy/{{ item }}"
+    dest: "/opt/stacks/shortproxy/{{ item }}"
+    owner: root
+    group: root
+    mode: "0644"
+  loop: "{{ moby_shortproxy_files }}"
+  register: moby_shortproxy_installed
+
+# Here and only here: the key can forge any site for a device that trusts the
+# lab root, so it is never copied anywhere. Losing it means a new request and a
+# new signing, not a restore.
+- name: Generate shortproxy's CA key and signing request once
+  ansible.builtin.shell:
+    cmd: |
+      set -e
+      umask 077
+      cd /opt/stacks/shortproxy/ca
+      openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:3072 -out shortproxy-ca.key
+      openssl req -new -sha256 -key shortproxy-ca.key -subj "{{ moby_shortproxy_subject }}" -out shortproxy-ca.csr.new
+      mv shortproxy-ca.csr.new shortproxy-ca.csr
+    creates: /opt/stacks/shortproxy/ca/shortproxy-ca.csr
+
+- name: Say why shortproxy is not running
+  ansible.builtin.debug:
+    msg: >-
+      shortproxy is installed but stopped: its CA is not signed yet. A person runs
+      ca/scripts/make-proxy-ca.sh shortproxy and the certificate lands by pull request.
+  when: not moby_shortproxy_cert
+
+- name: Start shortproxy with its signed CA
+  when: moby_shortproxy_cert | length > 0
+  block:
+    - name: Install shortproxy's CA certificate
+      ansible.builtin.copy:
+        src: "{{ moby_shortproxy_cert }}"
+        dest: /opt/stacks/shortproxy/ca/shortproxy-ca.crt
+        owner: root
+        group: root
+        mode: "0644"
+
+    # mitmproxy reads one file: the key, its certificate, then the lab root. The
+    # root is not decoration - mitmproxy sends its own CA certificate to clients
+    # only when the file holds more than one, and a device that trusts the root
+    # alone cannot verify a forged certificate without it. Refused if the
+    # certificate is for another key - one signed from a request since replaced.
+    - name: Give mitmproxy its CA
+      ansible.builtin.shell:
+        cmd: |
+          set -e
+          umask 077
+          cd /opt/stacks/shortproxy
+          [ "$(openssl pkey -in ca/shortproxy-ca.key -pubout)" = "$(openssl x509 -in ca/shortproxy-ca.crt -noout -pubkey)" ] \
+            || { echo "the certificate does not match the key on this host" >&2; exit 1; }
+          cat ca/shortproxy-ca.key ca/shortproxy-ca.crt /etc/homelab-tls/root_ca.crt > confdir/mitmproxy-ca.pem.new
+          if cmp -s confdir/mitmproxy-ca.pem.new confdir/mitmproxy-ca.pem; then
+            rm confdir/mitmproxy-ca.pem.new
+          else
+            chown {{ moby_shortproxy_uid }}:{{ moby_shortproxy_uid }} confdir/mitmproxy-ca.pem.new
+            mv confdir/mitmproxy-ca.pem.new confdir/mitmproxy-ca.pem
+            echo installed
+          fi
+      register: moby_shortproxy_ca
+      changed_when: "'installed' in moby_shortproxy_ca.stdout"
+
+    # Recreated when a file changed: the addon and the CA are read at start.
+    - name: Converge shortproxy
+      ansible.builtin.command:
+        chdir: /opt/stacks/shortproxy
+        argv: >-
+          {{ ['docker', 'compose']
+             + (['--dry-run'] if ansible_check_mode else [])
+             + ['up', '-d', '--remove-orphans']
+             + (['--force-recreate'] if moby_shortproxy_installed is changed or moby_shortproxy_ca is changed else []) }}
+      register: moby_shortproxy_converge
+      changed_when: moby_shortproxy_converge.stderr is regex(moby_compose_changed)
+      check_mode: false
+
+    - name: Wait for shortproxy
+      ansible.builtin.wait_for:
+        host: "{{ ansible_host }}"
+        port: 3128
+        timeout: 60
+      check_mode: false

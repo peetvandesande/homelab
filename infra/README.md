@@ -211,6 +211,10 @@ after the table was numbered.
 - **GLPI agent**, outside the task list: on every `FLEET` host by `fleet.yml`
   (7 December 2026). pistis, lenora, talos and lexie need a person's
   `fleet.yml --limit`, and ruby and jennie `outside.yml` – `glpi-agent/CLAUDE.md`.
+- **shortproxy**, outside the task list: a stack on moby that takes Shorts out
+  of YouTube (1 January 2027). Two PRs with a person's signing between them –
+  the stack, left stopped; `ca/scripts/make-proxy-ca.sh shortproxy`; then the
+  certificate and its probes – `moby/CLAUDE.md`, "shortproxy".
 - **daedalus**, outside the task list: a disposable Windows 11 VM for building
   MSIs with WiX, reinstalled from scratch by one `-replace` (12 December 2026).
   Two PRs – its install media on lenora, then the guest – `daedalus/CLAUDE.md`,

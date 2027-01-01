@@ -1,7 +1,7 @@
 ---
 moby_source: "{{ role_path }}/../../../../moby/root"
 moby_private: "{{ lookup('ansible.builtin.env', 'HOMELAB_PRIVATE') | default(lookup('ansible.builtin.env', 'HOME') ~ '/projects/homelab-private', true) }}"
-moby_sites: [metrics, n8n, n8n-sogode, ntfy-sogode]
+moby_sites: [metrics, n8n, n8n-sogode, ntfy-sogode, shortproxy]
 # In dependency order: each jobsearch stack joins an n8n stack's network, and
 # nextcloud, traefik and xwiki came from the old moby and are not repo-owned.
 moby_n8n_stacks: [n8n, n8n-sogode]
@@ -19,3 +19,15 @@ moby_n8n_generated: [SANDBOX_API_KEY, SANDBOX_REGISTRATION_TOKEN, SANDBOX_RUNNER
 # nothing about whether a run changed anything.
 moby_compose_changed: '(Container (?!\S*-certs-)\S+|Network \S+|Volume \S+) +(Recreate|Create|Start|Remov)'
 moby_runner_key: /var/lib/forgejo-runner/.ssh/id_ed25519.pub
+# shortproxy: mitmproxy, which forges YouTube's certificates with a CA of its own
+# under the lab root. The image's entrypoint runs the proxy as whoever owns its
+# configuration directory, so this account and not root. The certificate is in
+# the repo once the root has signed the request (ca/scripts/make-proxy-ca.sh);
+# until then the stack is installed and left stopped.
+moby_shortproxy_uid: 3128
+moby_shortproxy_subject: "/C=FR/O=Peet van de Sande/CN=shortproxy.home TLS inspection CA"
+moby_shortproxy_files:
+  - compose.yaml
+  - addon/shortproxy.py
+  - addon/shorts_filter.py
+moby_shortproxy_cert: "{{ lookup('ansible.builtin.fileglob', moby_source ~ '/opt/stacks/shortproxy/ca/shortproxy-ca.crt') }}"

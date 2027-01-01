@@ -1,0 +1,41 @@
+# shortproxy.home: a forward proxy that takes YouTube Shorts out of YouTube in
+# a browser. Managed from homelab/moby - edit there, not in /opt/stacks/shortproxy.
+#
+# mitmproxy decrypts YouTube and nothing else. Devices opt in with the PAC file
+# at https://shortproxy.home/proxy.pac (the host's nginx serves it), which sends
+# only youtube.com, www.youtube.com and m.youtube.com here; the addon refuses
+# every other destination, so this is not an open proxy. The YouTube apps and
+# TVs are out of reach: they do not accept an intercepting certificate.
+#
+# Host networking, because the name is a CNAME to moby and so has an AAAA:
+# a browser may come in over IPv6, and a published port would need moby's ULA
+# written here. mitmdump listens on :3128 on every address instead.
+#
+# The certificates it forges are signed by a CA of its own under the lab root,
+# so a device that trusts the lab root needs nothing more. That key can
+# impersonate any site to such a device: it is generated on moby by the role,
+# never leaves it, and is readable only by the proxy's account (uid 3128, the
+# owner of ./confdir, which the image's entrypoint adopts instead of root).
+#
+# connection_strategy=lazy: a destination the addon refuses is never connected
+# to. (An accepted one still is, before the first request: mitmproxy copies the
+# real certificate's names into the one it forges.)
+name: shortproxy
+
+services:
+  mitmproxy:
+    image: mitmproxy/mitmproxy:12.3.2
+    restart: unless-stopped
+    network_mode: host
+    command:
+      - mitmdump
+      - --mode=regular
+      - --listen-port=3128
+      - --set=confdir=/home/mitmproxy/.mitmproxy
+      - --set=connection_strategy=lazy
+      - --set=block_global=true
+      - --set=flow_detail=0
+      - --scripts=/addon/shortproxy.py
+    volumes:
+      - ./confdir:/home/mitmproxy/.mitmproxy
+      - ./addon:/addon:ro

@@ -368,6 +368,13 @@ converged by `infra/ansible/apps.yml`), behind moby's host nginx on
 192.168.8.27:443, built fresh rather than migrated. The stack includes n8n's sandbox
 service for Instance AI, which runs a privileged Docker-in-Docker runner.
 
+**shortproxy** (`shortproxy.home`, a CNAME to moby) is a stack there too:
+mitmproxy on :3128, which takes Shorts out of YouTube for browsers that opt in
+through `https://shortproxy.home/proxy.pac`. It decrypts YouTube with a CA of
+its own, signed by the lab root and able to sign for any name, whose key is on
+moby alone – `moby/CLAUDE.md`, "shortproxy". A `kidsproxy.home` of the same
+shape is planned.
+
 ## Public services
 
 These lab services are published through ruby, each by **one name that

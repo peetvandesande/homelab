@@ -1,0 +1,25 @@
+# X.509 extensions stamped onto a TLS-inspection proxy's CA when the root signs
+# it (scripts/make-proxy-ca.sh). Such a CA forges certificates for the sites its
+# proxy decrypts - shortproxy on moby is the first, for YouTube.
+#
+# It is NOT name-constrained, by the owner's choice (1 January 2027): it can
+# sign for any name, and every device that trusts the lab root will believe it.
+# What limits it is custody - the key is generated on the proxy's host and
+# never leaves it - and the three lines below:
+#
+# pathlen:0 - it signs leaf certificates only, never another CA.
+# extendedKeyUsage serverAuth - browsers and operating systems read this on a
+# CA as a limit on what it may issue for, so it cannot mint client, code-signing
+# or mail certificates that chain to the root.
+# The CRL and issuer URLs are the root's, as on the G3 intermediate
+# (intermediate/g3-ext.cnf explains the names): revoking a proxy CA means
+# revoking it in the root's index and running scripts/root-crl.sh.
+
+[ v3_proxy_ca ]
+subjectKeyIdentifier    = hash
+authorityKeyIdentifier  = keyid:always,issuer
+basicConstraints        = critical, CA:true, pathlen:0
+keyUsage                = critical, digitalSignature, cRLSign, keyCertSign
+extendedKeyUsage        = serverAuth
+crlDistributionPoints   = URI:http://ca.peetvandesande.com/g3/root.crl
+authorityInfoAccess     = caIssuers;URI:http://ca.peetvandesande.com/g3/root.crt

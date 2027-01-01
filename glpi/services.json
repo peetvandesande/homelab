@@ -384,6 +384,20 @@
       "docs": "moby/CLAUDE.md"
     },
     {
+      "key": "shortproxy",
+      "name": "shortproxy",
+      "type": "Application",
+      "criticality": "low",
+      "summary": "A proxy that takes Shorts out of YouTube for the browsers set up to use it, by decrypting YouTube with a CA of its own under the lab root.",
+      "hosts": ["moby"],
+      "depends_on": ["docker-moby", "dns", "ca"],
+      "url": "https://shortproxy.home/proxy.pac",
+      "jobs": [],
+      "probes": [],
+      "units": [],
+      "docs": "moby/CLAUDE.md"
+    },
+    {
       "key": "docker-moby",
       "name": "Docker on moby",
       "type": "Platform",

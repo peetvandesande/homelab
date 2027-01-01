@@ -42,9 +42,12 @@ The existing root CA files are in `rootca/`.
 
 ## Invariants — do not "simplify" these away
 
-1. **The root key stays out of this repo and off every host, and only two
-   scripts ever touch it.** `scripts/make-intermediate.sh` and
-   `scripts/root-crl.sh`, both prompting interactively. It is not in
+1. **The root key stays out of this repo and off every host, and only three
+   scripts ever touch it.** `scripts/make-intermediate.sh`,
+   `scripts/root-crl.sh` and, since 1 January 2027, `scripts/make-proxy-ca.sh`,
+   which signs the CA of a TLS-inspection proxy on moby (`moby/CLAUDE.md`,
+   "shortproxy") – an unconstrained CA under the root, by the owner's choice,
+   whose key lives on moby alone. All three prompt interactively. It is not in
    that `secrets.env` and must not be added — it holds
    `STEP_CA_KEY_PASSWORD`, `STEP_CA_JWK_PASSWORD` and `JWK_PROVISIONER`, all
    of which are G3-level and below. Pistis holds the G3 key and nothing above

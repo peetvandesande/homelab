@@ -93,6 +93,15 @@
   loop: "{{ moby_sites }}"
   notify: Reload nginx
 
+- name: Install shortproxy's proxy auto-configuration file
+  ansible.builtin.copy:
+    src: "{{ moby_source }}/var/www/shortproxy/"
+    dest: /var/www/shortproxy/
+    owner: root
+    group: root
+    mode: "0644"
+    directory_mode: "0755"
+
 # A second default_server on :80, serving the nginx splash page to the LAN.
 - name: Remove nginx's default site
   ansible.builtin.file:
@@ -146,6 +155,9 @@
 
 - name: Converge the stacks
   ansible.builtin.include_tasks: stacks.yml
+
+- name: Converge shortproxy
+  ansible.builtin.include_tasks: shortproxy.yml
 
 - name: Configure CI's forced-command account
   ansible.builtin.include_tasks: ci.yml
