@@ -9,7 +9,7 @@ $TTL 3600
 $ORIGIN home.
 
 @       IN  SOA pythia.home. hostmaster.home. (
-                2026121201  ; serial
+                2027010101  ; serial
                 3600        ; refresh
                 900         ; retry
                 604800      ; expire
@@ -82,6 +82,7 @@ dns         IN  CNAME themis.home.
 ca          IN  CNAME pistis.home.
 pve         IN  CNAME lenora.home.
 n8n         IN  CNAME moby.home.       ; stack on moby, behind its nginx
+shortproxy  IN  CNAME moby.home.       ; stack on moby: a proxy that takes Shorts out of YouTube
 ollama      IN  CNAME metis.home.      ; Ollama on metis, for both n8n stacks
 
 ; --- delegations ----------------------------------------------------
