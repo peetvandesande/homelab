@@ -225,6 +225,12 @@ certificate, so nothing here reaches them.
 - **Logs**: one line per action in Loki, `{host="moby", container="shortproxy-mitmproxy-1"}`,
   as `shortproxy action=refused|redirect|reel_blocked|stripped host= path=`.
   No query strings, cookies or bodies are logged.
+- **Monitored** by two blackbox probes from prometheus, both
+  `kind="service", service="shortproxy"` and so alerting as
+  `lab-service-unhealthy`: the PAC file, and `https://www.youtube.com/shorts/`
+  through the proxy, which must come back as the proxy's redirect over a chain
+  that verifies against the lab root alone. The second fails when the proxy is
+  down, when YouTube is unreachable from moby, and when the CA expires.
 - **kidsproxy** is planned as a second stack of the same shape with its own
   CA, name and rules; `make-proxy-ca.sh` takes the name.
 

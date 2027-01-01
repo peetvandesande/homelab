@@ -406,7 +406,7 @@
       "depends_on": ["docker-moby", "dns", "ca"],
       "url": "https://shortproxy.home/proxy.pac",
       "jobs": [],
-      "probes": [],
+      "probes": ["shortproxy"],
       "units": [],
       "docs": "moby/CLAUDE.md"
     },
