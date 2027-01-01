@@ -218,7 +218,8 @@ certificate, so nothing here reaches them.
 - **Host networking**, unlike the other stacks: `shortproxy.home` is a CNAME
   to moby and so has an AAAA, and a browser may arrive over IPv6. It listens
   on :3128 on every address, .73 and .74 included. The proxy runs as uid 3128,
-  the owner of `confdir/`, which the image's entrypoint adopts.
+  the owner of `confdir/`, with the image's entrypoint bypassed: that
+  entrypoint fails on a group the image does not have (`compose.yaml`).
 - **Upgrades are a tag bump** in `compose.yaml`. The image is not Debian's, so
   unattended-upgrades does not patch it. It keeps no state, so there is
   nothing to back up.

@@ -20,8 +20,8 @@ moby_n8n_generated: [SANDBOX_API_KEY, SANDBOX_REGISTRATION_TOKEN, SANDBOX_RUNNER
 moby_compose_changed: '(Container (?!\S*-certs-)\S+|Network \S+|Volume \S+) +(Recreate|Create|Start|Remov)'
 moby_runner_key: /var/lib/forgejo-runner/.ssh/id_ed25519.pub
 # shortproxy: mitmproxy, which forges YouTube's certificates with a CA of its own
-# under the lab root. The image's entrypoint runs the proxy as whoever owns its
-# configuration directory, so this account and not root. The certificate is in
+# under the lab root. The proxy runs as this account, not root, and the
+# configuration directory holding its CA is this account's alone. The certificate is in
 # the repo once the root has signed the request (ca/scripts/make-proxy-ca.sh);
 # until then the stack is installed and left stopped.
 moby_shortproxy_uid: 3128

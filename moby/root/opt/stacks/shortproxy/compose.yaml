@@ -14,8 +14,16 @@
 # The certificates it forges are signed by a CA of its own under the lab root,
 # so a device that trusts the lab root needs nothing more. That key can
 # impersonate any site to such a device: it is generated on moby by the role,
-# never leaves it, and is readable only by the proxy's account (uid 3128, the
-# owner of ./confdir, which the image's entrypoint adopts instead of root).
+# never leaves it, and is readable only by the proxy's account, uid 3128, the
+# owner of ./confdir.
+#
+# The image's entrypoint is bypassed. It renames its own account to whoever
+# owns the CA file, and fails when that group does not exist inside the image
+# ("usermod: group '3128' does not exist") - the container restarted in a loop
+# on 1 January 2027. Running mitmdump directly as 3128:3128 needs nothing of
+# the image's accounts. ./confdir is mounted at /confdir, not under
+# /home/mitmproxy, which only the image's own account may enter. Unbuffered,
+# or the addon's log lines reach the journal only when the container stops.
 #
 # connection_strategy=lazy: a destination the addon refuses is never connected
 # to. (An accepted one still is, before the first request: mitmproxy copies the
@@ -27,15 +35,19 @@ services:
     image: mitmproxy/mitmproxy:12.3.2
     restart: unless-stopped
     network_mode: host
+    user: "3128:3128"
+    entrypoint: [mitmdump]
+    environment:
+      HOME: /tmp
+      PYTHONUNBUFFERED: "1"
     command:
-      - mitmdump
       - --mode=regular
       - --listen-port=3128
-      - --set=confdir=/home/mitmproxy/.mitmproxy
+      - --set=confdir=/confdir
       - --set=connection_strategy=lazy
       - --set=block_global=true
       - --set=flow_detail=0
       - --scripts=/addon/shortproxy.py
     volumes:
-      - ./confdir:/home/mitmproxy/.mitmproxy
+      - ./confdir:/confdir
       - ./addon:/addon:ro
