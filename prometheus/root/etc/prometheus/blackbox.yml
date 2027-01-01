@@ -113,12 +113,17 @@ modules:
   # alone, so this also proves the proxy sends a chain a device can follow, and
   # fails when the proxy's CA expires. The proxy opens a connection to YouTube
   # for each probe, to copy the real certificate's names, and sends no request.
+  #
+  # skip_resolve_phase_with_proxy: without it the exporter resolves YouTube
+  # itself and asks the proxy for an IP address, which the proxy refuses as
+  # not YouTube - a browser asks by name, and so must this.
   http_shortproxy:
     prober: http
     timeout: 10s
     http:
       preferred_ip_protocol: ip4
       proxy_url: http://shortproxy.home:3128
+      skip_resolve_phase_with_proxy: true
       fail_if_not_ssl: true
       no_follow_redirects: true
       valid_status_codes: [302]
