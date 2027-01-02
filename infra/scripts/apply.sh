@@ -55,7 +55,7 @@ matches "^(jellyfin|navidrome|moby|glpi|forgejo)/root/|^glpi/services\.json$|$(r
 matches "^metis/root/|$(roles 'metis')" && need+=(metis)
 
 person=$(printf '%s\n' "${changed[@]}" | grep -E \
-  "^(apt|ca|cal|responder|runbooks|servicedesk|offsite|forgejo-runner|talos|outside|estate-report|github-alerts|web-visits|wordpress|roundcube|postfixadmin|wireguard|router|wan-watchdog|wifi-watchdog|appletv-uk|proxmox|shared|hermes|daedalus)/|^(forgejo|moby|glpi)/ruby/|^alloy/outside/|^(router-metrics|homeassistant|sally)/|$(roles 'step_ca|responder|responder_target|runbook|servicedesk|offsite|estate_report|github_alerts|web_visits|forgejo_runner|talos|outside_host|install_files|lenora|hermes|apt_security')|^glpi/services\.json$|^infra/ansible/filter_plugins/install_files\.py|^infra/ansible/(ca|ci|offsite|outside|platform|sally|deploy-access)\.yml" \
+  "^(apt|ca|cal|responder|runbooks|servicedesk|offsite|forgejo-runner|talos|outside|estate-report|github-alerts|web-visits|wordpress|roundcube|postfixadmin|wireguard|router|wan-watchdog|wifi-watchdog|appletv-uk|proxmox|shared|hermes|daedalus)/|^(forgejo|moby|glpi)/ruby/|^alloy/outside/|^(router-metrics|homeassistant|sally)/|^glpi-agent/root/|$(roles 'glpi_agent|step_ca|responder|responder_target|runbook|servicedesk|offsite|estate_report|github_alerts|web_visits|forgejo_runner|talos|outside_host|install_files|lenora|hermes|apt_security')|^glpi/services\.json$|^infra/ansible/filter_plugins/install_files\.py|^infra/ansible/(ca|ci|offsite|outside|platform|sally|deploy-access)\.yml" \
   | grep -vx 'ca/scripts/enrol\.sh' | grep -vE '\.md$|(^|/)tests/' || true)
 
 # Who applies what the runner does not reach: a pattern, a tab, then the playbook and
@@ -76,6 +76,10 @@ person_rows=(
   $'^proxmox/|roles/lenora/|^infra/ansible/platform\\.yml$\tplatform:lenora'
   $'^hermes/|roles/hermes/\tplatform:hermes'
   $'^sally/|^infra/ansible/sally\\.yml$\tsally:sally'
+  # The GLPI agent: the runner's fleet run covers the fleet, and sally, ruby and jennie get
+  # the same role from a person. sally's own timer window reaches sally alone.
+  $'^glpi-agent/root/etc/systemd/system/homelab-glpi-agent\\.timer\\.d/sally\\.conf$\tsally:sally'
+  $'^glpi-agent/|roles/glpi_agent/\toutside:jennie,ruby sally:sally'
 )
 person_runs=()
 while IFS= read -r path; do

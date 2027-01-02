@@ -48,6 +48,11 @@ sets the run to 01:00 plus up to two hours, not the fleet's six.
 tunnel; `itsm.sogode.com` from there would be ruby itself, whose vhost refuses
 them.
 
+**A merge reaches the fleet only.** A change to the role or to `root/` gets to
+sally, ruby and jennie when a person runs `sally.yml` and `outside.yml`, and
+`apply.sh` says so: the change in GLPI stays in review until those runs are in
+the action log. sally's drop-in waits for `sally.yml` alone.
+
 ## Invariants
 
 1. **The packaged daemon is masked, before the package is installed.** It runs
