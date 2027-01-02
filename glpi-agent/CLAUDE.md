@@ -39,6 +39,9 @@ run one.
 **sally** is outside `FLEET` by design and gets it from `sally.yml`, run by a
 person while it is on. A daily run missed while it was off is sent at the next
 boot.
+It is on from 01:00 UTC to about 05:15, so a drop-in
+(`homelab-glpi-agent.timer.d/sally.conf`, installed only for the `backup` group)
+sets the run to 01:00 plus up to two hours, not the fleet's six.
 
 **ruby and jennie** get it from `outside.yml`, run by a person. They resolve
 `glpi.home` through the tunnels' DNS to glpi's ULA and reach it over the

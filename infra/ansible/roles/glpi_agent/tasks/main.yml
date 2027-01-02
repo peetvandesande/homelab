@@ -74,6 +74,24 @@
   when: glpi_agent_virt.stdout == 'lxc'
   notify: Send an inventory
 
+- name: Make the directory for sally's timer window
+  ansible.builtin.file:
+    path: /etc/systemd/system/homelab-glpi-agent.timer.d
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+  when: inventory_hostname in groups['backup'] | default([])
+
+- name: Run sally's inventory between 01:00 and 03:00 UTC, while it is on
+  ansible.builtin.copy:
+    src: "{{ glpi_agent_source }}/etc/systemd/system/homelab-glpi-agent.timer.d/sally.conf"
+    dest: /etc/systemd/system/homelab-glpi-agent.timer.d/sally.conf
+    owner: root
+    group: root
+    mode: "0644"
+  when: inventory_hostname in groups['backup'] | default([])
+
 - name: Keep the daily run on
   ansible.builtin.systemd_service:
     name: homelab-glpi-agent.timer
